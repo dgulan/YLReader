@@ -23,6 +23,19 @@ watch(() => [user.signedIn, route.fullPath] as const, ([signedIn]) => {
 async function logout() { await user.logout(); await ensureLoginRoute() }
 </script>
 <template>
-  <header v-if="shell" class="site-header"><RouterLink class="brand" to="/bookshelf"><span class="brand-mark">阅</span> YLReader</RouterLink><nav aria-label="主导航"><RouterLink to="/bookshelf">书架</RouterLink><RouterLink to="/admin">书源</RouterLink><RouterLink to="/settings">设置</RouterLink></nav><div class="account"><span>{{ user.user?.display_name || user.user?.username }}</span><button class="text-button" @click="logout">退出</button></div></header>
+  <header v-if="shell" class="site-header"><RouterLink class="brand" to="/bookshelf"><span class="brand-mark">阅</span> YLReader</RouterLink><nav aria-label="主导航"><RouterLink to="/bookshelf">书架</RouterLink><RouterLink to="/admin">书源</RouterLink><RouterLink to="/settings">设置</RouterLink></nav><div class="account"><span>{{ user.user?.display_name || user.user?.username }}</span><button class="text-button" aria-describedby="logout-retention" @click="logout">退出</button></div></header>
+  <p v-if="shell" id="logout-retention" class="logout-retention">退出后，已保存的本机阅读数据及未同步更改会保留在此浏览器中。同一账号重新登录后可继续使用。共用设备请使用独立的浏览器配置文件。</p>
   <RouterView v-if="renderView" />
 </template>
+
+<style scoped>
+.logout-retention {
+  margin: 0;
+  padding: 6px max(14px, calc((100vw - 1116px) / 2));
+  background: #fcfbf8;
+  color: #49594f;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: right;
+}
+</style>

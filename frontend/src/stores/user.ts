@@ -2,7 +2,6 @@ import { computed, ref, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import { getSession, setSession, sessionEvents, request, jsonBody } from '@/api/client'
 import { api } from '@/api/reader'
-import { clearUserCache } from '@/db/chapters'
 export const useUser = defineStore('user', () => {
   const user = ref(getSession()?.user ?? null)
   let loginIntent = 0
@@ -30,7 +29,6 @@ export const useUser = defineStore('user', () => {
     if (prior) {
       try { await request('/auth/logout', { method: 'POST', ...jsonBody({ refresh_token: prior.refresh_token }), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${prior.access_token}` } }) } catch { /* Local sign-out still succeeds. */ }
     }
-    if (prior) await clearUserCache(prior.user.id).catch(() => undefined)
   }
   return { user, signedIn, login, logout }
 })
