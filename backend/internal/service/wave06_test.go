@@ -83,8 +83,7 @@ func TestWave06SearchWordCount(t *testing.T) {
 			t.Fatalf("items=%+v err=%v calls=%d", got, err, f.calls)
 		}
 		for i, item := range got {
-			if i < 2 {
-				want := []int{42, 127}[i]
+			if want := [...]int{42, 127, 0, 12000, 0}[i]; want != 0 {
 				if item.WordCount == nil || *item.WordCount != want {
 					t.Errorf("item %s word count=%v want=%d", item.Name, item.WordCount, want)
 				}

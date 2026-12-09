@@ -157,7 +157,7 @@ func evalListNodesCSS(rule, content string) ([]RuleNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]RuleNode, 0, 16)
+	var results [][]RuleNode
 	for _, seg := range segs {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
@@ -167,17 +167,26 @@ func evalListNodesCSS(rule, content string) ([]RuleNode, error) {
 		for _, part := range splitSelectorChain(seg) {
 			sel = selectElements(sel, part)
 		}
-		before := len(out)
-		seen := map[*html.Node]bool{}
+		var group []RuleNode
 		for _, n := range sel.Nodes {
-			if n == nil || seen[n] {
-				continue
+			if n != nil {
+				group = append(group, RuleNode{Kind: NodeHTML, docNode: n})
 			}
-			seen[n] = true
-			out = append(out, RuleNode{Kind: NodeHTML, docNode: n})
 		}
-		if op == "||" && len(out) > before {
-			break
+		if len(group) != 0 {
+			results = append(results, group)
+			if op == "||" {
+				break
+			}
+		}
+	}
+	combined := combine(results, op)
+	out := combined[:0]
+	seen := make(map[*html.Node]bool)
+	for _, node := range combined {
+		if !seen[node.docNode] {
+			seen[node.docNode] = true
+			out = append(out, node)
 		}
 	}
 	return out, nil
@@ -193,7 +202,7 @@ func evalListNodesXPath(rule, content string) ([]RuleNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []RuleNode
+	var results [][]RuleNode
 	for _, seg := range segs {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
@@ -203,14 +212,18 @@ func evalListNodesXPath(rule, content string) ([]RuleNode, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid xpath %q: %v", sandbox.ErrRuleExecution, seg, err)
 		}
-		for _, n := range nodes {
-			out = append(out, RuleNode{Kind: NodeHTML, docNode: n})
-		}
-		if op == "||" && len(out) > 0 {
-			break
+		if len(nodes) > 0 {
+			group := make([]RuleNode, 0, len(nodes))
+			for _, n := range nodes {
+				group = append(group, RuleNode{Kind: NodeHTML, docNode: n})
+			}
+			results = append(results, group)
+			if op == "||" {
+				break
+			}
 		}
 	}
-	return out, nil
+	return combine(results, op), nil
 }
 
 // evalListNodesJSON 用 gjson 切分 JSON 数组。
@@ -224,7 +237,7 @@ func evalListNodesJSON(rule, content string) ([]RuleNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []RuleNode
+	var results [][]RuleNode
 	for _, seg := range segs {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
@@ -234,18 +247,22 @@ func evalListNodesJSON(rule, content string) ([]RuleNode, error) {
 		if !res.Exists() || res.Type == gjson.Null {
 			continue
 		}
+		var group []RuleNode
 		if res.IsArray() {
 			for _, item := range res.Array() {
-				out = append(out, RuleNode{Kind: NodeJSON, raw: json.RawMessage(item.Raw)})
+				group = append(group, RuleNode{Kind: NodeJSON, raw: json.RawMessage(item.Raw)})
 			}
 		} else {
-			out = append(out, RuleNode{Kind: NodeJSON, raw: json.RawMessage(res.Raw)})
+			group = append(group, RuleNode{Kind: NodeJSON, raw: json.RawMessage(res.Raw)})
 		}
-		if op == "||" && len(out) > 0 {
-			break
+		if len(group) > 0 {
+			results = append(results, group)
+			if op == "||" {
+				break
+			}
 		}
 	}
-	return out, nil
+	return combine(results, op), nil
 }
 
 // evalListNodesRegex 用正则切分列表，每个匹配结果包装为 NodeText。
@@ -303,9 +320,7 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 		if err := e.initRule(&classified); err != nil {
 			return "", err
 		}
-		if classified.literal && classified.fromTemplate {
-			mode = ModeRegex
-		}
+		mode = classified.mode
 	}
 	// （1）跨类型不兼容预检。
 	switch node.Kind {
@@ -314,17 +329,18 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 			return "", sandbox.ErrUnsupportedRule
 		}
 	case NodeJSON:
-		if mode == ModeXPath || strings.HasPrefix(rule, "@css:") || strings.HasPrefix(rule, "@@") {
+		if mode == ModeXPath || hasCSSPrefix(rule) {
 			return "", sandbox.ErrUnsupportedRule
 		}
 	case NodeText:
-		if mode == ModeXPath || mode == ModeJSON || strings.HasPrefix(rule, "@css:") || strings.HasPrefix(rule, "@@") {
+		if mode == ModeXPath || mode == ModeJSON || hasCSSPrefix(rule) {
 			return "", sandbox.ErrUnsupportedRule
 		}
 	}
 
 	// （2）NodeJSON 无前缀的简单路径规则自动补 $.。
-	if node.Kind == NodeJSON && mode == ModeDefault && jsonPlainPath.MatchString(rule) {
+	body, _, _, _ := splitReplace(rule)
+	if node.Kind == NodeJSON && mode == ModeDefault && jsonPlainPath.MatchString(body) {
 		rule = "$." + rule
 		mode, _ = detectMode(rule)
 	}

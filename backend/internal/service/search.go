@@ -548,6 +548,9 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 	}
 	items := make([]BookItem, 0, len(nodes))
 	for _, node := range nodes {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// 每个 item 开始时重置一次变量池：item 内字段共享，跨 item 隔离。
 		engine.ResetVars()
 		setGlobals()
@@ -570,11 +573,28 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 			WordCount:     parseSearchWordCount(evalBookField(ctx, engine, node, rules.WordCount)),
 		})
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return items, nil
 }
 
 func parseSearchWordCount(value string) *int {
-	n, err := strconv.Atoi(strings.TrimSpace(value))
+	value = strings.TrimSuffix(strings.TrimSpace(value), "字")
+	if scaled, ok := strings.CutSuffix(value, "万"); ok {
+		whole, fraction, decimal := strings.Cut(scaled, ".")
+		if whole == "" || whole[0] < '0' || whole[0] > '9' || (decimal && fraction == "") {
+			return nil
+		}
+		fraction = strings.TrimRight(fraction, "0")
+		if len(fraction) > 4 {
+			return nil
+		}
+		// Shift the decimal by four places with no rounding or intermediate
+		// integer multiplication that could overflow.
+		value = whole + fraction + strings.Repeat("0", 4-len(fraction))
+	}
+	n, err := strconv.Atoi(value)
 	if err != nil || n <= 0 {
 		return nil
 	}

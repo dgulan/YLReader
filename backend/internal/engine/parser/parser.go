@@ -131,11 +131,11 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 			}
 			e.SetVariable(k, html.UnescapeString(strings.Join(values, "\n")))
 		}
-		made, err := e.makeUp(ctx, sr.rule, result)
+		body, repl, replacement, first := splitReplace(sr.rule)
+		body, err := e.makeUp(ctx, body, result)
 		if err != nil {
 			return nil, err
 		}
-		body, repl, replacement, first := splitReplace(made)
 
 		input := ""
 		if len(result) > 0 {
@@ -194,15 +194,20 @@ func (e *Engine) initRule(sr *sourceRule) error {
 	}
 	sr.rule = strings.TrimSpace(sr.rule)
 	if sr.mode != ModeJS && sr.mode != ModeRegex {
-		// {{...}} / @get:{...} 命中且无 ## → 字面量（对齐 Legado evalPattern：
-		// start==0 或 !contains("##") 时 mode=Regex 直接返回）。
-		if (tmplPattern.MatchString(sr.rule) || getPattern.MatchString(sr.rule)) && !strings.Contains(sr.rule, "##") {
+		// Classify only the body. Replacement captures belong to RE2 and
+		// cannot turn a selector into a literal value.
+		body, _, _, _ := splitReplace(sr.rule)
+		template := tmplPattern.FindStringIndex(body)
+		variable := getPattern.FindStringIndex(body)
+		expansion := template
+		if variable != nil && (expansion == nil || variable[0] < expansion[0]) {
+			expansion = variable
+		}
+		if expansion != nil && (!strings.Contains(sr.rule, "##") || literalExpansionPrefix(sr.raw, body[:expansion[0]])) {
 			sr.mode = ModeRegex
 			sr.literal = true
-			if tmplPattern.MatchString(sr.rule) {
-				sr.fromTemplate = true
-			}
-		} else if dollarPattern.MatchString(sr.rule) {
+			sr.fromTemplate = template != nil
+		} else if dollarPattern.MatchString(body) {
 			// $n 回填 → 字面量（结果已回填，不再做正则匹配）。
 			sr.mode = ModeRegex
 			sr.literal = true
@@ -212,10 +217,24 @@ func (e *Engine) initRule(sr *sourceRule) error {
 	return nil
 }
 
+// A standalone expansion or a relative URL prefix can produce a value before
+// replacement. Interpolated selectors retain their existing selector mode.
+func literalExpansionPrefix(raw, prefix string) bool {
+	if prefix == "" {
+		return strings.HasPrefix(raw, "{{") || strings.HasPrefix(asciiLower(raw), "@get:")
+	}
+	return strings.HasPrefix(raw, "/") && strings.HasSuffix(prefix, "/") &&
+		!strings.HasPrefix(prefix, "//") && !strings.ContainsAny(prefix, "[]()")
+}
+
 // hasCSSPrefix 判断规则是否为显式 CSS 前缀（@css: / @@）。
 func hasCSSPrefix(rule string) bool {
-	return strings.HasPrefix(rule, "@css:") || strings.HasPrefix(rule, "@CSS:") ||
+	return hasNamedCSSPrefix(rule) ||
 		strings.HasPrefix(rule, "@@")
+}
+
+func hasNamedCSSPrefix(rule string) bool {
+	return len(rule) >= len("@css:") && strings.EqualFold(rule[:len("@css:")], "@css:")
 }
 
 // traceModeString 把内部 Mode 映射为 DebugStep.mode 枚举。
@@ -243,7 +262,7 @@ func traceModeString(m Mode, explicitCSS, fromTemplate bool) string {
 // detectMode 识别规则模式并剥离模式前缀。
 func detectMode(rule string) (Mode, string) {
 	switch {
-	case strings.HasPrefix(rule, "@css:") || strings.HasPrefix(rule, "@CSS:"):
+	case hasNamedCSSPrefix(rule):
 		return ModeDefault, rule[5:]
 	case strings.HasPrefix(rule, "@@"):
 		return ModeDefault, rule[2:]
@@ -415,12 +434,13 @@ func applyReplace(list []string, re, replacement string, first bool) []string {
 	out := make([]string, 0, len(list))
 	for _, s := range list {
 		if first {
-			loc := rege.FindStringIndex(s)
+			loc := rege.FindStringSubmatchIndex(s)
 			if loc == nil {
 				out = append(out, s)
 				continue
 			}
-			out = append(out, s[:loc[0]]+rege.ReplaceAllString(s[loc[0]:loc[1]], replacement)+s[loc[1]:])
+			expanded := rege.ExpandString(nil, replacement, s, loc)
+			out = append(out, s[:loc[0]]+string(expanded)+s[loc[1]:])
 		} else {
 			out = append(out, rege.ReplaceAllString(s, replacement))
 		}

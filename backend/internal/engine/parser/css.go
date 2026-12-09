@@ -260,12 +260,12 @@ func ownText(s *goquery.Selection) string {
 }
 
 // combine 按操作符合并多段结果：|| 首个非空（已 break）、%% 交错、&& 顺序追加。
-func combine(results [][]string, op string) []string {
+func combine[T any](results [][]T, op string) []T {
 	if len(results) == 0 {
-		return []string{}
+		return []T{}
 	}
 	if op == "%%" {
-		out := make([]string, 0)
+		out := make([]T, 0)
 		for i := 0; i < len(results[0]); i++ {
 			for _, r := range results {
 				if i < len(r) {
@@ -275,7 +275,7 @@ func combine(results [][]string, op string) []string {
 		}
 		return out
 	}
-	out := make([]string, 0)
+	out := make([]T, 0)
 	for _, r := range results {
 		out = append(out, r...)
 	}
