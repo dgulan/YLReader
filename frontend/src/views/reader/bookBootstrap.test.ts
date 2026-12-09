@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
 import { createApp, h, type App } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
@@ -56,7 +57,7 @@ const cachedContentB: Model<'ChapterContent'> = {
 let app: App | undefined
 let host: HTMLDivElement | undefined
 
-async function mountReader() {
+async function mountReader(onError?: (error: unknown) => void) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -69,6 +70,7 @@ async function mountReader() {
   host = document.createElement('div')
   document.body.append(host)
   app = createApp({ render: () => h(RouterView) })
+  if (onError) app.config.errorHandler = onError
   app.use(createPinia())
   app.use(router)
   app.mount(host)
@@ -103,6 +105,64 @@ afterEach(() => {
 
 afterAll(async () => {
   await db.delete()
+})
+
+it.each(['directory', 'offline directory', 'chapter'])('CF-0284 handles a rejected IndexedDB %s read in the reader', async part => {
+  vi.spyOn(api, 'settings').mockResolvedValue({})
+  const metadata = vi.spyOn(api, 'book').mockResolvedValue(bookB)
+  vi.spyOn(api, 'progress').mockResolvedValue(progress0)
+  const storageError = new Dexie.DatabaseClosedError()
+  if (part === 'directory') {
+    vi.spyOn(api, 'chapters').mockRejectedValue(new ApiError(502, 'source_request_failed', null))
+    vi.spyOn(api, 'content').mockResolvedValue(cachedContentB)
+    vi.spyOn(db.books, 'get').mockRejectedValue(storageError)
+  } else if (part === 'offline directory') {
+    metadata.mockRejectedValue(new TypeError('offline'))
+    vi.spyOn(api, 'chapters').mockRejectedValue(new TypeError('offline'))
+    vi.spyOn(db.books, 'get').mockRejectedValue(storageError)
+  } else {
+    vi.spyOn(api, 'chapters').mockResolvedValue(tocB)
+    vi.spyOn(api, 'content').mockRejectedValue(new ApiError(502, 'source_request_failed', null))
+    vi.spyOn(db.chapters, 'get').mockRejectedValue(storageError)
+  }
+  const reader = await mountReader()
+  if (part === 'directory') {
+    await vi.waitFor(() => expect(reader.querySelector('.chapter-body')?.textContent).toBe('源B正文'))
+    expect(reader.querySelector('.reader-state[role="alert"]')).toBeNull()
+  } else {
+    const message = part === 'chapter' ? '本机章节缓存不可用，请联网后重试' : '本机目录缓存不可用，请联网后重试'
+    await vi.waitFor(() => expect(reader.querySelector('.reader-state[role="alert"]')?.textContent).toContain(message))
+  }
+})
+
+it('CF-0284 reports a failed IndexedDB write after explicitly choosing remote progress', async () => {
+  const key = bookKey(userId, bookId)
+  await db.positions.put({ key, owner: userId, base: progress0, index: 0, offset: 1, dirty: true })
+  const put = db.positions.put.bind(db.positions)
+  const writes = vi.spyOn(db.positions, 'put').mockImplementation(entry => {
+    if (!entry.dirty) return Dexie.Promise.reject(new Dexie.DatabaseClosedError())
+    return put(entry)
+  })
+  vi.spyOn(api, 'settings').mockResolvedValue({})
+  vi.spyOn(api, 'book').mockResolvedValue(bookB)
+  vi.spyOn(api, 'progress').mockResolvedValue({ ...progress0, version: 2, chapter_index: 1 })
+  vi.spyOn(api, 'chapters').mockResolvedValue(tocB)
+  vi.spyOn(api, 'content').mockImplementation(async (_, index) => ({
+    ...cachedContentB, chapter: tocB.items[index]!, content: index ? '另一端的章节' : cachedContentB.content,
+  }))
+  const save = vi.spyOn(api, 'saveProgress')
+  const vueError = vi.fn()
+  const reader = await mountReader(vueError)
+  const action = () => Array.from(reader.querySelectorAll<HTMLButtonElement>('.reader-conflict button'))
+    .find(button => button.textContent === '使用另一端位置')
+  await vi.waitFor(() => expect(action()?.disabled).toBe(false))
+  action()!.click()
+  await vi.waitFor(() => expect(writes).toHaveBeenCalledWith(expect.objectContaining({ dirty: false, base: expect.objectContaining({ version: 2 }) })))
+  expect.soft(vueError).not.toHaveBeenCalled()
+  expect(reader.querySelector('.reader-notice')?.textContent).toContain('本机记录更新失败')
+  expect(reader.querySelector('.chapter-body')?.textContent).toBe('另一端的章节')
+  expect(await db.positions.get(key)).toMatchObject({ dirty: true, base: { version: 1 } })
+  expect(save).not.toHaveBeenCalled()
 })
 
 describe('loadBookBootstrap', () => {

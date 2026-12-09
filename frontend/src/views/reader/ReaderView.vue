@@ -369,7 +369,16 @@ async function changeChapter(i: string | number, at = 0) {
   dirty.value = true; revision++; await flush()
 }
 async function keepMine() { if (!conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return; baseProgress.value = conflict.value; conflict.value = undefined; uncertain.value = false; dirty.value = true; revision++; await flush() }
-async function useRemote() { if (!conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return; const remote = conflict.value; conflict.value = undefined; baseProgress.value = remote; dirty.value = false; uncertain.value = false; await openChapter(remote.chapter_index, remote.char_offset); await persistLocal() }
+async function useRemote() {
+  if (!conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
+  const remote = conflict.value, epoch = saveEpoch, requestedBook = bookId.value
+  const current = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner
+  conflict.value = undefined; baseProgress.value = remote; dirty.value = false; uncertain.value = false
+  await openChapter(remote.chapter_index, remote.char_offset)
+  if (!current()) return
+  try { await persistLocal() }
+  catch { if (current()) saveError.value = '进度已同步，但本机记录更新失败，请保持页面打开并重试保存' }
+}
 async function leave() {
   clearTimeout(timer); capture(); bookController.abort(); controller.abort()
   try { await persistLocal() }

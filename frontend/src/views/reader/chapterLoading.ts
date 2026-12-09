@@ -24,7 +24,10 @@ export async function loadChapter(request: ChapterRequest, io: ChapterIO) {
   catch (error) {
     signal.throwIfAborted()
     if (refresh || !canReadOffline(error)) throw error
-    const cached = await io.read(owner, bookId, index, context)
+    const cached = await io.read(owner, bookId, index, context).catch(() => {
+      signal.throwIfAborted()
+      throw new Error('本机章节缓存不可用，请联网后重试')
+    })
     signal.throwIfAborted()
     if (!cached) throw new Error('当前章节未缓存，请联网后重试')
     return { result: cached, cached: true }

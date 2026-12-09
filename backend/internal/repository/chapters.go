@@ -21,10 +21,7 @@ const chapterColumns = `c.id, c.book_id, c.source_id, c.chapter_index, c.sort_or
 
 func scanChapter(row pgx.Row) (*Chapter, error) {
 	var c Chapter
-	err := row.Scan(
-		&c.ID, &c.BookID, &c.SourceID, &c.ChapterIndex, &c.SortOrder, &c.Title, &c.NormalizedTitle,
-		&c.URL, &c.URLHash, &c.IsVolume, &c.IsVIP, &c.WordCount, &c.PublishedAt, &c.CreatedAt, &c.UpdatedAt,
-	)
+	err := row.Scan(chapterScanTargets(&c)...)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
@@ -32,6 +29,13 @@ func scanChapter(row pgx.Row) (*Chapter, error) {
 		return nil, err
 	}
 	return &c, nil
+}
+
+func chapterScanTargets(c *Chapter) []any {
+	return []any{
+		&c.ID, &c.BookID, &c.SourceID, &c.ChapterIndex, &c.SortOrder, &c.Title, &c.NormalizedTitle,
+		&c.URL, &c.URLHash, &c.IsVolume, &c.IsVIP, &c.WordCount, &c.PublishedAt, &c.CreatedAt, &c.UpdatedAt,
+	}
 }
 
 // ReplaceTOC 在同一事务内先删后批量插入目录（每片 500 行），返回可读章节数
@@ -157,16 +161,6 @@ func (r *ChapterRepository) CountReadable(ctx context.Context, q Querier, userID
 	return n, err
 }
 
-// LastReadableIndex returns the catalogue's last readable chapter index, or -1 if empty.
-func (r *ChapterRepository) LastReadableIndex(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) (int32, error) {
-	var index int32
-	err := q.QueryRow(ctx, `SELECT COALESCE(max(c.chapter_index), -1) FROM chapters c
-		JOIN books b ON b.id = c.book_id AND b.user_id = $1
-		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL`,
-		userID, bookID, sourceID).Scan(&index)
-	return index, err
-}
-
 // TOCChapter 是目录行 + 单章覆盖关联（override 通过 chapter_index 关联）。
 type TOCChapter struct {
 	Chapter
@@ -217,17 +211,20 @@ func (r *ChapterRepository) ListWithOverrides(ctx context.Context, q Querier, us
 	return out, rows.Err()
 }
 
+const readableChapterScope = ` FROM chapters c
+		JOIN books b ON b.id = c.book_id AND b.user_id = $1
+		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL`
+
+const readableChapterRange = readableChapterScope + `
+		  AND ($4::int IS NULL OR c.chapter_index >= $4)
+		  AND ($5::int IS NULL OR c.chapter_index <= $5)`
+
 // ListByBookSourceRange 读取可读章节（chapter_index 非空），可选 [from, to] 区间过滤。
 // from/to 为 nil 时表示不限。结果按 chapter_index 升序。
 func (r *ChapterRepository) ListByBookSourceRange(
 	ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, from, to *int,
 ) ([]*Chapter, error) {
-	rows, err := q.Query(ctx, `SELECT `+chapterColumns+`
-		FROM chapters c
-		JOIN books b ON b.id = c.book_id AND b.user_id = $1
-		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL
-		  AND ($4::int IS NULL OR c.chapter_index >= $4)
-		  AND ($5::int IS NULL OR c.chapter_index <= $5)
+	rows, err := q.Query(ctx, `SELECT `+chapterColumns+readableChapterRange+`
 		ORDER BY c.chapter_index`, userID, bookID, sourceID, from, to)
 	if err != nil {
 		return nil, err
@@ -242,6 +239,41 @@ func (r *ChapterRepository) ListByBookSourceRange(
 		out = append(out, ch)
 	}
 	return out, rows.Err()
+}
+
+// ListByBookSourceRangeWithLastIndex reads the requested chapters and the
+// catalogue's last readable index in one statement snapshot. The left join
+// keeps the index available even when no chapter falls inside the range.
+func (r *ChapterRepository) ListByBookSourceRangeWithLastIndex(
+	ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, from *int, to int,
+) ([]*Chapter, int32, error) {
+	rows, err := q.Query(ctx, `SELECT last.index, requested.*
+		FROM (SELECT COALESCE(max(c.chapter_index), -1) AS index`+readableChapterScope+`) last
+		LEFT JOIN (SELECT `+chapterColumns+readableChapterRange+`) requested ON true
+		ORDER BY requested.chapter_index`, userID, bookID, sourceID, from, to)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	var last int32
+	chapters := make([]*Chapter, 0, 64)
+	for rows.Next() {
+		var chapter Chapter
+		targets := append([]any{&last}, chapterScanTargets(&chapter)...)
+		// The first chapter column is its non-null primary key.
+		hasChapter := rows.RawValues()[1] != nil
+		if !hasChapter {
+			clear(targets[1:])
+		}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, 0, err
+		}
+		if hasChapter {
+			chapters = append(chapters, &chapter)
+		}
+	}
+	return chapters, last, rows.Err()
 }
 
 // GetByID 按章节自增 ID 读取章节，且强制限定为 book 的活跃源。

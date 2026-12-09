@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -122,8 +123,23 @@ func (s *SourceService) Import(ctx context.Context, userID uuid.UUID, sources []
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	return s.ie.Import(ctx, tx, userID, sources, opts)
+	rollback := func() error {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return tx.Rollback(cleanupCtx)
+	}
+	defer func() { _ = rollback() }()
+	report, err := s.ie.Import(ctx, tx, userID, sources, opts)
+	if rollbackErr := rollback(); rollbackErr != nil {
+		return nil, errors.Join(err, fmt.Errorf("roll back source import preview: %w", rollbackErr))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return report, nil
 }
 
 // Export 导出书源（关系列权威覆写 + 未知键保留）。

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import 'element-plus/dist/index.css'
 import { computed, ref, watch } from 'vue'
-import { useRoute, onBeforeRouteLeave } from 'vue-router'
+import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ElAlert, ElButton, ElForm, ElFormItem, ElInput, ElSelect, ElOption, ElMessageBox, ElTag, ElTabs, ElTabPane } from 'element-plus'
 import { getSession } from '@/api/client'
 import { useBookEditor } from './bookEditor'
@@ -34,6 +34,9 @@ async function confirmDelete() {
 }
 watch(bookId, () => { void load() }, { immediate: true })
 onBeforeRouteLeave(canClose)
+onBeforeRouteUpdate((to, from) =>
+  props.bookId || to.params.bookId === from.params.bookId || !dirty.value ? true : canClose(),
+)
 defineExpose({ canClose })
 </script>
 <template>

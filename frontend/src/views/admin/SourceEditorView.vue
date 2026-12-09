@@ -28,6 +28,9 @@ const columns = [{ key: 'index', dataKey: 'index', title: '步骤', width: 70 },
 async function load() {
   const token = ++generation, id = sourceId.value
   busy.value = true
+  debugging.value = false
+  debugError.value = ''
+  debug.value = undefined
   try {
     const s = await api.source(id)
     if (!current(token, id) || s.id !== id) return
@@ -90,11 +93,31 @@ async function remove() {
   } catch (e) { if (current(token, id)) error.value = errorText(e) }
   finally { if (current(token, id)) busy.value = false }
 }
-async function runDebug() { if (!rule.value.trim()) { debugError.value = '请输入规则'; return }; if (!input.value.trim() && !url.value.trim()) { debugError.value = '请提供输入样本或请求 URL'; return }; debugging.value = true; debugError.value = ''; debug.value = undefined; try { debug.value = await api.debugSource(sourceId.value, { rule_type: ruleType.value, rule: rule.value, ...(url.value.trim() ? { url: url.value.trim() } : {}), variables: input.value ? { html: input.value } : {}, max_preview_bytes: 4096 }) } catch (e) { debugError.value = errorText(e) } finally { debugging.value = false } }
+async function runDebug() {
+  const id = sourceId.value, token = generation
+  if (source.value?.id !== id || readonly.value || debugging.value) return
+  if (!rule.value.trim()) { debugError.value = '请输入规则'; return }
+  if (!input.value.trim() && !url.value.trim()) { debugError.value = '请提供输入样本或请求 URL'; return }
+  debugging.value = true
+  debugError.value = ''
+  debug.value = undefined
+  try {
+    const result = await api.debugSource(id, {
+      rule_type: ruleType.value, rule: rule.value,
+      ...(url.value.trim() ? { url: url.value.trim() } : {}),
+      variables: input.value ? { html: input.value } : {}, max_preview_bytes: 4096,
+    })
+    if (current(token, id)) debug.value = result
+  } catch (e) {
+    if (current(token, id)) debugError.value = errorText(e)
+  } finally {
+    if (current(token, id)) debugging.value = false
+  }
+}
 watch(sourceId, () => {
   source.value = undefined; name.value = ''; group.value = ''; enabled.value = true
   rules.value = '{}'; header.value = '{}'; savedDraft.value = ''; stale.value = false
-  notice.value = ''; error.value = ''; deleted = false; debug.value = undefined
+  notice.value = ''; error.value = ''; deleted = false
   void load()
 }, { immediate: true, flush: 'sync' })
 </script>

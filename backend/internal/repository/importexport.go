@@ -31,8 +31,8 @@ func NewImportExportRepository() *ImportExportRepository { return &ImportExportR
 type ImportOptions struct {
 	// Overwrite 决定同 URL 已存在时的处理方式："skip"（默认）或 "update"。
 	Overwrite string
-	// DryRun 仅供 Service 层做「演练后回滚」；Repository 始终完整落库，
-	// 以保证返回的 ImportReport 绝对准确。
+	// DryRun requires an outer transaction that the caller rolls back. Each
+	// valid item gets a savepoint so a database error cannot poison the preview.
 	DryRun bool
 }
 
@@ -70,8 +70,19 @@ func (r *ImportExportRepository) Import(ctx context.Context, q Querier, userID u
 	srcRepo := NewSourceRepository()
 	created := make(map[string]bool)
 	duplicated := make(map[string]bool)
+	var preview pgx.Tx
+	if opts.DryRun {
+		var ok bool
+		preview, ok = q.(pgx.Tx)
+		if !ok {
+			return nil, errors.New("source import preview requires a transaction")
+		}
+	}
 
 	for i, raw := range sources {
+		if preview != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		s, err := parseSource(raw, userID)
 		if err != nil {
 			rep.Failed++
@@ -79,42 +90,85 @@ func (r *ImportExportRepository) Import(ctx context.Context, q Querier, userID u
 			continue
 		}
 
-		var existingID uuid.UUID
-		var existingName string
-		err = q.QueryRow(ctx, `SELECT id, book_source_name FROM book_sources WHERE user_id = $1 AND book_source_url = $2`,
-			userID, s.BookSourceURL).Scan(&existingID, &existingName)
-		switch {
-		case err == nil:
-			if overwrite == "update" {
-				if uerr := r.updateSource(ctx, q, existingID, userID, s); uerr != nil {
-					rep.Failed++
-					rep.Failures = append(rep.Failures, ImportFailure{Index: i, URL: s.BookSourceURL, Message: uerr.Error()})
-					continue
-				}
-				rep.Updated++
-				rep.IDs = append(rep.IDs, existingID)
-			} else {
-				rep.Skipped++
-				if !created[s.BookSourceURL] && !duplicated[s.BookSourceURL] {
-					rep.Duplicates = append(rep.Duplicates, ImportDuplicate{URL: s.BookSourceURL, Name: existingName})
-					duplicated[s.BookSourceURL] = true
-				}
+		itemQuerier := q
+		var savepoint pgx.Tx
+		if preview != nil {
+			savepoint, err = preview.Begin(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("start source import savepoint for item %d: %w", i, err)
 			}
-		case errors.Is(err, pgx.ErrNoRows):
-			if cerr := srcRepo.Create(ctx, q, s); cerr != nil {
-				rep.Failed++
-				rep.Failures = append(rep.Failures, ImportFailure{Index: i, URL: s.BookSourceURL, Message: cerr.Error()})
-				continue
+			itemQuerier = savepoint
+		}
+		result, itemErr := r.importOne(ctx, itemQuerier, srcRepo, s, overwrite)
+		if savepoint != nil {
+			if itemErr != nil {
+				if err := savepoint.Rollback(ctx); err != nil {
+					return nil, fmt.Errorf("roll back source import savepoint for item %d: %w", i, errors.Join(itemErr, err))
+				}
+			} else if err := savepoint.Commit(ctx); err != nil {
+				return nil, fmt.Errorf("release source import savepoint for item %d: %w", i, err)
 			}
+		}
+		if itemErr != nil {
+			rep.Failed++
+			rep.Failures = append(rep.Failures, ImportFailure{Index: i, URL: s.BookSourceURL, Message: itemErr.Error()})
+			continue
+		}
+		switch result.action {
+		case importCreated:
 			rep.Success++
 			created[s.BookSourceURL] = true
-			rep.IDs = append(rep.IDs, s.ID)
-		default:
-			rep.Failed++
-			rep.Failures = append(rep.Failures, ImportFailure{Index: i, URL: s.BookSourceURL, Message: err.Error()})
+			rep.IDs = append(rep.IDs, result.id)
+		case importUpdated:
+			rep.Updated++
+			rep.IDs = append(rep.IDs, result.id)
+		case importSkipped:
+			rep.Skipped++
+			if !created[s.BookSourceURL] && !duplicated[s.BookSourceURL] {
+				rep.Duplicates = append(rep.Duplicates, ImportDuplicate{URL: s.BookSourceURL, Name: result.existingName})
+				duplicated[s.BookSourceURL] = true
+			}
 		}
 	}
+	if preview != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	return rep, nil
+}
+
+type importAction uint8
+
+const (
+	importCreated importAction = iota
+	importUpdated
+	importSkipped
+)
+
+type importOutcome struct {
+	action       importAction
+	id           uuid.UUID
+	existingName string
+}
+
+func (r *ImportExportRepository) importOne(ctx context.Context, q Querier, sources *SourceRepository, s *BookSource, overwrite string) (importOutcome, error) {
+	var id uuid.UUID
+	var name string
+	err := q.QueryRow(ctx, `SELECT id, book_source_name FROM book_sources WHERE user_id = $1 AND book_source_url = $2`,
+		s.UserID, s.BookSourceURL).Scan(&id, &name)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		if err := sources.Create(ctx, q, s); err != nil {
+			return importOutcome{}, err
+		}
+		return importOutcome{action: importCreated, id: s.ID}, nil
+	case err != nil:
+		return importOutcome{}, err
+	case overwrite == "update":
+		err := r.updateSource(ctx, q, id, s.UserID, s)
+		return importOutcome{action: importUpdated, id: id}, err
+	default:
+		return importOutcome{action: importSkipped, existingName: name}, nil
+	}
 }
 
 // parseSource 把单条原始 JSON 解析为 BookSource（关系列 + 原始 rules）。

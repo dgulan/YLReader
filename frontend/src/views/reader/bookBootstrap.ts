@@ -47,7 +47,10 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
   signal.throwIfAborted()
 
   if (!liveBook) {
-    const cached = await io.readCachedBook(owner, bookId)
+    const cached = await io.readCachedBook(owner, bookId).catch(() => {
+      signal.throwIfAborted()
+      throw new Error('本机目录缓存不可用，请联网后重试')
+    })
     signal.throwIfAborted()
     if (!cached || !local) throw new Error('尚无离线记录，请联网打开这本书')
     return {
@@ -91,7 +94,7 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
     }).catch(() => undefined)
     signal.throwIfAborted()
   } else {
-    const cached = await io.readCachedBook(owner, bookId)
+    const cached = await io.readCachedBook(owner, bookId).catch(() => undefined)
     signal.throwIfAborted()
     if (cached) {
       if (io.chapterContext(liveBook) !== io.chapterContext(cached.book)) {

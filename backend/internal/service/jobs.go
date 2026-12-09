@@ -369,18 +369,19 @@ func (s *JobService) executeFullCache(ctx context.Context, job *repository.Job, 
 		return err
 	}
 
-	chapters, err := s.chapters.ListByBookSourceRange(jobCtx, s.pool, userID, bookID, sourceID, p.FromChapter, p.ToChapter)
+	var chapters []*repository.Chapter
+	var last int32
+	if p.ToChapter == nil {
+		chapters, err = s.chapters.ListByBookSourceRange(jobCtx, s.pool, userID, bookID, sourceID, p.FromChapter, nil)
+	} else {
+		chapters, last, err = s.chapters.ListByBookSourceRangeWithLastIndex(jobCtx, s.pool, userID, bookID, sourceID, p.FromChapter, *p.ToChapter)
+	}
 	if err != nil {
 		s.failJob(jobCtx, jobID, "internal_error", err.Error())
 		return err
 	}
 	var skipped int64
 	if p.ToChapter != nil {
-		last, err := s.chapters.LastReadableIndex(jobCtx, s.pool, userID, bookID, sourceID)
-		if err != nil {
-			s.failJob(jobCtx, jobID, "internal_error", err.Error())
-			return err
-		}
 		from := 0
 		if p.FromChapter != nil {
 			from = max(from, *p.FromChapter)

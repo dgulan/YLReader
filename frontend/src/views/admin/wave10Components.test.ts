@@ -8,6 +8,7 @@ import { api } from '@/api/reader'
 import { ApiError, setSession, type Model } from '@/api/client'
 import { bookKey, db } from '@/db/chapters'
 import ReaderView from '@/views/reader/ReaderView.vue'
+import BookEditorView from '@/views/bookshelf/BookEditorView.vue'
 import CacheTaskView from './CacheTaskView.vue'
 import SourceEditorView from './SourceEditorView.vue'
 
@@ -49,6 +50,71 @@ const job = (id: string, status: Model<'Job'>['status'] = 'running'): Model<'Job
   ({ id, type: 'full_cache', status, progress: 0, created_at: '' })
 const accepted = 'confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>
 async function settle() { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() }
+function enterText(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  element.value = value
+  element.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+it.each(['success', 'failure'])('AUD-W10-01 ignores old debug %s during the current source request', async outcome => {
+  const a = deferred<Model<'DebugResult'>>(), b = deferred<Model<'DebugResult'>>()
+  const result = (id: string) => ({ steps: [], trace_id: id, total_elapsed_ms: 1, result_preview: 'debug-result-' + id })
+  vi.spyOn(api, 'source').mockImplementation(async id => source(id))
+  const run = vi.spyOn(api, 'debugSource').mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise)
+  const { root, router, button } = await mount(SourceEditorView, '/source/:sourceId', '/source/a')
+  await vi.waitFor(() => expect(button('运行调试')?.disabled).toBe(false))
+  enterText(root.querySelector<HTMLInputElement>('[aria-label="调试规则"]')!, 'h1@text')
+  enterText(root.querySelector<HTMLTextAreaElement>('[aria-label="输入样本"]')!, '<h1>synthetic</h1>')
+  await nextTick()
+  button('运行调试')!.click()
+  expect(run.mock.calls[0]?.[0]).toBe('a')
+  await router.push('/source/b')
+  await vi.waitFor(() => expect(root.querySelector('h1')?.textContent).toBe('Source b'))
+  button('运行调试')!.click()
+  expect.soft(run.mock.calls[1]?.[0]).toBe('b')
+  if (outcome === 'success') a.resolve(result('a'))
+  else a.reject(new Error('debug-error-a'))
+  await settle()
+  expect.soft(button('运行调试')?.classList.contains('is-loading')).toBe(true)
+  expect.soft(root.textContent).not.toMatch(/debug-result-a|debug-error-a/)
+  if (run.mock.calls[1]?.[0] !== 'b') button('运行调试')!.click()
+  b.resolve(result('b'))
+  await vi.waitFor(() => expect(root.querySelector('.debug-output')?.textContent).toBe('debug-result-b'))
+  expect(button('运行调试')?.classList.contains('is-loading')).toBe(false)
+})
+
+it('UI-01-013 keeps a dirty book draft until the user explicitly discards it', async () => {
+  const load = vi.spyOn(api, 'book').mockImplementation(async id => ({ ...book(id), book_type: 'local', status: 'unknown' }))
+  const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce(accepted)
+  const { root, router } = await mount(BookEditorView, '/edit/:bookId', '/edit/a')
+  const name = () => root.querySelector<HTMLInputElement>('[aria-label="编辑书名"]')
+  await vi.waitFor(() => expect(name()?.disabled).toBe(false))
+  enterText(name()!, 'unsaved draft A')
+  await nextTick()
+  await router.push('/edit/b')
+  expect(router.currentRoute.value.params.bookId).toBe('a')
+  expect(name()?.value).toBe('unsaved draft A')
+  expect(load).toHaveBeenCalledTimes(1)
+  await router.push('/edit/b')
+  await vi.waitFor(() => expect(name()?.value).toBe('Book b'))
+  await router.push('/edit/c')
+  await vi.waitFor(() => expect(name()?.value).toBe('Book c'))
+  expect(confirm).toHaveBeenCalledTimes(2)
+})
+
+it('UI-01-013 keeps late mappings with their old editor on a clean route change', async () => {
+  const oldBindings = deferred<Model<'BookSourceMapping'>[]>()
+  vi.spyOn(api, 'book').mockImplementation(async id => ({ ...book(id), status: 'unknown' }))
+  vi.spyOn(api, 'mappings').mockImplementation(id => id === 'a' ? oldBindings.promise : Promise.resolve([]))
+  vi.spyOn(api, 'sources').mockResolvedValue({ items: [], page: 1, page_size: 20, total: 0 })
+  vi.spyOn(api, 'source').mockResolvedValue(source('source'))
+  const { root, router } = await mount(BookEditorView, '/edit/:bookId', '/edit/a')
+  await vi.waitFor(() => expect(api.mappings).toHaveBeenCalledWith('a'))
+  await router.push('/edit/b')
+  await vi.waitFor(() => expect(root.querySelector<HTMLInputElement>('[aria-label="编辑书名"]')?.value).toBe('Book b'))
+  oldBindings.resolve([{ id: 'old', source_id: 'source', source_name: 'late-binding-a' } as Model<'BookSourceMapping'>])
+  await settle()
+  expect(root.textContent).not.toContain('late-binding-a')
+})
 
 it('CF-0292 rejects writes after the current route fails to load', async () => {
   vi.spyOn(api, 'source').mockResolvedValueOnce(source('a')).mockRejectedValueOnce(new ApiError(500, 'internal_error', null))
