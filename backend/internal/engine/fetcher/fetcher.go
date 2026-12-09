@@ -55,10 +55,13 @@ var nat64Prefixes = mustPrefixes(nat64WellKnown, nat64LocalUse)
 
 // blockedCIDRs 是 netip 内置判定之外仍需显式阻断的保留/特殊网段。
 var blockedCIDRs = mustPrefixes(
+	"0.0.0.0/8",      // this network
 	"100.64.0.0/10",  // CGNAT
 	"198.18.0.0/15",  // benchmark
 	"169.254.0.0/16", // link-local IPv4（冗余但显式）
 	"240.0.0.0/4",    // reserved / class E
+	"::/96",          // deprecated IPv4-compatible addresses
+	"fec0::/10",      // deprecated IPv6 site-local
 	nat64WellKnown,
 	nat64LocalUse,
 	"2002::/16",     // 6to4
@@ -153,9 +156,10 @@ func normalize(c Config) Config {
 	return c
 }
 
-// IsBlockedIP 判定一个 IP 是否属于 SSRF 需阻断的网段。入参为 v4-mapped v6 时先 Unmap。
+// IsBlockedIP rejects prohibited address classes and scoped destinations.
 func IsBlockedIP(addr netip.Addr) bool {
-	a := addr.Unmap()
+	scoped := addr.Zone() != ""
+	a := addr.WithZone("").Unmap()
 	if !a.IsValid() {
 		return true
 	}
@@ -173,7 +177,7 @@ func IsBlockedIP(addr netip.Addr) bool {
 			return true
 		}
 	}
-	return false
+	return scoped
 }
 
 // Get 发起一次 GET 请求并返回 UTF-8 解码后的响应。
@@ -290,6 +294,14 @@ func validateTarget(u *url.URL) error {
 			return fmt.Errorf("%w: invalid port %q", ErrUnsafeURL, p)
 		}
 	}
+	return validateTargetScope(u)
+}
+
+func validateTargetScope(u *url.URL) error {
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err == nil && ip.Zone() != "" {
+		return fmt.Errorf("%w: scoped address is not allowed", ErrUnsafeURL)
+	}
 	return nil
 }
 
@@ -400,6 +412,9 @@ func (f *Fetcher) checkRedirect(req *http.Request, via []*http.Request) error {
 	}
 	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 		return fmt.Errorf("fetcher: unsupported redirect scheme %q", req.URL.Scheme)
+	}
+	if err := validateTargetScope(req.URL); err != nil {
+		return err
 	}
 	if len(via) > 0 {
 		origin := via[0].URL
