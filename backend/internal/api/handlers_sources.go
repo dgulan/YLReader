@@ -32,7 +32,7 @@ func (s *Server) ListSources(w http.ResponseWriter, r *http.Request, params List
 		Group:        params.Group,
 		Enabled:      params.Enabled,
 		Limit:        pageSize,
-		Offset:       (page - 1) * pageSize,
+		Offset:       paginationOffset(page, pageSize),
 		ExcludeLocal: true, // 本地书库虚拟源不在在线书源列表中展示
 	}
 	if params.Q != nil {

@@ -557,8 +557,8 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 		name := strings.TrimSpace(evalBookField(ctx, engine, node, rules.Name))
 		author := evalBookField(ctx, engine, node, rules.Author)
 		bookURL := resolveURL(baseURL, evalBookField(ctx, engine, node, rules.BookURL))
-		// 与加书契约一致：错误对象、空字段和非 HTTP(S) 地址不是书籍。
-		if name == "" || validateHTTPURL(bookURL) != nil {
+		// 书籍链接与显式目录链接使用相同的输出校验策略。
+		if name == "" || ValidateSourceURL(bookURL) != nil {
 			continue
 		}
 		items = append(items, BookItem{
