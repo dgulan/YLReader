@@ -350,6 +350,14 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 
 	engine := parser.New(s.sb)
 	out := make([]repository.Chapter, 0, 512)
+	type chapterIdentity struct {
+		url, title, normalizedTitle string
+		vip                        bool
+		wordCount                  int32
+		publishedAt                time.Time
+		hasPublishedAt             bool
+	}
+	seen := make(map[chapterIdentity]struct{})
 	visited := make(map[string]bool, maxTOCPages)
 
 	pageURL := strings.TrimSpace(startURL)
@@ -434,6 +442,19 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 			} else {
 				// 单参数调用：仅从标题文本提取章节号，不含章节号时返回纯标题。
 				chapter.NormalizedTitle = textnorm.NormalizeChapter(chapter.Title)
+				// A different title or other persisted metadata at the same URL must
+				// still reach the existing uniqueness check.
+				key := chapterIdentity{
+					url: chapter.URL, title: chapter.Title, normalizedTitle: chapter.NormalizedTitle,
+					vip: chapter.IsVIP, wordCount: chapter.WordCount,
+				}
+				if chapter.PublishedAt != nil {
+					key.publishedAt, key.hasPublishedAt = chapter.PublishedAt.UTC(), true
+				}
+				if _, duplicate := seen[key]; duplicate {
+					continue
+				}
+				seen[key] = struct{}{}
 				chapter.URLHash = sha256Hex(chapter.URL)
 				idx := chapterIndex
 				chapter.ChapterIndex = &idx
