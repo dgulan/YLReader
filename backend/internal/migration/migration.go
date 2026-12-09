@@ -71,6 +71,9 @@ func validate(entries []Entry) error {
 			return fmt.Errorf("unknown migration or checksum mismatch at version %d", e.Version)
 		}
 	}
+	if len(entries) > 1 {
+		return fmt.Errorf("duplicate migration ledger entries: expected at most 1 entry, got %d", len(entries))
+	}
 	return nil
 }
 func Check(ctx context.Context, db Database) error {
