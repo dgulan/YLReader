@@ -114,8 +114,8 @@ func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(securityHeaders)
 	r.Use(RequestID)
-	r.Use(Recover(s.log))
 	r.Use(Logging(s.log))
+	r.Use(Recover(s.log))
 
 	r.Group(func(protected chi.Router) {
 		protected.Use(s.AuthMiddleware)
