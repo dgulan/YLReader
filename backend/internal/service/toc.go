@@ -412,6 +412,7 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 
 		for _, node := range nodes {
 			engine.ResetVars()
+			engine.SetVariable("baseUrl", base)
 			title, err := engine.EvalField(ctx, node, rules.ChapterName)
 			if err != nil {
 				return nil, err
@@ -467,6 +468,7 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 		if strings.TrimSpace(rules.NextTocURL) == "" {
 			break
 		}
+		engine.SetVariable("baseUrl", base)
 		next, nextErr := engine.EvalNextURL(ctx, rules.NextTocURL, body)
 		if nextErr != nil {
 			return nil, nextErr

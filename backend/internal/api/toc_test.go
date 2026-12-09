@@ -52,6 +52,12 @@ func (m *tocMock) Count() int {
 	return len(m.calls)
 }
 
+func (m *tocMock) Calls() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.calls)
+}
+
 func (m *tocMock) Set(u, body string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -244,6 +250,9 @@ func TestTOCPaginationCompleteAndSleep(t *testing.T) {
 		t.Fatalf("paged total=%d len=%d want 6/6", list.Total, len(list.Items))
 	}
 	for i, it := range list.Items {
+		if it.IsVolume {
+			t.Fatalf("item %d is_volume = true, want false", i)
+		}
 		if it.ChapterIndex == nil || *it.ChapterIndex != i {
 			t.Fatalf("item %d chapter_index = %v, want %d", i, it.ChapterIndex, i)
 		}
@@ -262,6 +271,38 @@ func TestTOCPaginationCompleteAndSleep(t *testing.T) {
 	}
 	if err := checkOrder(list.Items); err != nil {
 		t.Fatal(err)
+	}
+	// Independently verify persisted DB row order matches p1 -> p2 -> p3.
+	rows, err := pool.Query(context.Background(), `
+		SELECT sort_order, chapter_index, is_volume, title, url
+		FROM chapters
+		WHERE book_id = $1 AND source_id = $2
+		ORDER BY sort_order ASC`, book.ID, src)
+	if err != nil {
+		t.Fatalf("query persisted paged chapters: %v", err)
+	}
+	defer rows.Close()
+	var dbIdx int
+	for rows.Next() {
+		var sortOrder int
+		var chIdx *int
+		var isVol bool
+		var title, rawURL string
+		if err := rows.Scan(&sortOrder, &chIdx, &isVol, &title, &rawURL); err != nil {
+			t.Fatalf("scan persisted chapter %d: %v", dbIdx, err)
+		}
+		wantTitle, wantURL := fmt.Sprintf("Title %d", dbIdx+1), fmt.Sprintf("%s/c/%d", host, dbIdx+1)
+		if sortOrder != dbIdx || chIdx == nil || *chIdx != dbIdx || isVol || title != wantTitle || rawURL != wantURL {
+			t.Fatalf("db chapter %d = (sort=%d idx=%v vol=%v %q %q), want (sort=%d idx=%d vol=false %q %q)",
+				dbIdx, sortOrder, chIdx, isVol, title, rawURL, dbIdx, dbIdx, wantTitle, wantURL)
+		}
+		dbIdx++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate persisted chapters: %v", err)
+	}
+	if dbIdx != 6 {
+		t.Fatalf("db chapter count = %d, want 6", dbIdx)
 	}
 	swapped := slices.Clone(list.Items)
 	for i := 2; i < 4; i++ {
@@ -286,6 +327,10 @@ func TestTOCPaginationCompleteAndSleep(t *testing.T) {
 	}
 	if fetches := mock.Count(); fetches != 3 {
 		t.Fatalf("page fetches = %d, want 3", fetches)
+	}
+	wantCalls := []string{p1, p2, p3}
+	if gotCalls := mock.Calls(); !slices.Equal(gotCalls, wantCalls) {
+		t.Fatalf("page fetch order = %v, want %v", gotCalls, wantCalls)
 	}
 }
 

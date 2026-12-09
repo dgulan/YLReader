@@ -440,6 +440,7 @@ func (s *ContentService) fetchContentWithHeaders(ctx context.Context, rules cont
 			}
 			visited[base] = true
 		}
+		engine.SetVariable("baseUrl", base)
 		body := string(resp.Body)
 		node, err := parser.NewHTMLDocumentNode(body)
 		if err != nil {
