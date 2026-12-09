@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -77,19 +78,19 @@ func run() error {
 	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
 	if dsn == "" {
 		log.Error("DATABASE_URL is required")
-		os.Exit(1)
+		return errors.New("DATABASE_URL is required")
 	}
 
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		log.Error("connect postgres", "error", err)
-		os.Exit(1)
+		return err
 	}
 	defer pool.Close()
 	if err := pool.Ping(ctx); err != nil {
 		log.Error("ping postgres", "error", err)
-		os.Exit(1)
+		return err
 	}
 	schemaCtx, schemaCancel := context.WithTimeout(ctx, 5*time.Second)
 	err = repository.CheckSchema(schemaCtx, pool)
@@ -109,12 +110,12 @@ func run() error {
 	case errors.Is(err, crypto.ErrNoKey):
 		if !isDevelopmentEnv(env) {
 			log.Error("YREADER_HEADER_KEY_<KID> is required unless ENVIRONMENT=development")
-			os.Exit(1)
+			return fmt.Errorf("YREADER_HEADER_KEY_<KID> is required unless ENVIRONMENT=development: %w", err)
 		}
 		log.Warn("book source header encryption disabled; set YREADER_HEADER_KEY_<KID> to enable")
 	default:
 		log.Error("load header keyring", "error", err)
-		os.Exit(1)
+		return err
 	}
 
 	authSvc := service.NewAuthService(pool, []byte(secret), service.DefaultAccessTTL, 30*24*time.Hour)
@@ -125,6 +126,7 @@ func run() error {
 		created, err := authSvc.EnsureSeedUser(ctx, seedUser, seedPass)
 		if err != nil {
 			log.Error("seed user", "error", err)
+			return err
 		} else if created {
 			log.Info("seed user created", "username", seedUser)
 		}
@@ -187,7 +189,7 @@ func run() error {
 	storageProvider, err := storage.NewLocalFS(storageDir)
 	if err != nil {
 		log.Error("init storage", "error", err)
-		os.Exit(1)
+		return err
 	}
 
 	// 后台异步任务：WorkerPool 以 DB 为权威队列（FOR UPDATE SKIP LOCKED），
