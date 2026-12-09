@@ -82,16 +82,20 @@ func run() error {
 	}
 
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	dbCtx, dbCancel := context.WithTimeout(ctx, 5*time.Second)
+	pool, err := pgxpool.New(dbCtx, dsn)
 	if err != nil {
+		dbCancel()
 		log.Error("connect postgres", "error", err)
 		return err
 	}
 	defer pool.Close()
-	if err := pool.Ping(ctx); err != nil {
+	if err := pool.Ping(dbCtx); err != nil {
+		dbCancel()
 		log.Error("ping postgres", "error", err)
 		return err
 	}
+	dbCancel()
 	schemaCtx, schemaCancel := context.WithTimeout(ctx, 5*time.Second)
 	err = repository.CheckSchema(schemaCtx, pool)
 	schemaCancel()
