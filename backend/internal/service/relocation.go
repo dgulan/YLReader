@@ -97,8 +97,9 @@ func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *reposi
 	idx := relocationIndex(int(p.ChapterIndex), oldTotal, total)
 	strategy, confidence := "ratio", 0.3
 	if key != "" {
+		// Widen before adding the radius, then cap at the largest stored chapter index.
 		var hit int32
-		err = tx.QueryRow(ctx, `SELECT chapter_index FROM chapters WHERE book_id=$1 AND source_id=$2 AND NOT is_volume AND normalized_title=$3 AND chapter_index BETWEEN greatest(0,$4::int-20) AND $4::int+20 ORDER BY abs(chapter_index-$4::int), (title=$5) DESC,chapter_index LIMIT 1`, book.ID, source, key, p.ChapterIndex, title).Scan(&hit)
+		err = tx.QueryRow(ctx, `SELECT chapter_index FROM chapters WHERE book_id=$1 AND source_id=$2 AND NOT is_volume AND normalized_title=$3 AND chapter_index BETWEEN greatest(0,$4::int-20) AND least(2147483647, $4::int::bigint+20)::int ORDER BY abs(chapter_index-$4::int), (title=$5) DESC,chapter_index LIMIT 1`, book.ID, source, key, p.ChapterIndex, title).Scan(&hit)
 		if err == nil {
 			idx = hit
 			strategy = "exact"
@@ -110,7 +111,7 @@ func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *reposi
 			if _, err = tx.Exec(ctx, `SET LOCAL pg_trgm.similarity_threshold=0.3`); err != nil {
 				return nil, "", 0, 0, err
 			}
-			err = tx.QueryRow(ctx, `SELECT chapter_index,similarity(normalized_title,$3)::float8 FROM chapters WHERE book_id=$1 AND source_id=$2 AND NOT is_volume AND chapter_index BETWEEN greatest(0,$4::int-100) AND $4::int+100 AND normalized_title % $3 AND similarity(normalized_title,$3)>=0.6 ORDER BY similarity(normalized_title,$3) DESC,abs(chapter_index-$4::int),chapter_index LIMIT 1`, book.ID, source, key, p.ChapterIndex).Scan(&hit, &confidence)
+			err = tx.QueryRow(ctx, `SELECT chapter_index,similarity(normalized_title,$3)::float8 FROM chapters WHERE book_id=$1 AND source_id=$2 AND NOT is_volume AND chapter_index BETWEEN greatest(0,$4::int-100) AND least(2147483647, $4::int::bigint+100)::int AND normalized_title % $3 AND similarity(normalized_title,$3)>=0.6 ORDER BY similarity(normalized_title,$3) DESC,abs(chapter_index-$4::int),chapter_index LIMIT 1`, book.ID, source, key, p.ChapterIndex).Scan(&hit, &confidence)
 			if err == nil {
 				idx = hit
 				strategy = "fuzzy"

@@ -87,11 +87,14 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 	if !src.Enabled {
 		return nil, fmt.Errorf("%w: target source disabled", repository.ErrInvalidArgument)
 	}
+	if src.BookSourceType == 3 {
+		return nil, fmt.Errorf("%w: local source cannot be used for online books", repository.ErrInvalidArgument)
+	}
 
 	target := ""
 	if bookURL != nil && strings.TrimSpace(*bookURL) != "" {
 		target = strings.TrimSpace(*bookURL)
-		if verr := validateHTTPURL(target); verr != nil {
+		if verr := ValidateSourceURL(target); verr != nil {
 			return nil, verr
 		}
 	} else {
@@ -176,6 +179,9 @@ func (s *MappingService) Add(ctx context.Context, userID, bookID, sourceID uuid.
 	if err != nil {
 		return nil, err
 	}
+	if book.BookType == repository.BookTypeLocal {
+		return nil, fmt.Errorf("%w: local books cannot use alternate source mappings", repository.ErrInvalidArgument)
+	}
 	src, err := s.sources.Get(ctx, s.pool, userID, sourceID)
 	if err != nil {
 		if errors.Is(err, repository.ErrNotFound) {
@@ -186,8 +192,11 @@ func (s *MappingService) Add(ctx context.Context, userID, bookID, sourceID uuid.
 	if !src.Enabled {
 		return nil, fmt.Errorf("%w: source disabled", ErrUnprocessable)
 	}
+	if src.BookSourceType == 3 {
+		return nil, fmt.Errorf("%w: local source cannot be used for online books", ErrUnprocessable)
+	}
 	u := strings.TrimSpace(bookURL)
-	if verr := validateHTTPURL(u); verr != nil {
+	if verr := ValidateSourceURL(u); verr != nil {
 		return nil, verr
 	}
 	if tocURL != nil {

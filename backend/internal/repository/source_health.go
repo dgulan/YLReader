@@ -32,8 +32,8 @@ func (r *SourceHealthRepository) RecordSuccess(ctx context.Context, q Querier, u
 		UPDATE book_sources
 		   SET failure_count = 0,
 		       respond_time = CASE
-		         WHEN respond_time = 0 THEN $3
-		         ELSE ((respond_time * 3 + $3) / 4)::integer
+		         WHEN respond_time = 0 THEN $3::integer
+		         ELSE ((respond_time::bigint * 3 + $3::integer) / 4)::integer
 		       END,
 		       last_checked_at = now(),
 		       last_success_at = now()
