@@ -91,7 +91,7 @@ func (r *BookshelfRepository) ListPage(ctx context.Context, q Querier, userID uu
 	pageArgs := append(append([]any{}, all...), limit, offset)
 	rows, err := q.Query(ctx, `SELECT `+bookshelfColumns+`
 		FROM v_bookshelf WHERE `+where+`
-		ORDER BY last_read_at DESC NULLS LAST, created_at DESC
+		ORDER BY last_read_at DESC NULLS LAST, created_at DESC, id DESC
 		LIMIT $`+strconv.Itoa(len(args)+2)+` OFFSET $`+strconv.Itoa(len(args)+3),
 		pageArgs...)
 	if err != nil {

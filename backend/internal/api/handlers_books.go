@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,9 +26,14 @@ func (s *Server) ListBooks(w http.ResponseWriter, r *http.Request, params ListBo
 	if pageSize > 100 {
 		pageSize = 100
 	}
+	// Keep unrepresentable offsets beyond the end of the bookshelf.
+	offset := math.MaxInt
+	if page-1 <= math.MaxInt/pageSize {
+		offset = (page - 1) * pageSize
+	}
 	f := repository.BookshelfFilter{
 		Limit:       pageSize,
-		Offset:      (page - 1) * pageSize,
+		Offset:      offset,
 		NeedsSource: params.NeedsSource,
 	}
 	if params.Q != nil {

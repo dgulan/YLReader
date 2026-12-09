@@ -182,9 +182,7 @@ func (r *BookRepository) UpdateMeta(ctx context.Context, q Querier, userID, book
 		s := string(*p.Status)
 		status = &s
 	}
-	var version int64
-	var updatedAt time.Time
-	err := q.QueryRow(ctx, `
+	book, err := scanBook(q.QueryRow(ctx, `
 		UPDATE books SET
 			name = COALESCE($3, name),
 			author = COALESCE($4, author),
@@ -194,17 +192,13 @@ func (r *BookRepository) UpdateMeta(ctx context.Context, q Querier, userID, book
 			normalized_name = COALESCE($9, normalized_name),
 			normalized_author = COALESCE($10, normalized_author)
 		WHERE id = $1 AND user_id = $2 AND version = $8
-		RETURNING version, updated_at`,
+		RETURNING `+bookColumns,
 		bookID, userID, p.Name, p.Author, p.CustomCoverURL, p.Intro, status, expectedVersion, normalizedName, normalizedAuthor,
-	).Scan(&version, &updatedAt)
+	))
 	if err == nil {
-		b, gerr := r.Get(ctx, q, userID, bookID)
-		if gerr != nil {
-			return nil, gerr
-		}
-		return b, nil
+		return book, nil
 	}
-	if err != pgx.ErrNoRows {
+	if err != ErrNotFound {
 		if isUniqueViolation(err) {
 			return nil, fmt.Errorf("%w: %w", ErrDuplicate, err)
 		}

@@ -894,7 +894,7 @@ type SourceCreate struct {
 	BookSourceGroup *string `json:"book_source_group,omitempty"`
 	BookSourceName  string  `json:"book_source_name"`
 
-	// BookSourceType 0=HTML,1=JSON,2=CSS,3=本地书库（虚拟源）
+	// BookSourceType 0=HTML,1=JSON,2=CSS
 	BookSourceType *int                    `json:"book_source_type,omitempty"`
 	BookSourceUrl  string                  `json:"book_source_url"`
 	Charset        *string                 `json:"charset"`
@@ -936,7 +936,7 @@ type SourceUpdate struct {
 	BookSourceGroup *string `json:"book_source_group,omitempty"`
 	BookSourceName  *string `json:"book_source_name,omitempty"`
 
-	// BookSourceType 0=HTML,1=JSON,2=CSS,3=本地书库（虚拟源）
+	// BookSourceType 0=HTML,1=JSON,2=CSS
 	BookSourceType *int                    `json:"book_source_type,omitempty"`
 	BookSourceUrl  *string                 `json:"book_source_url,omitempty"`
 	Charset        *string                 `json:"charset"`

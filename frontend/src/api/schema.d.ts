@@ -886,7 +886,7 @@ export interface components {
             /** @default 默认 */
             book_source_group: string;
             /**
-             * @description 0=HTML,1=JSON,2=CSS,3=本地书库（虚拟源）
+             * @description 0=HTML,1=JSON,2=CSS
              * @default 0
              */
             book_source_type: number;
@@ -911,7 +911,7 @@ export interface components {
             book_source_url?: string;
             book_source_name?: string;
             book_source_group?: string;
-            /** @description 0=HTML,1=JSON,2=CSS,3=本地书库（虚拟源） */
+            /** @description 0=HTML,1=JSON,2=CSS */
             book_source_type?: number;
             enabled?: boolean;
             enabled_explore?: boolean;

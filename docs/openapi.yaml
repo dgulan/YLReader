@@ -1507,7 +1507,7 @@ components:
         book_source_url: { type: string, format: uri, pattern: '^https?://' }
         book_source_name: { type: string, minLength: 1, maxLength: 128 }
         book_source_group: { type: string, maxLength: 64, default: 默认 }
-        book_source_type: { type: integer, minimum: 0, maximum: 3, default: 0, description: "0=HTML,1=JSON,2=CSS,3=本地书库（虚拟源）" }
+        book_source_type: { type: integer, minimum: 0, maximum: 2, default: 0, description: "0=HTML,1=JSON,2=CSS" }
         enabled: { type: boolean, default: true }
         enabled_explore: { type: boolean, default: true }
         weight: { type: integer, default: 0 }
@@ -1529,7 +1529,7 @@ components:
         book_source_url: { type: string, format: uri }
         book_source_name: { type: string, maxLength: 128 }
         book_source_group: { type: string, maxLength: 64 }
-        book_source_type: { type: integer, minimum: 0, maximum: 3, description: "0=HTML,1=JSON,2=CSS,3=本地书库（虚拟源）" }
+        book_source_type: { type: integer, minimum: 0, maximum: 2, description: "0=HTML,1=JSON,2=CSS" }
         enabled: { type: boolean }
         enabled_explore: { type: boolean }
         weight: { type: integer }
