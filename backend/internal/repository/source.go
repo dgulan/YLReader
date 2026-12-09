@@ -116,6 +116,12 @@ func defaultJSON(v json.RawMessage) json.RawMessage {
 // Create 插入一条书源并回填 id/version/时间戳。
 // id 由调用方（或此处）预生成：AAD 需要 id，因此不允许依赖 DB DEFAULT。
 func (r *SourceRepository) Create(ctx context.Context, q Querier, s *BookSource) error {
+	return r.create(ctx, q, s, "")
+}
+
+// create keeps the ordinary insert strict. Import can opt into its tenant/URL
+// conflict target while leaving all other insertion failures observable.
+func (r *SourceRepository) create(ctx context.Context, q Querier, s *BookSource, onConflict string) error {
 	if s.BookSourceGroup == "" {
 		s.BookSourceGroup = "默认"
 	}
@@ -133,7 +139,7 @@ func (r *SourceRepository) Create(ctx context.Context, q Querier, s *BookSource)
 			charset, concurrent_rate, header, login_url, login_check_js, rules,
 			failure_count, last_checked_at, last_success_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-		RETURNING version, created_at, updated_at`,
+		`+onConflict+` RETURNING version, created_at, updated_at`,
 		s.ID, s.UserID, s.BookSourceURL, s.BookSourceName, s.BookSourceGroup,
 		s.BookSourceType, s.Enabled, s.EnabledExplore, s.Weight, s.RespondTime,
 		s.Charset, s.ConcurrentRate, header, s.LoginURL, s.LoginCheckJS, defaultJSON(s.Rules),

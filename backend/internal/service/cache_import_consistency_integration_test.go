@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"yreader/backend/internal/engine/fetcher"
 	"yreader/backend/internal/pkg/cache"
@@ -23,10 +24,11 @@ import (
 type consistencyQueryKey struct{}
 
 type consistencyTracer struct {
-	match func(string) bool
-	start func()
-	end   func()
-	count int
+	match   func(string) bool
+	start   func()
+	end     func()
+	onError func(error)
+	count   int
 }
 
 func (tr *consistencyTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
@@ -41,7 +43,13 @@ func (tr *consistencyTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q
 }
 
 func (tr *consistencyTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if data.Err == nil && ctx.Value(consistencyQueryKey{}) == true && tr.end != nil {
+	if ctx.Value(consistencyQueryKey{}) != true {
+		return
+	}
+	if data.Err != nil && tr.onError != nil {
+		tr.onError(data.Err)
+	}
+	if data.Err == nil && tr.end != nil {
 		tr.end()
 	}
 }
@@ -190,7 +198,17 @@ func TestImportPreviewSavepointIsolation(t *testing.T) {
 	pool := testutil.TestPool(t)
 	user := seedUserForServiceTest(t, pool)
 	ctx := t.Context()
-	svc := NewSourceService(pool)
+	var state string
+	tracer := &consistencyTracer{
+		match: func(sql string) bool { return strings.Contains(sql, "INSERT INTO book_sources") },
+		onError: func(err error) {
+			var pgError *pgconn.PgError
+			if errors.As(err, &pgError) {
+				state = pgError.Code
+			}
+		},
+	}
+	svc := NewSourceService(consistencyPool(t, pool, tracer))
 	entry := func(name, host string) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"bookSourceUrl":"https://%s.invalid","bookSourceName":%q}`, host, name))
 	}
@@ -206,11 +224,11 @@ func TestImportPreviewSavepointIsolation(t *testing.T) {
 	preview := repository.ImportOptions{DryRun: true}
 	report, err := svc.Import(ctx, user, sources, preview)
 	if err != nil || report.Success != 2 || report.Failed != 1 || report.Failures[0].Index != 0 ||
-		!strings.Contains(report.Failures[0].Message, "22021") {
+		report.Failures[0].Message != "internal error" || state != "22021" {
 		t.Fatalf("preview %+v %v", report, err)
 	}
 	countSources(0)
-	t.Logf("NUL preview successes=%d failures=%d stored=0", report.Success, report.Failed)
+	t.Logf("NUL preview SQLSTATE=%s successes=%d failures=%d stored=0", state, report.Success, report.Failed)
 
 	report, err = svc.Import(ctx, user, sources, repository.ImportOptions{})
 	if err != nil || report.Success != 2 || report.Failed != 1 {

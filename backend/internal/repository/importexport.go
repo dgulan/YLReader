@@ -111,7 +111,7 @@ func (r *ImportExportRepository) Import(ctx context.Context, q Querier, userID u
 		}
 		if itemErr != nil {
 			rep.Failed++
-			rep.Failures = append(rep.Failures, ImportFailure{Index: i, URL: s.BookSourceURL, Message: itemErr.Error()})
+			rep.Failures = append(rep.Failures, ImportFailure{Index: i, URL: s.BookSourceURL, Message: sourceImportWriteMessage(itemErr)})
 			continue
 		}
 		switch result.action {
@@ -136,6 +136,23 @@ func (r *ImportExportRepository) Import(ctx context.Context, q Querier, userID u
 	return rep, nil
 }
 
+// Use the same public messages as the normal API error classification without
+// putting database or cryptographic diagnostics in a per-item response.
+func sourceImportWriteMessage(err error) string {
+	switch {
+	case errors.Is(err, ErrInvalidArgument):
+		return "invalid request"
+	case errors.Is(err, ErrDuplicate):
+		return "resource conflict"
+	case errors.Is(err, ErrNotFound):
+		return "resource not found"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "source timeout"
+	default:
+		return "internal error"
+	}
+}
+
 type importAction uint8
 
 const (
@@ -153,22 +170,29 @@ type importOutcome struct {
 func (r *ImportExportRepository) importOne(ctx context.Context, q Querier, sources *SourceRepository, s *BookSource, overwrite string) (importOutcome, error) {
 	var id uuid.UUID
 	var name string
-	err := q.QueryRow(ctx, `SELECT id, book_source_name FROM book_sources WHERE user_id = $1 AND book_source_url = $2`,
-		s.UserID, s.BookSourceURL).Scan(&id, &name)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		if err := sources.Create(ctx, q, s); err != nil {
+	const lookup = `SELECT id, book_source_name FROM book_sources WHERE user_id = $1 AND book_source_url = $2`
+	err := q.QueryRow(ctx, lookup, s.UserID, s.BookSourceURL).Scan(&id, &name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		const conflict = `ON CONFLICT (user_id, book_source_url) DO NOTHING`
+		err = sources.create(ctx, q, s, conflict)
+		if err == nil {
+			return importOutcome{action: importCreated, id: s.ID}, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
 			return importOutcome{}, err
 		}
-		return importOutcome{action: importCreated, id: s.ID}, nil
-	case err != nil:
+		// Read the committed winner in a fresh statement. DO NOTHING keeps the
+		// import transaction usable when this item is inside a preview savepoint.
+		err = q.QueryRow(ctx, lookup, s.UserID, s.BookSourceURL).Scan(&id, &name)
+	}
+	if err != nil {
 		return importOutcome{}, err
-	case overwrite == "update":
+	}
+	if overwrite == "update" {
 		err := r.updateSource(ctx, q, id, s.UserID, s)
 		return importOutcome{action: importUpdated, id: id}, err
-	default:
-		return importOutcome{action: importSkipped, existingName: name}, nil
 	}
+	return importOutcome{action: importSkipped, existingName: name}, nil
 }
 
 // parseSource 把单条原始 JSON 解析为 BookSource（关系列 + 原始 rules）。
@@ -259,9 +283,7 @@ func parseSource(raw json.RawMessage, userID uuid.UUID) (*BookSource, error) {
 func (r *ImportExportRepository) updateSource(ctx context.Context, q Querier, id, userID uuid.UUID, s *BookSource) error {
 	// DEF-SEC-01 / S5-1：overwrite=update 走独立 UPDATE（不经 SourceRepository.Create），
 	// 必须在此显式密封 header，否则批量导入的 Cookie/Token 会明文落库。
-	if s.ID == uuid.Nil {
-		s.ID = id
-	}
+	s.ID = id
 	header, hErr := sealSourceHeaderValue(s)
 	if hErr != nil {
 		return hErr
