@@ -112,11 +112,6 @@ func (s *ImportService) ImportBook(
 	ctx context.Context, userID uuid.UUID, file *os.File, size int64,
 	fileHash, filename, fileType string, title, author *string,
 ) (*ImportBookResult, error) {
-	src, err := s.localSource.EnsureLocalSource(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-
 	// 三态预检查：命中 = 已导入；ErrNotFound = 新书；其它错误熔断。
 	existing, err := s.books.GetByFileHash(ctx, s.pool, userID, fileHash)
 	switch {
@@ -177,6 +172,12 @@ func (s *ImportService) ImportBook(
 		}
 	} else if !errors.Is(ferr, repository.ErrNotFound) {
 		return nil, fmt.Errorf("find book: %w", ferr)
+	}
+
+	// 解析和名称预检通过后才创建虚拟源，拒绝无效文件时不写入书库。
+	src, err := s.localSource.EnsureLocalSource(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 
 	// 预分配 ID：正文落盘路径与 books.id 保持一致。

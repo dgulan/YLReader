@@ -55,7 +55,7 @@ export interface paths {
         put?: never;
         /**
          * 吊销当前 refresh token
-         * @description 吊销提交的 refresh token；不延长或重新签发 access token。
+         * @description 需要有效 Bearer 认证。省略请求体时返回 204，会话状态不变。提交有效 refresh token 时沿用原撤销行为。此操作不撤销、延长或重新签发 access token。
          */
         post: operations["logout"];
         delete?: never;
@@ -1588,13 +1588,13 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["RefreshRequest"];
             };
         };
         responses: {
-            /** @description 已吊销 */
+            /** @description 请求处理成功。空请求体不会撤销会话。 */
             204: {
                 headers: {
                     [name: string]: unknown;

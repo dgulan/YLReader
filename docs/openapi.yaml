@@ -120,16 +120,16 @@ paths:
       tags: [auth]
       operationId: logout
       summary: 吊销当前 refresh token
-      description: 吊销提交的 refresh token；不延长或重新签发 access token。
+      description: 需要有效 Bearer 认证。省略请求体时返回 204，会话状态不变。提交有效 refresh token 时沿用原撤销行为。此操作不撤销、延长或重新签发 access token。
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/RefreshRequest'
       responses:
         '204':
-          description: 已吊销
+          description: 请求处理成功。空请求体不会撤销会话。
         '401':
           $ref: '#/components/responses/Unauthorized'
 

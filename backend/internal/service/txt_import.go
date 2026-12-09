@@ -2,18 +2,20 @@ package service
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
-	"golang.org/x/text/encoding/unicode"
 
 	"yreader/backend/internal/repository"
 )
@@ -39,21 +41,24 @@ const (
 	txtMaxChapters           = 20000
 )
 
-// decodeTXT 按 BOM → UTF-16 → UTF-8 → GBK → Big5 → ISO-8859-1 顺序解码。
-func decodeTXT(raw []byte) string {
+// decodeTXT 按 BOM → UTF-16 → UTF-8 → GBK → Big5 → GB18030 → ISO-8859-1 顺序解码。
+func decodeTXT(raw []byte) (string, error) {
 	switch {
 	case len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF:
-		return string(raw[3:])
+		if !utf8.Valid(raw[3:]) {
+			return "", fmt.Errorf("%w: invalid UTF-8 after BOM", repository.ErrInvalidArgument)
+		}
+		return string(raw[3:]), nil
 	case len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE:
-		return decodeUTF16(raw[2:], unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM))
+		return decodeUTF16(raw[2:], binary.LittleEndian)
 	case len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF:
-		return decodeUTF16(raw[2:], unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM))
+		return decodeUTF16(raw[2:], binary.BigEndian)
 	}
 
 	// 直接对整个缓冲区做 UTF-8 判定：按字节切片抽样可能截断多字节序列，
 	// 导致合法 UTF-8 被误判并降级成 GBK（3000 章样本曾因此只切出 4 块）。
 	if utf8.Valid(raw) {
-		return string(raw)
+		return string(raw), nil
 	}
 	// GBK 与 Big5 的字节区间存在重叠：同一段字节往往能被两者「成功」解码，
 	// 但只有其中一种还原出真实文字。这里按「分章标题命中数」打分择优，
@@ -63,22 +68,25 @@ func decodeTXT(raw []byte) string {
 	switch {
 	case gbkOK && big5OK:
 		if chapterScore(big5Text) > chapterScore(gbkText) {
-			return big5Text
+			return big5Text, nil
 		}
-		return gbkText
+		return gbkText, nil
 	case gbkOK:
-		return gbkText
+		return gbkText, nil
 	case big5OK:
-		return big5Text
+		return big5Text, nil
 	}
-	out, _ := charmap.ISO8859_1.NewDecoder().Bytes(raw)
-	return string(out)
+	if text, ok := decodeIfValid(raw, simplifiedchinese.GB18030.NewDecoder()); ok {
+		return text, nil
+	}
+	out, err := charmap.ISO8859_1.NewDecoder().Bytes(raw)
+	return string(out), err
 }
 
 // decodeIfValid 用指定解码器解码；解码失败或结果不是合法 UTF-8 时返回 false。
 func decodeIfValid(raw []byte, dec *encoding.Decoder) (string, bool) {
 	out, err := dec.Bytes(raw)
-	if err != nil || !utf8.Valid(out) {
+	if err != nil || !utf8.Valid(out) || strings.ContainsRune(string(out), utf8.RuneError) {
 		return "", false
 	}
 	return string(out), true
@@ -91,12 +99,27 @@ func chapterScore(s string) int {
 		len(reVolume.FindAllStringIndex(s, -1))
 }
 
-func decodeUTF16(b []byte, enc encoding.Encoding) string {
-	out, err := enc.NewDecoder().Bytes(b)
-	if err != nil {
-		return string(b)
+func decodeUTF16(b []byte, order binary.ByteOrder) (string, error) {
+	if len(b)%2 != 0 {
+		return "", fmt.Errorf("%w: incomplete UTF-16 code unit", repository.ErrInvalidArgument)
 	}
-	return string(out)
+	var text strings.Builder
+	for i := 0; i < len(b); i += 2 {
+		r := rune(order.Uint16(b[i:]))
+		if utf16.IsSurrogate(r) {
+			if i+2 < len(b) {
+				r = utf16.DecodeRune(r, rune(order.Uint16(b[i+2:])))
+			} else {
+				r = utf8.RuneError
+			}
+			if r == utf8.RuneError {
+				return "", fmt.Errorf("%w: unpaired UTF-16 surrogate", repository.ErrInvalidArgument)
+			}
+			i += 2
+		}
+		text.WriteRune(r)
+	}
+	return text.String(), nil
 }
 
 // normalizeText 统一换行并压缩多余空行。
@@ -181,30 +204,20 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 	if len(locs) > txtMaxChapters {
 		return nil, nil, fmt.Errorf("%w: txt chapter count %d exceeds %d limit", repository.ErrInvalidArgument, len(locs), txtMaxChapters)
 	}
+
 	splitWarned := false
-	for i, loc := range locs {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		title := strings.TrimSpace(text[loc[0]:loc[1]])
-		start := loc[1]
-		end := len(text)
-		if i+1 < len(locs) {
-			end = locs[i+1][0]
-		}
-		content := normalizeText(text[start:end])
-		isVol := re == reVolume
+	appendChapter := func(title, content string, isVol bool) error {
 		runes := []rune(content)
 		if len(runes) <= txtSingleChapterMaxRunes {
 			if len(pb.Chapters) >= txtMaxChapters {
-				return nil, nil, fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
+				return fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
 			}
 			pb.Chapters = append(pb.Chapters, parsedChapter{
 				Title:    title,
 				IsVolume: isVol,
 				Content:  content,
 			})
-			continue
+			return nil
 		}
 		if !splitWarned {
 			warnings = append(warnings, fmt.Sprintf("部分超长章节超过 %d 字符，已自动分段", txtSingleChapterMaxRunes))
@@ -212,7 +225,7 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 		}
 		for part, pos := 1, 0; pos < len(runes); part, pos = part+1, pos+txtSingleChapterMaxRunes {
 			if len(pb.Chapters) >= txtMaxChapters {
-				return nil, nil, fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
+				return fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
 			}
 			chunkEnd := pos + txtSingleChapterMaxRunes
 			if chunkEnd > len(runes) {
@@ -228,8 +241,48 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 				Content:  string(runes[pos:chunkEnd]),
 			})
 		}
+		return nil
+	}
+	if preface := txtPreface(text[:locs[0][0]]); preface != "" {
+		if err := appendChapter("序章", preface, false); err != nil {
+			return nil, nil, err
+		}
+	}
+	for i, loc := range locs {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		title := strings.TrimSpace(text[loc[0]:loc[1]])
+		start := loc[1]
+		end := len(text)
+		if i+1 < len(locs) {
+			end = locs[i+1][0]
+		}
+		content := normalizeText(text[start:end])
+		if err := appendChapter(title, content, re == reVolume); err != nil {
+			return nil, nil, err
+		}
 	}
 	return pb, warnings, nil
+}
+
+// txtPreface 跳过开头连续的书名、作者和简介标签，保留后续实际正文。
+func txtPreface(prefix string) string {
+	prefix = normalizeText(prefix)
+	for prefix != "" {
+		line, rest, _ := strings.Cut(prefix, "\n")
+		label, _, found := strings.Cut(strings.Replace(line, "：", ":", 1), ":")
+		if !found {
+			break
+		}
+		switch strings.TrimSpace(label) {
+		case "书名", "作者", "简介":
+			prefix = strings.TrimSpace(rest)
+		default:
+			return prefix
+		}
+	}
+	return prefix
 }
 
 // parseTXT 解码并分章。
@@ -254,5 +307,15 @@ func (s *ImportService) parseTXT(ctx context.Context, file *os.File, size int64,
 	if len(raw) == 0 {
 		return nil, nil, fmt.Errorf("%w: empty file", repository.ErrInvalidArgument)
 	}
-	return parseTXTRaw(ctx, decodeTXT(raw), bookTitle)
+	text, err := decodeTXT(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	text = strings.ReplaceAll(text, "\x00", "")
+	if strings.TrimSpace(text) == "" || strings.IndexFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && !strings.ContainsRune("\t\r\n\f\v", r)
+	}) >= 0 {
+		return nil, nil, fmt.Errorf("%w: TXT is empty or contains binary control characters", repository.ErrInvalidArgument)
+	}
+	return parseTXTRaw(ctx, text, bookTitle)
 }

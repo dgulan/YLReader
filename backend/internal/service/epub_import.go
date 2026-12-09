@@ -3,6 +3,7 @@ package service
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -58,6 +60,7 @@ type epubPackage struct {
 		Items []epubManifestItem `xml:"item"`
 	} `xml:"manifest"`
 	Spine struct {
+		TOC      string `xml:"toc,attr"`
 		ItemRefs []struct {
 			IDRef string `xml:"idref,attr"`
 		} `xml:"itemref"`
@@ -65,8 +68,10 @@ type epubPackage struct {
 }
 
 type ncxPoint struct {
-	Label  string     `xml:"navLabel>text"`
-	Src    string     `xml:"content>src,attr"`
+	Label   string `xml:"navLabel>text"`
+	Content struct {
+		Src string `xml:"src,attr"`
+	} `xml:"content"`
 	Points []ncxPoint `xml:"navPoint"`
 }
 
@@ -108,7 +113,7 @@ func readZipFileBounded(ctx context.Context, f *zip.File, budget *epubReadBudget
 	}
 	rc, err := f.Open()
 	if err != nil {
-		return nil, err
+		return nil, classifyEPUBReadError(err)
 	}
 	defer rc.Close()
 
@@ -121,7 +126,7 @@ func readZipFileBounded(ctx context.Context, f *zip.File, budget *epubReadBudget
 	}
 	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, classifyEPUBReadError(err)
 	}
 	if int64(len(data)) > int64(epubMaxEntryBytes) {
 		return nil, fmt.Errorf("%w: epub entry %q exceeds %d bytes limit", repository.ErrInvalidArgument, f.Name, epubMaxEntryBytes)
@@ -135,6 +140,18 @@ func readZipFileBounded(ctx context.Context, f *zip.File, budget *epubReadBudget
 	return data, nil
 }
 
+// classifyEPUBReadError 保留取消和真实 I/O 错误，只将无法读取的 EPUB 格式归作无效输入。
+func classifyEPUBReadError(err error) error {
+	var corruptDeflate flate.CorruptInputError
+	if errors.Is(err, errEPUBEntryNotFound) || errors.Is(err, zip.ErrFormat) ||
+		errors.Is(err, zip.ErrAlgorithm) || errors.Is(err, zip.ErrChecksum) ||
+		errors.Is(err, zip.ErrInsecurePath) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &corruptDeflate) {
+		return fmt.Errorf("%w: %w", repository.ErrInvalidArgument, err)
+	}
+	return err
+}
+
 // resolveHref 把 OPF/NCX 内相对路径解析为 zip 内绝对路径。
 func resolveHref(baseDir, href string) string {
 	href = strings.SplitN(href, "#", 2)[0]
@@ -145,7 +162,7 @@ func resolveHref(baseDir, href string) string {
 		href = decoded
 	}
 	if strings.HasPrefix(href, "/") {
-		return path.Clean(href)
+		return strings.TrimPrefix(path.Clean(href), "/")
 	}
 	return path.Clean(path.Join(baseDir, href))
 }
@@ -243,7 +260,7 @@ func flattenNCX(ctx context.Context, points []ncxPoint, out *[]tocEntry) error {
 		}
 		*out = append(*out, tocEntry{
 			Title:    strings.TrimSpace(p.Label),
-			Href:     p.Src,
+			Href:     p.Content.Src,
 			HasChild: len(p.Points) > 0,
 		})
 		if err := flattenNCX(ctx, p.Points, out); err != nil {
@@ -332,6 +349,22 @@ func textOfNode(n *html.Node) string {
 	return b.String()
 }
 
+// EPUB2 优先采用 spine 指定的目录，保留旧书中省略 media-type 的 ncx 约定。
+func findEPUBNCX(pkg epubPackage, manifest map[string]epubManifestItem) (epubManifestItem, bool) {
+	if pkg.Spine.TOC != "" {
+		if item, ok := manifest[pkg.Spine.TOC]; ok {
+			return item, true
+		}
+	}
+	for _, item := range pkg.Manifest.Items {
+		if item.MediaType == "application/x-dtbncx+xml" {
+			return item, true
+		}
+	}
+	item, ok := manifest["ncx"]
+	return item, ok
+}
+
 // parseEPUB 解析 EPUB：元数据、封面、目录与正文。
 func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64, fallbackTitle string) (*parsedBook, []string, error) {
 	if err := ctx.Err(); err != nil {
@@ -339,7 +372,7 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 	}
 	zr, err := zip.NewReader(file, size)
 	if err != nil {
-		return nil, nil, fmt.Errorf("epub: open zip: %w", err)
+		return nil, nil, fmt.Errorf("epub: open zip: %w", classifyEPUBReadError(err))
 	}
 	budget := &epubReadBudget{remaining: epubMaxTotalBytes}
 	if err := checkEPUBDRM(ctx, zr, budget); err != nil {
@@ -348,22 +381,25 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 
 	containerRaw, err := readZipByName(ctx, zr, "META-INF/container.xml", budget)
 	if err != nil {
-		return nil, nil, fmt.Errorf("epub: %w", err)
+		return nil, nil, fmt.Errorf("epub: %w", classifyEPUBReadError(err))
 	}
 	var ctr epubContainer
-	if err := xml.Unmarshal(containerRaw, &ctr); err != nil || len(ctr.Rootfiles) == 0 {
-		return nil, nil, fmt.Errorf("epub: invalid container.xml")
+	if err := xml.Unmarshal(containerRaw, &ctr); err != nil {
+		return nil, nil, fmt.Errorf("%w: epub: invalid container.xml: %w", repository.ErrInvalidArgument, err)
+	}
+	if len(ctr.Rootfiles) == 0 || strings.TrimSpace(ctr.Rootfiles[0].FullPath) == "" {
+		return nil, nil, fmt.Errorf("%w: epub: missing container rootfile", repository.ErrInvalidArgument)
 	}
 	opfPath := path.Clean(ctr.Rootfiles[0].FullPath)
 	opfDir := path.Dir(opfPath)
 
 	opfRaw, err := readZipByName(ctx, zr, opfPath, budget)
 	if err != nil {
-		return nil, nil, fmt.Errorf("epub: %w", err)
+		return nil, nil, fmt.Errorf("epub: %w", classifyEPUBReadError(err))
 	}
 	var pkg epubPackage
 	if err := xml.Unmarshal(opfRaw, &pkg); err != nil {
-		return nil, nil, fmt.Errorf("epub: invalid opf: %w", err)
+		return nil, nil, fmt.Errorf("%w: epub: invalid opf: %w", repository.ErrInvalidArgument, err)
 	}
 
 	pb := &parsedBook{}
@@ -416,12 +452,14 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 
 	// 目录：EPUB3 nav 优先，回退 EPUB2 NCX。
 	var toc []tocEntry
+	tocDir := opfDir
 	for _, it := range pkg.Manifest.Items {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if strings.Contains(it.Properties, "nav") {
-			data, nerr := readZipByName(ctx, zr, resolveHref(opfDir, it.Href), budget)
+		if slices.Contains(strings.Fields(it.Properties), "nav") {
+			navPath := resolveHref(opfDir, it.Href)
+			data, nerr := readZipByName(ctx, zr, navPath, budget)
 			if nerr != nil && !errors.Is(nerr, errEPUBEntryNotFound) {
 				return nil, nil, nerr
 			}
@@ -431,19 +469,22 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 					return nil, nil, terr
 				}
 				toc = parsedTOC
+				tocDir = path.Dir(navPath)
 			}
 			break
 		}
 	}
 	if len(toc) == 0 {
-		if ncxItem, ok := manifest["ncx"]; ok {
-			data, nerr := readZipByName(ctx, zr, resolveHref(opfDir, ncxItem.Href), budget)
+		if ncxItem, ok := findEPUBNCX(pkg, manifest); ok {
+			ncxPath := resolveHref(opfDir, ncxItem.Href)
+			data, nerr := readZipByName(ctx, zr, ncxPath, budget)
 			if nerr != nil && !errors.Is(nerr, errEPUBEntryNotFound) {
 				return nil, nil, nerr
 			}
 			if nerr == nil {
 				var ncx epubNCX
 				if xml.Unmarshal(data, &ncx) == nil {
+					tocDir = path.Dir(ncxPath)
 					if ferr := flattenNCX(ctx, ncx.NavMap.Points, &toc); ferr != nil {
 						return nil, nil, ferr
 					}
@@ -492,7 +533,7 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		target := resolveHref(opfDir, entry.Href)
+		target := resolveHref(tocDir, entry.Href)
 		text, ok := "", false
 		if target != "" {
 			var rerr error
