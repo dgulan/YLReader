@@ -3,7 +3,7 @@ import '@/reader-overlays.css'
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { api } from '@/api/reader'
-import { getSession, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
+import { getSession, getSessionGeneration, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
 import { db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache } from '@/db/chapters'
 import { useReaderConfig } from '@/stores/readerConfig'
 import VirtualList from '@/components/VirtualList.vue'
@@ -164,6 +164,8 @@ function onDirectoryClose() {
 let generation = 0, revision = 0, saveEpoch = 0, disposed = false, timer: ReturnType<typeof setTimeout> | undefined, controller = new AbortController()
 let bookController = new AbortController()
 let failedChapter: { index: number; offset: number } | undefined
+let localBeforeRemote: { index: number; offset: number } | undefined
+let remotePositionWrite: Promise<void> | undefined
 const switcher = ref<InstanceType<typeof SourceSwitcher>>()
 const bookmarks = ref<InstanceType<typeof BookmarksPanel>>()
 const overrideDialog = ref<InstanceType<typeof ChapterOverrideDialog>>()
@@ -200,12 +202,17 @@ const readableChapterCount = computed(() => (toc.value?.items ?? []).filter(chap
 const matchedChapterCount = computed(() => entries.value.filter(entry => !entry.disabled).length)
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
 const status = computed(() => conflict.value ? '进度有冲突' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
-async function persistLocal() {
-  if (!baseProgress.value || getSession()?.user.id !== owner || disposed) return
+async function persistLocal(selectedRemote?: Model<'Progress'>) {
+  const base = selectedRemote ?? baseProgress.value
+  if (!base || getSession()?.user.id !== owner || disposed) return
+  // A checkpoint must not queue the old position behind an in-flight remote selection.
+  if (!selectedRemote && remotePositionWrite) return remotePositionWrite
   const book = bookId.value, epoch = saveEpoch
   const current = () => !disposed && epoch === saveEpoch && book === bookId.value && getSession()?.user.id === owner
+  const visiblePosition = { index: index.value, offset: offset.value }
+  const position = selectedRemote ? visiblePosition : localBeforeRemote ?? visiblePosition
   try {
-    await db.positions.put({ key: bookKey(owner, book), owner, base: { ...baseProgress.value }, index: index.value, offset: offset.value, dirty: dirty.value })
+    await db.positions.put({ key: bookKey(owner, book), owner, base: { ...base }, ...position, dirty: !selectedRemote && dirty.value })
     if (current()) localFault.value = false
   } catch (e) { if (current()) localFault.value = true; throw e }
 }
@@ -225,7 +232,8 @@ function readingOffset() {
   return Math.min(start + visibleOffset(text, viewport.value), codePointLength(content.value?.content ?? ''))
 }
 function capture() {
-  if (error.value || loading.value || restoring.value || !body.value || !viewport.value) return
+  // A previewed remote chapter must not replace the unresolved local position.
+  if (localBeforeRemote || error.value || loading.value || restoring.value || !body.value || !viewport.value) return
   const next = readingOffset()
   if (offset.value !== next) { offset.value = next; dirty.value = true; revision++ }
 }
@@ -380,6 +388,7 @@ async function boot(refresh = false) {
   resetQuickCache()
   directoryQuery.value = ''
   saveEpoch++; localFault.value = false; saving.value = false; uncertain.value = false; reviewing.value = false
+  localBeforeRemote = undefined; remotePositionWrite = undefined
   bookController.abort(); bookController = new AbortController(); controller.abort()
   const signal = bookController.signal, requestedBook = bookId.value
   function check() { signal.throwIfAborted(); if (!owner || getSession()?.user.id !== owner) throw new DOMException('Aborted', 'AbortError') }
@@ -434,16 +443,42 @@ async function changeChapter(i: string | number, at = 0) {
   if (!await openChapter(target, at)) return
   dirty.value = true; revision++; await flush()
 }
-async function keepMine() { if (!conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return; baseProgress.value = conflict.value; conflict.value = undefined; uncertain.value = false; dirty.value = true; revision++; await flush() }
+async function keepMine() {
+  if (!conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
+  const remote = conflict.value, local = localBeforeRemote
+  if (local) {
+    const epoch = saveEpoch, requestedBook = bookId.value, session = getSessionGeneration()
+    if (getSession()?.user.id !== owner || !await openChapter(local.index, local.offset)) return
+    if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value ||
+        session !== getSessionGeneration() || conflict.value !== remote) return
+    localBeforeRemote = undefined
+  }
+  baseProgress.value = remote; conflict.value = undefined; uncertain.value = false; dirty.value = true; revision++
+  await flush()
+}
 async function useRemote() {
   if (!conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
-  const remote = conflict.value, epoch = saveEpoch, requestedBook = bookId.value
-  const current = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner
-  conflict.value = undefined; baseProgress.value = remote; dirty.value = false; uncertain.value = false
-  await openChapter(remote.chapter_index, remote.char_offset)
-  if (!current()) return
-  try { await persistLocal() }
-  catch { if (current()) saveError.value = '进度已同步，但本机记录更新失败，请保持页面打开并重试保存' }
+  const remote = conflict.value, epoch = saveEpoch, requestedBook = bookId.value, session = getSessionGeneration()
+  const sameReader = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value
+  const current = () => sameReader() && session === getSessionGeneration() && getSession()?.user.id === owner && conflict.value === remote
+  if (remote.book_id !== requestedBook || !current()) return
+  const previousError = saveError.value
+  clearTimeout(timer)
+  localBeforeRemote ??= { index: index.value, offset: offset.value }
+  reviewing.value = true
+  try {
+    if (!await openChapter(remote.chapter_index, remote.char_offset) || !current()) return
+    remotePositionWrite = persistLocal(remote)
+    await remotePositionWrite
+    if (!current()) return
+    baseProgress.value = remote; dirty.value = false; uncertain.value = false
+    conflict.value = undefined; localBeforeRemote = undefined
+    if (saveError.value === previousError) saveError.value = ''
+  } catch {
+    if (current()) saveError.value = '本机记录更新失败，请保持页面打开并重试选择'
+  } finally {
+    if (sameReader()) { reviewing.value = false; remotePositionWrite = undefined }
+  }
 }
 async function leave() {
   clearTimeout(timer); capture(); bookController.abort(); controller.abort()
