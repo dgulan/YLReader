@@ -12,6 +12,8 @@ import (
 // It never contains the target URL, response HTML or cookies.
 var ErrChallengeRequired = fmt.Errorf("%w: browser verification required", ErrUpstreamError)
 
+const challengeInspectionLimit = 64 << 10
+
 func challengeHeader(h http.Header) bool {
 	return strings.EqualFold(strings.TrimSpace(h.Get("cf-mitigated")), "challenge")
 }
@@ -29,6 +31,6 @@ func challengeResponse(status int, h http.Header, body []byte) bool {
 			return false
 		}
 	}
-	b := bytes.ToLower(body[:min(len(body), 64<<10)])
+	b := bytes.ToLower(body[:min(len(body), challengeInspectionLimit)])
 	return bytes.Contains(b, []byte("/cdn-cgi/challenge-platform/")) || bytes.Contains(b, []byte("cf-browser-verification")) || (bytes.Contains(b, []byte("just a moment")) && bytes.Contains(b, []byte("enable javascript and cookies to continue")))
 }

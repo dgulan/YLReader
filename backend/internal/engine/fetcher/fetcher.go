@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
 
@@ -244,7 +246,12 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 			resp.Body.Close()
 			return nil, ErrChallengeRequired
 		}
-		prefix, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		limit := min(f.cfg.MaxBodyBytes, challengeInspectionLimit)
+		mode, _ := ctx.Value(responseModeKey{}).(responseMode)
+		if mode.binaryLimit > 0 {
+			limit = min(limit, mode.binaryLimit)
+		}
+		prefix, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
 		resp.Body.Close()
 		if challengeResponse(resp.StatusCode, resp.Header, prefix) {
 			return nil, ErrChallengeRequired
@@ -325,19 +332,22 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 	}
 	data := raw
 	if mode.binaryLimit == 0 {
-		encoding, name, certain := charset.DetermineEncoding(raw, ct)
-		peek := raw[:min(len(raw), 1024)]
-		if !certain && !bytes.Contains(bytes.ToLower(peek), []byte("charset")) {
-			switch {
-			case mode.charset == "gb18030":
-				encoding = simplifiedchinese.GB18030
-			case mode.charset == "gbk" || mode.charset == "gb2312":
-				encoding = simplifiedchinese.GBK
-			case name == "windows-1252" && !utf8.Valid(raw):
-				encoding = simplifiedchinese.GB18030
+		detected, name, certain := charset.DetermineEncoding(raw, ct)
+		if !certain && !htmlCharsetDeclared(raw, detected) {
+			switch strings.ToLower(mode.charset) {
+			case "gb18030":
+				detected = simplifiedchinese.GB18030
+			case "gbk", "gb2312":
+				detected = simplifiedchinese.GBK
+			case "utf-8", "utf8":
+				detected, _ = charset.Lookup("utf-8")
+			default:
+				if name == "windows-1252" && !utf8.Valid(raw) {
+					detected = simplifiedchinese.GB18030
+				}
 			}
 		}
-		r := transform.NewReader(bytes.NewReader(raw), encoding.NewDecoder())
+		r := transform.NewReader(bytes.NewReader(raw), detected.NewDecoder())
 		data, err = io.ReadAll(io.LimitReader(r, limit+1))
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrUpstreamError, err)
@@ -358,6 +368,29 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 		Body:       data,
 		FinalURL:   finalURL,
 	}, nil
+}
+
+// htmlCharsetDeclared distinguishes an actual HTML meta declaration from the
+// UTF-8 and Windows-1252 guesses made by charset.DetermineEncoding.
+func htmlCharsetDeclared(raw []byte, detected encoding.Encoding) bool {
+	if detected != encoding.Nop {
+		// An explicit Windows-1252 meta uses the HTML decoder wrapper.
+		return detected != charmap.Windows1252
+	}
+	// A UTF-16 meta is treated as UTF-8 by the HTML prescan and also returns
+	// encoding.Nop. Suppress the UTF-8 guess while retaining ASCII markup,
+	// encoding labels, and the original byte boundary of the prescan.
+	const sniffLimit = 1024
+	peek := raw[:min(len(raw), sniffLimit)]
+	var ascii [sniffLimit]byte
+	for i, b := range peek {
+		if b >= utf8.RuneSelf {
+			b = '?'
+		}
+		ascii[i] = b
+	}
+	meta, _, _ := charset.DetermineEncoding(ascii[:len(peek)], "")
+	return meta != charmap.Windows1252
 }
 
 // checkRedirect 限制跳数、校验 scheme、跨 host 或 https->http 降级剥离敏感头。
