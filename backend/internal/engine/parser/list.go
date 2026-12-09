@@ -270,24 +270,26 @@ func evalListNodesRegex(rule, content string) ([]RuleNode, error) {
 // 复用 M1a 的 EvalList 全套管线（|| / && / %% / ## / makeUp / @put / @get）；
 // 仅对 CSS 的显式 @getter 与 JSON 的纯 @js: 做必要的预处理。
 func (e *Engine) EvalField(ctx context.Context, node RuleNode, rule string) (string, error) {
-	value, err := e.evalField(ctx, node, rule, firstNonEmpty)
+	value, err := e.evalField(ctx, node, rule, firstNonEmpty, false)
 	return strings.TrimSpace(value), err
 }
 
 // EvalContent keeps all matched paragraphs in document order.
 func (e *Engine) EvalContent(ctx context.Context, node RuleNode, rule string) (string, error) {
-	return e.evalField(ctx, node, rule, func(list []string) string {
-		paragraphs := make([]string, 0, len(list))
-		for _, paragraph := range list {
-			if paragraph = strings.TrimSpace(paragraph); paragraph != "" {
-				paragraphs = append(paragraphs, paragraph)
-			}
-		}
-		return strings.Join(paragraphs, "\n")
-	})
+	return e.evalField(ctx, node, rule, joinContent, node.Kind == NodeHTML)
 }
 
-func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, combine func([]string) string) (string, error) {
+func joinContent(list []string) string {
+	paragraphs := make([]string, 0, len(list))
+	for _, paragraph := range list {
+		if paragraph = strings.TrimSpace(paragraph); paragraph != "" {
+			paragraphs = append(paragraphs, paragraph)
+		}
+	}
+	return strings.Join(paragraphs, "\n")
+}
+
+func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, combine func([]string) string, htmlContent bool) (string, error) {
 	rule = strings.TrimSpace(rule)
 	if rule == "" {
 		return "", nil
@@ -366,7 +368,7 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 			}
 			return strings.TrimSpace(val), nil
 		case getter != "" && getter != "text" && selector != "" && simpleAttrRe.MatchString(getter):
-			val := extractGetter(node, selector, getter)
+			val := extractGetter(node, selector, getter, htmlContent)
 			if repl != "" {
 				if out := applyReplace([]string{val}, repl, replacement, first); len(out) > 0 {
 					val = out[0]
@@ -377,7 +379,7 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 	}
 
 	// （4）标准管线。
-	list, err := e.EvalList(ctx, rule, node.Raw())
+	list, err := e.evalList(ctx, rule, node.Raw(), nil, htmlContent)
 	if err != nil {
 		return "", err
 	}
@@ -391,7 +393,7 @@ var jsonPlainPath = regexp.MustCompile(`^[A-Za-z0-9_.\[\]-]+$`)
 var simpleAttrRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 // extractGetter 在节点上按 selector 查找子节点并提取 getter 值。
-func extractGetter(node RuleNode, selector, getter string) string {
+func extractGetter(node RuleNode, selector, getter string, htmlContent bool) string {
 	if node.Kind != NodeHTML || node.docNode == nil {
 		return ""
 	}
@@ -419,7 +421,11 @@ func extractGetter(node RuleNode, selector, getter string) string {
 	first := sel.First()
 	switch getter {
 	case "textNodes", "ownText", "html", "all":
-		if out := getResultLast(sel, getter); len(out) > 0 {
+		out := getResultLast(sel, getter)
+		if htmlContent && getter != "all" {
+			return joinContent(out)
+		}
+		if len(out) > 0 {
 			return out[0]
 		}
 		return ""

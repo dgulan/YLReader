@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yreader/backend/internal/repository"
@@ -61,7 +62,10 @@ func (s *MappingService) Switch(ctx context.Context, userID, bookID, sourceID uu
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	return s.switchInTx(ctx, tx, userID, bookID, sourceID, bookURL, dryRun)
+}
 
+func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, bookID, sourceID uuid.UUID, bookURL *string, dryRun bool) (*SwitchSourceResult, error) {
 	if err := s.books.Lock(ctx, tx, userID, bookID); err != nil {
 		return nil, err
 	}

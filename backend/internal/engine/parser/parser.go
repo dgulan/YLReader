@@ -99,18 +99,18 @@ func (e *Engine) EvalWithTrace(ctx context.Context, phase, rule, source string, 
 
 // EvalList 求值规则，返回列表结果（对齐 Legado getStringList）。
 func (e *Engine) EvalList(ctx context.Context, rule, source string) ([]string, error) {
-	return e.evalList(ctx, rule, source, nil)
+	return e.evalList(ctx, rule, source, nil, false)
 }
 
 // EvalListWithTrace 同 EvalList，但额外返回逐级 StepTrace。
 func (e *Engine) EvalListWithTrace(ctx context.Context, phase, rule, source string, maxPreviewBytes int) ([]string, []StepTrace, error) {
 	rec := newTraceRecorder(phase, maxPreviewBytes)
-	list, err := e.evalList(ctx, rule, source, rec)
+	list, err := e.evalList(ctx, rule, source, rec, false)
 	return list, rec.steps, err
 }
 
 // evalList 是 EvalList / EvalListWithTrace 的公共实现。rec 为 nil 时不追踪。
-func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRecorder) ([]string, error) {
+func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRecorder, htmlContent bool) ([]string, error) {
 	rules := splitSourceRule(rule)
 	if len(rules) == 0 {
 		return []string{}, nil
@@ -125,7 +125,7 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 	for i := range rules {
 		sr := &rules[i]
 		for k, v := range sr.put {
-			values, err := e.evalList(ctx, v, source, rec)
+			values, err := e.evalList(ctx, v, source, rec, false)
 			if err != nil {
 				return nil, err
 			}
@@ -149,7 +149,12 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 			if sr.mode == ModeRegex && sr.literal {
 				next = []string{body}
 			} else {
-				next, evalErr = e.evalMode(ctx, sr.mode, body, result)
+				modeInput := result
+				// Only a JS step consuming HTML chapter paragraphs gets the joined text.
+				if htmlContent && sr.mode == ModeJS && i > 0 && rules[i-1].mode == ModeDefault && len(result) > 1 {
+					modeInput = []string{joinContent(result)}
+				}
+				next, evalErr = e.evalMode(ctx, sr.mode, body, modeInput)
 			}
 		} else {
 			next = result

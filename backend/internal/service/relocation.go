@@ -3,9 +3,14 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
+	"strconv"
+	"strings"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"math"
+
+	"yreader/backend/internal/pkg/textnorm"
 	"yreader/backend/internal/repository"
 )
 
@@ -32,6 +37,8 @@ func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *reposi
 		return nil, "", 0, 0, ErrRelocationFailed
 	}
 	oldTotal := int(book.TotalChapters)
+	key, title := p.NormalizedTitle, p.ChapterTitle
+	var old *repository.Chapter
 	if book.ActiveSourceID != nil {
 		n, e := chapters.CountReadable(ctx, tx, uid, book.ID, *book.ActiveSourceID)
 		if e != nil {
@@ -40,21 +47,58 @@ func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *reposi
 		if n > 0 {
 			oldTotal = n
 		}
-		if p.NormalizedTitle == "" {
-			old, e := chapters.GetByIndex(ctx, tx, uid, book.ID, *book.ActiveSourceID, p.ChapterIndex)
+		if key == "" || (strings.HasPrefix(key, "n:") && strings.TrimSpace(title) == "") {
+			old, e = chapters.GetByIndex(ctx, tx, uid, book.ID, *book.ActiveSourceID, p.ChapterIndex)
 			if e == nil {
-				p.NormalizedTitle = old.NormalizedTitle
-				p.ChapterTitle = old.Title
+				title = old.Title
+				if key == "" {
+					key = old.NormalizedTitle
+				}
 			} else if !errors.Is(e, repository.ErrNotFound) {
 				return nil, "", 0, 0, e
 			}
 		}
 	}
+	storedNumber, numbered := relocationKeyNumber(key)
+	var currentKey string
+	if numbered {
+		currentKey = textnorm.NormalizeChapter(title)
+		currentNumber, reliable := relocationKeyNumber(currentKey)
+		if !reliable {
+			return nil, "", 0, 0, ErrRelocationFailed
+		}
+		if storedNumber != currentNumber {
+			// 补取的旧目录键不可靠时，仍须保留进度原始标题作为独立证据。
+			if p.NormalizedTitle == "" {
+				progressNumber, ok := relocationKeyNumber(textnorm.NormalizeChapter(p.ChapterTitle))
+				if ok && progressNumber != currentNumber {
+					return nil, "", 0, 0, ErrRelocationFailed
+				}
+			}
+			if old == nil && book.ActiveSourceID != nil {
+				old, err = chapters.GetByIndex(ctx, tx, uid, book.ID, *book.ActiveSourceID, p.ChapterIndex)
+				if err != nil && !errors.Is(err, repository.ErrNotFound) {
+					return nil, "", 0, 0, err
+				}
+			}
+			if old != nil {
+				sourceNumber, ok := relocationKeyNumber(textnorm.NormalizeChapter(old.Title))
+				if !ok || sourceNumber != currentNumber {
+					return nil, "", 0, 0, ErrRelocationFailed
+				}
+			}
+			ch, err := findLegacyChapter(ctx, tx, chapters, uid, book.ID, source, p.ChapterIndex, key, currentKey)
+			if err != nil {
+				return nil, "", 0, 0, err
+			}
+			return ch, "exact", 1, total, nil
+		}
+	}
 	idx := relocationIndex(int(p.ChapterIndex), oldTotal, total)
 	strategy, confidence := "ratio", 0.3
-	if p.NormalizedTitle != "" {
+	if key != "" {
 		var hit int32
-		err = tx.QueryRow(ctx, `SELECT chapter_index FROM chapters WHERE book_id=$1 AND source_id=$2 AND NOT is_volume AND normalized_title=$3 AND chapter_index BETWEEN greatest(0,$4::int-20) AND $4::int+20 ORDER BY abs(chapter_index-$4::int), (title=$5) DESC,chapter_index LIMIT 1`, book.ID, source, p.NormalizedTitle, p.ChapterIndex, p.ChapterTitle).Scan(&hit)
+		err = tx.QueryRow(ctx, `SELECT chapter_index FROM chapters WHERE book_id=$1 AND source_id=$2 AND NOT is_volume AND normalized_title=$3 AND chapter_index BETWEEN greatest(0,$4::int-20) AND $4::int+20 ORDER BY abs(chapter_index-$4::int), (title=$5) DESC,chapter_index LIMIT 1`, book.ID, source, key, p.ChapterIndex, title).Scan(&hit)
 		if err == nil {
 			idx = hit
 			strategy = "exact"
@@ -66,7 +110,7 @@ func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *reposi
 			if _, err = tx.Exec(ctx, `SET LOCAL pg_trgm.similarity_threshold=0.3`); err != nil {
 				return nil, "", 0, 0, err
 			}
-			err = tx.QueryRow(ctx, `SELECT chapter_index,similarity(normalized_title,$3)::float8 FROM chapters WHERE book_id=$1 AND source_id=$2 AND NOT is_volume AND chapter_index BETWEEN greatest(0,$4::int-100) AND $4::int+100 AND normalized_title % $3 AND similarity(normalized_title,$3)>=0.6 ORDER BY similarity(normalized_title,$3) DESC,abs(chapter_index-$4::int),chapter_index LIMIT 1`, book.ID, source, p.NormalizedTitle, p.ChapterIndex).Scan(&hit, &confidence)
+			err = tx.QueryRow(ctx, `SELECT chapter_index,similarity(normalized_title,$3)::float8 FROM chapters WHERE book_id=$1 AND source_id=$2 AND NOT is_volume AND chapter_index BETWEEN greatest(0,$4::int-100) AND $4::int+100 AND normalized_title % $3 AND similarity(normalized_title,$3)>=0.6 ORDER BY similarity(normalized_title,$3) DESC,abs(chapter_index-$4::int),chapter_index LIMIT 1`, book.ID, source, key, p.ChapterIndex).Scan(&hit, &confidence)
 			if err == nil {
 				idx = hit
 				strategy = "fuzzy"
@@ -81,5 +125,57 @@ func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *reposi
 	if errors.Is(err, repository.ErrNotFound) {
 		err = ErrRelocationFailed
 	}
+	if err == nil && strategy == "exact" && numbered {
+		targetNumber, reliable := relocationKeyNumber(textnorm.NormalizeChapter(ch.Title))
+		if !reliable || targetNumber != storedNumber {
+			ch, err = findLegacyChapter(ctx, tx, chapters, uid, book.ID, source, p.ChapterIndex, key, currentKey)
+			if err != nil {
+				return nil, "", 0, 0, err
+			}
+		}
+	}
 	return ch, strategy, confidence, total, err
+}
+
+func relocationKeyNumber(key string) (uint64, bool) {
+	rest, ok := strings.CutPrefix(key, "n:")
+	if !ok {
+		return 0, false
+	}
+	number, _, _ := strings.Cut(rest, ":")
+	value, err := strconv.ParseUint(number, 10, 32)
+	return value, err == nil
+}
+
+// findLegacyChapter 只在原精确匹配窗口内核对原始标题。已确认旧键的编号不可靠，
+// 无法找到唯一可信目标时直接失败，避免模糊或比例回退再次选中冲突章节。
+func findLegacyChapter(ctx context.Context, tx pgx.Tx, chapters *repository.ChapterRepository, uid, bookID, source uuid.UUID, index int32, oldKey, currentKey string) (*repository.Chapter, error) {
+	from, to := int(max(0, int64(index)-20)), int(min(math.MaxInt32, int64(index)+20))
+	candidates, err := chapters.ListByBookSourceRange(ctx, tx, uid, bookID, source, &from, &to)
+	if err != nil {
+		return nil, err
+	}
+	var match *repository.Chapter
+	for _, candidate := range candidates {
+		if candidate.IsVolume {
+			continue
+		}
+		if strings.TrimSpace(candidate.Title) == "" && (candidate.NormalizedTitle == oldKey || candidate.NormalizedTitle == currentKey) {
+			return nil, ErrRelocationFailed
+		}
+		if textnorm.NormalizeChapter(candidate.Title) != currentKey {
+			continue
+		}
+		if match != nil {
+			return nil, ErrRelocationFailed
+		}
+		match = candidate
+	}
+	if match == nil {
+		return nil, ErrRelocationFailed
+	}
+	// Switch 保存经过核对的进度键，目录行仍由正常目录刷新维护。
+	verified := *match
+	verified.NormalizedTitle = currentKey
+	return &verified, nil
 }
