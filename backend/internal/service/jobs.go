@@ -7,13 +7,17 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/http"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yreader/backend/internal/engine/fetcher"
+	"yreader/backend/internal/engine/sandbox"
+	"yreader/backend/internal/pkg/cache"
 	"yreader/backend/internal/repository"
 )
 
@@ -55,7 +59,7 @@ type JobService struct {
 	onMetric func(jobType, status string)
 
 	mu   sync.Mutex
-	runs map[uuid.UUID]context.CancelFunc
+	runs map[repository.JobClaim]context.CancelFunc
 }
 
 // NewJobService 构造任务服务（log 为 nil 时回退默认 logger）。
@@ -63,7 +67,7 @@ func NewJobService(pool *pgxpool.Pool, content *ContentService, wp *WorkerPool, 
 	if log == nil {
 		log = slog.Default()
 	}
-	return &JobService{
+	s := &JobService{
 		pool:     pool,
 		jobs:     repository.NewJobRepository(),
 		books:    repository.NewBookRepository(),
@@ -73,8 +77,12 @@ func NewJobService(pool *pgxpool.Pool, content *ContentService, wp *WorkerPool, 
 		health:   NewSourceHealthService(pool, log),
 		wp:       wp,
 		log:      log,
-		runs:     make(map[uuid.UUID]context.CancelFunc),
+		runs:     make(map[repository.JobClaim]context.CancelFunc),
 	}
+	if wp != nil {
+		wp.registerService(s)
+	}
+	return s
 }
 
 // WithTOC 注入目录服务以支持 toc_refresh 任务。
@@ -122,14 +130,21 @@ func (s *JobService) Notify() {
 	}
 }
 
-// CacheBook 创建整本预热任务：校验归属/本地书/书源，单书防重，插入 queued 后唤醒 Worker。
-func (s *JobService) CacheBook(ctx context.Context, userID, bookID uuid.UUID, in CacheBookInput) (*repository.Job, error) {
+func validateCacheBookInput(in CacheBookInput) error {
 	if (in.FromChapter != nil && (*in.FromChapter < 0 || *in.FromChapter > math.MaxInt32)) ||
 		(in.ToChapter != nil && (*in.ToChapter < 0 || *in.ToChapter > math.MaxInt32)) {
-		return nil, fmt.Errorf("%w: chapter bounds must be between 0 and %d", repository.ErrInvalidArgument, math.MaxInt32)
+		return fmt.Errorf("%w: chapter bounds must be between 0 and %d", repository.ErrInvalidArgument, math.MaxInt32)
 	}
 	if in.FromChapter != nil && in.ToChapter != nil && *in.FromChapter > *in.ToChapter {
-		return nil, fmt.Errorf("%w: from_chapter must be <= to_chapter", repository.ErrInvalidArgument)
+		return fmt.Errorf("%w: from_chapter must be <= to_chapter", repository.ErrInvalidArgument)
+	}
+	return nil
+}
+
+// CacheBook 创建整本预热任务：校验归属/本地书/书源，单书防重，插入 queued 后唤醒 Worker。
+func (s *JobService) CacheBook(ctx context.Context, userID, bookID uuid.UUID, in CacheBookInput) (*repository.Job, error) {
+	if err := validateCacheBookInput(in); err != nil {
+		return nil, err
 	}
 	book, err := s.books.Get(ctx, s.pool, userID, bookID)
 	if err != nil {
@@ -191,7 +206,13 @@ func (s *JobService) CacheBook(ctx context.Context, userID, bookID uuid.UUID, in
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	defer func() {
+		bounded, release := jobControlContext(ctx, jobRollbackLimit, time.Time{}, true)
+		defer release()
+		if err := tx.Rollback(bounded); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+			s.log.Warn("cache enqueue transaction rollback was not confirmed")
+		}
+	}()
 
 	if _, err := tx.Exec(ctx,
 		`SELECT pg_advisory_xact_lock(hashtextextended('cache:' || $1::text || ':' || $2::text, 0))`,
@@ -238,295 +259,433 @@ func (s *JobService) CacheBook(ctx context.Context, userID, bookID uuid.UUID, in
 
 // Get 读取任务。
 func (s *JobService) Get(ctx context.Context, userID, jobID uuid.UUID) (*repository.Job, error) {
-	return s.jobs.GetByID(ctx, s.pool, userID, jobID)
+	bounded, release := jobControlContext(ctx, jobReadLimit, time.Time{}, false)
+	defer release()
+	return s.jobs.GetByID(bounded, s.pool, userID, jobID)
 }
 
-// Cancel 取消任务：终态 → ErrJobFinal；queued/running → canceled 并中断执行。
+// Cancel applies the owner's queued/running transition, then signals only the
+// exact locally registered execution named by its confirmed row.
 func (s *JobService) Cancel(ctx context.Context, userID, jobID uuid.UUID) error {
-	job, err := s.jobs.GetByID(ctx, s.pool, userID, jobID)
-	if err != nil {
+	writeCtx, cancel := jobControlContext(ctx, jobFinishLimit, time.Time{}, false)
+	var job *repository.Job
+	err := boundedJobWrite(writeCtx, s.pool, func(writeCtx context.Context, q repository.Querier) error {
+		var err error
+		job, err = s.jobs.CancelConfirmed(writeCtx, q, userID, jobID)
 		return err
-	}
-	switch job.Status {
-	case "succeeded", "failed", "canceled":
-		return fmt.Errorf("%w: %s", ErrJobFinal, job.Status)
-	}
-
-	ok, err := s.jobs.Cancel(ctx, s.pool, userID, jobID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		// 并发下已被 Worker 推进到终态。
+	})
+	cancel()
+	if errors.Is(err, repository.ErrNotFound) {
+		readCtx, release := jobControlContext(ctx, jobReadLimit, time.Time{}, false)
+		defer release()
+		if _, readErr := s.jobs.GetByID(readCtx, s.pool, userID, jobID); readErr != nil {
+			return readErr
+		}
 		return fmt.Errorf("%w: job state changed", ErrJobFinal)
 	}
-
-	s.mu.Lock()
-	cancel := s.runs[jobID]
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if err != nil {
+		return err
+	}
+	if job.WorkerID != nil {
+		claim := repository.JobClaim{ID: job.ID, WorkerID: *job.WorkerID, Attempts: job.Attempts}
+		s.mu.Lock()
+		stop := s.runs[claim]
+		s.mu.Unlock()
+		if stop != nil {
+			stop()
+		}
 	}
 	s.recordMetric(job.Type, "canceled")
 	return nil
 }
 
-// ExecuteJob 执行单个任务（由 WorkerPool 调用；任务已由 claimOne 置为 running）。
-func (s *JobService) ExecuteJob(ctx context.Context, jobID uuid.UUID) error {
-	job, err := s.jobs.GetAny(ctx, s.pool, jobID)
-	if errors.Is(err, repository.ErrNotFound) {
-		return nil // 任务已被删除（防御）
+func (s *JobService) executableKinds() []string {
+	var kinds []string
+	if s.content != nil && s.content.ft != nil {
+		kinds = append(kinds, "full_cache", "chapter_prefetch")
+		if s.health != nil {
+			kinds = append(kinds, "source_health")
+		}
 	}
-	if err != nil {
-		return err
+	if s.toc != nil && s.toc.ft != nil {
+		kinds = append(kinds, "toc_refresh")
 	}
-	s.recordMetric(job.Type, "running")
-
-	switch job.Type {
-	case "full_cache":
-		err = s.executeFullCache(ctx, job, 0)
-	case "chapter_prefetch":
-		err = s.executeFullCache(ctx, job, 20)
-	case "toc_refresh":
-		err = s.executeTOCRefresh(ctx, job)
-	case "source_health":
-		err = s.executeSourceHealth(ctx, job)
-	default:
-		s.failJob(ctx, jobID, "internal_error", "unsupported job type: "+job.Type)
-		s.recordMetric(job.Type, "failed")
-		return fmt.Errorf("unsupported job type: %s", job.Type)
-	}
-	if err != nil {
-		s.recordMetric(job.Type, "failed")
-		return err
-	}
-	if st, serr := s.jobs.GetStatus(context.Background(), s.pool, jobID); serr == nil && st == "succeeded" {
-		s.recordMetric(job.Type, "succeeded")
-	}
-	return nil
+	return kinds
 }
 
-func (s *JobService) registerRun(jobID uuid.UUID, cancel context.CancelFunc) func() {
+// ExecuteJob only accepts the snapshot delivered by the local successful
+// WorkerPool claim. A job ID alone does not confer execution authority.
+func (s *JobService) ExecuteJob(ctx context.Context, jobID uuid.UUID) error {
+	x, ok := ctx.Value(jobExecutionKey{}).(*jobExecution)
+	if !ok || x.claim.ID != jobID || x.pool != s.wp || !x.entered.CompareAndSwap(false, true) {
+		return repository.ErrJobOwnership
+	}
+	if err := checkJobExecution(ctx, s.jobs, s.pool, x); err != nil {
+		return err
+	}
+	var window time.Duration
+	switch x.job.Type {
+	case "full_cache", "chapter_prefetch":
+		window = 60 * time.Minute
+	case "toc_refresh":
+		window = 2 * time.Minute
+	case "source_health":
+		window = 15 * time.Second
+	default:
+		return repository.ErrJobOwnership
+	}
+	jobCtx, expire := context.WithTimeout(ctx, window)
+	defer expire()
+
+	x.reportRunning(s)
+	if jobCtx.Err() != nil {
+		return s.stopExecution(jobCtx, x, true)
+	}
+	switch x.job.Type {
+	case "full_cache":
+		return s.executeFullCache(jobCtx, x, 0)
+	case "chapter_prefetch":
+		return s.executeFullCache(jobCtx, x, 20)
+	case "toc_refresh":
+		return s.executeTOCRefresh(jobCtx, x)
+	case "source_health":
+		return s.executeSourceHealth(jobCtx, x)
+	default:
+		return repository.ErrJobOwnership
+	}
+}
+
+func (s *JobService) registerRun(claim repository.JobClaim, cancel context.CancelFunc) func() {
 	s.mu.Lock()
-	s.runs[jobID] = cancel
+	s.runs[claim] = cancel
 	s.mu.Unlock()
 	return func() {
 		s.mu.Lock()
-		delete(s.runs, jobID)
+		delete(s.runs, claim)
 		s.mu.Unlock()
 	}
 }
 
-func (s *JobService) executeFullCache(ctx context.Context, job *repository.Job, maxChapters int) error {
-	jobID := job.ID
-	userID := job.UserID
+func (s *JobService) finishJob(ctx context.Context, x *jobExecution, status string, write func(context.Context, repository.Querier) error) error {
+	if err := writeJobTerminal(ctx, s.jobs, s.pool, x, write); err != nil {
+		return err
+	}
+	s.recordMetric(x.job.Type, status)
+	return nil
+}
 
+func (s *JobService) failJob(ctx context.Context, x *jobExecution, code, message string) error {
+	return s.finishJob(ctx, x, "failed", func(writeCtx context.Context, q repository.Querier) error {
+		return s.jobs.MarkFailed(writeCtx, q, x.claim.ID, code, message, x.claim)
+	})
+}
+
+func (s *JobService) succeedJob(ctx context.Context, x *jobExecution, progress int16, result map[string]any) error {
+	return s.finishJob(ctx, x, "succeeded", func(writeCtx context.Context, q repository.Querier) error {
+		return s.jobs.MarkSucceeded(writeCtx, q, x.claim.ID, progress, result, x.claim)
+	})
+}
+
+func (s *JobService) stopExecution(ctx context.Context, x *jobExecution, determined bool) error {
+	cause := context.Cause(ctx)
+	if determined && errors.Is(cause, errWorkerStopping) && !x.pool.deadline().IsZero() {
+		return s.failJob(ctx, x, "internal_error", "worker stopped before completing the task")
+	}
+	return cause
+}
+
+func (s *JobService) updateJobProgress(ctx context.Context, x *jobExecution, progress int16) error {
+	bounded, release := jobControlContext(ctx, jobProgressLimit, x.pool.deadline(), false)
+	defer release()
+	err := boundedJobWrite(bounded, s.pool, func(writeCtx context.Context, q repository.Querier) error {
+		return s.jobs.UpdateProgress(writeCtx, q, x.claim.ID, progress, x.claim)
+	})
+	if err != nil {
+		return jobOutcomeReadback(bounded, s.jobs, s.pool, x, err, false)
+	}
+	return nil
+}
+
+// The service operations also serve requests outside the worker. A local copy
+// binds their fetch and health effects to the task without changing shared
+// service configuration.
+type jobFetchObservation struct {
+	fetcher Fetcher
+	failure error
+}
+
+func (f *jobFetchObservation) Get(ctx context.Context, addr string, headers http.Header) (*fetcher.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	response, err := f.fetcher.Get(ctx, addr, headers)
+	f.failure = err
+	return response, err
+}
+
+type jobHealthStore struct {
+	ctx context.Context
+	SourceHealthStore
+	uncertain bool
+}
+
+func (s *jobHealthStore) RecordSuccess(limit context.Context, userID, sourceID uuid.UUID, ms int32) error {
+	return s.report(limit, func(ctx context.Context) error {
+		return s.SourceHealthStore.RecordSuccess(ctx, userID, sourceID, ms)
+	})
+}
+
+func (s *jobHealthStore) RecordFailure(limit context.Context, userID, sourceID uuid.UUID, kind, code, message string, ttl time.Duration) error {
+	return s.report(limit, func(ctx context.Context) error {
+		return s.SourceHealthStore.RecordFailure(ctx, userID, sourceID, kind, code, message, ttl)
+	})
+}
+
+func (s *jobHealthStore) report(limit context.Context, write func(context.Context) error) error {
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	deadline, _ := limit.Deadline()
+	ctx, cancel := context.WithDeadline(s.ctx, deadline)
+	defer cancel()
+	err := write(ctx)
+	s.uncertain = s.uncertain || err != nil
+	return err
+}
+
+func scopedJobHealth(ctx context.Context, original *SourceHealthService) (*SourceHealthService, *jobHealthStore) {
+	if original == nil || original.store == nil {
+		return original, nil
+	}
+	store := &jobHealthStore{ctx: ctx, SourceHealthStore: original.store}
+	return NewSourceHealthServiceWithStore(store, original.log), store
+}
+
+type jobCache struct {
+	cache.Cache
+	uncertain bool
+}
+
+func (c *jobCache) SetEX(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	err := c.Cache.SetEX(ctx, key, value, ttl)
+	c.uncertain = c.uncertain || err != nil
+	return err
+}
+
+var errJobEffectUnconfirmed = errors.New("job side effect could not be confirmed")
+
+func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxChapters int) error {
+	job := x.job
+	if s.content == nil || s.content.ft == nil {
+		return s.failJob(ctx, x, "internal_error", "content executor unavailable")
+	}
 	var p struct {
 		BookID      string `json:"book_id"`
 		SourceID    string `json:"source_id"`
 		FromChapter *int   `json:"from_chapter"`
 		ToChapter   *int   `json:"to_chapter"`
 	}
-	// 终态写入一律使用独立的 Background 上下文：Shutdown 窗口内父 ctx 已取消时，
-	// 任务状态仍必须可靠落库，避免 job 永远停在 running。
 	if err := json.Unmarshal(job.Payload, &p); err != nil {
-		_ = s.jobs.MarkFailed(context.Background(), s.pool, jobID, "internal_error", "invalid job payload")
-		return err
+		return s.failJob(ctx, x, "internal_error", "invalid job payload")
 	}
+	payload := CacheBookInput{FromChapter: p.FromChapter, ToChapter: p.ToChapter}
 	bookID, err := uuid.Parse(p.BookID)
 	if err != nil {
-		_ = s.jobs.MarkFailed(context.Background(), s.pool, jobID, "internal_error", "invalid book id in payload")
-		return err
+		return s.failJob(ctx, x, "internal_error", "invalid book id in payload")
 	}
 	sourceID, err := uuid.Parse(p.SourceID)
 	if err != nil {
-		_ = s.jobs.MarkFailed(context.Background(), s.pool, jobID, "internal_error", "invalid source id in payload")
-		return err
+		return s.failJob(ctx, x, "internal_error", "invalid source id in payload")
+	}
+	if validateCacheBookInput(payload) != nil {
+		return s.failJob(ctx, x, "internal_error", "invalid cache chapter range")
 	}
 	if maxChapters > 0 {
 		from := 0
-		if p.FromChapter != nil && *p.FromChapter >= 0 {
+		if p.FromChapter != nil {
 			from = *p.FromChapter
 		}
 		room := math.MaxInt32 - from
 		to := from + min(4, room)
-		if p.ToChapter != nil && *p.ToChapter >= from {
+		if p.ToChapter != nil {
 			to = min(*p.ToChapter, from+min(maxChapters-1, room))
 		}
-		p.FromChapter = &from
-		p.ToChapter = &to
+		p.FromChapter, p.ToChapter = &from, &to
 	}
-
-	jobCtx, cancel := context.WithTimeout(ctx, 60*time.Minute)
-	defer cancel()
-	defer s.registerRun(jobID, cancel)()
-
-	// 源信息用 jobCtx 查询：跟随 60min 预算，Shutdown 取消时才能如实归因为取消，
-	// 而不是误报 "source missing"（P1-1）。
-	src, err := s.sources.Get(jobCtx, s.pool, userID, sourceID)
+	src, err := s.sources.Get(ctx, s.pool, job.UserID, sourceID)
+	if ctx.Err() != nil {
+		return s.stopExecution(ctx, x, true)
+	}
+	if errors.Is(err, repository.ErrNotFound) {
+		return s.failJob(ctx, x, "internal_error", "source missing")
+	}
 	if err != nil {
-		s.failJob(jobCtx, jobID, "internal_error", "source missing")
 		return err
 	}
-
 	var chapters []*repository.Chapter
 	var last int32
 	if p.ToChapter == nil {
-		chapters, err = s.chapters.ListByBookSourceRange(jobCtx, s.pool, userID, bookID, sourceID, p.FromChapter, nil)
+		chapters, err = s.chapters.ListByBookSourceRange(ctx, s.pool, job.UserID, bookID, sourceID, p.FromChapter, nil)
 	} else {
-		chapters, last, err = s.chapters.ListByBookSourceRangeWithLastIndex(jobCtx, s.pool, userID, bookID, sourceID, p.FromChapter, *p.ToChapter)
+		chapters, last, err = s.chapters.ListByBookSourceRangeWithLastIndex(ctx, s.pool, job.UserID, bookID, sourceID, p.FromChapter, *p.ToChapter)
+	}
+	if ctx.Err() != nil {
+		return s.stopExecution(ctx, x, true)
 	}
 	if err != nil {
-		s.failJob(jobCtx, jobID, "internal_error", err.Error())
 		return err
 	}
 	var skipped int64
 	if p.ToChapter != nil {
-		from := 0
+		var low int64
 		if p.FromChapter != nil {
-			from = max(from, *p.FromChapter)
+			low = int64(*p.FromChapter)
 		}
-		// Count only the requested tail beyond the last readable index. Interior
-		// gaps are not out of range, and a missing upper bound requests no tail.
-		firstSkipped := max(int64(from), int64(last)+1)
-		skipped = max(0, int64(*p.ToChapter)-firstSkipped+1)
+		skipped = max(0, int64(*p.ToChapter)-max(low, int64(last)+1)+1)
 	}
 	total := len(chapters)
-	if total == 0 {
-		return s.jobs.MarkSucceeded(context.Background(), s.pool, jobID, 100,
-			map[string]any{"total": 0, "succeeded": 0, "attempted": 0,
-				"target_source_id": sourceID.String(), "skipped_out_of_range": skipped})
-	}
+	attempted, succeeded, sourceTimeouts := 0, 0, 0
+	if total > 0 {
+		content := *s.content
+		fetch := &jobFetchObservation{fetcher: content.ft}
+		content.ft = fetch
+		health, observedHealth := scopedJobHealth(ctx, content.health)
+		content.health = health
+		var observedCache *jobCache
+		if content.cache != nil {
+			observedCache = &jobCache{Cache: content.cache}
+			content.cache = observedCache
+		}
 
-	done, succeeded := 0, 0
-	for _, ch := range chapters {
-		if jobCtx.Err() != nil {
-			// Shutdown/取消由 Cancel 负责；预算超时必须显式落 source_timeout 终态。
-			if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
-				_ = s.jobs.MarkFailed(context.Background(), s.pool, jobID, "source_timeout",
-					"cache job exceeded 60m budget")
+		for _, chapter := range chapters {
+			if ctx.Err() != nil {
+				return s.stopExecution(ctx, x, true)
 			}
-			return nil
-		}
-		if st, serr := s.jobs.GetStatus(context.Background(), s.pool, jobID); serr == nil && st == "canceled" {
-			return nil
-		}
-		idx := 0
-		if ch.ChapterIndex != nil {
-			idx = int(*ch.ChapterIndex)
-		}
-		if cerr := s.content.WarmChapterForSource(jobCtx, userID, bookID, src, ch); cerr != nil {
-			if jobCtx.Err() != nil {
-				if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
-					_ = s.jobs.MarkFailed(context.Background(), s.pool, jobID, "source_timeout",
-						"cache job exceeded 60m budget")
-				}
-				return nil
+			if err := checkJobExecution(ctx, s.jobs, s.pool, x); err != nil {
+				return err
 			}
-			s.log.Warn("cache chapter failed", "job_id", jobID, "chapter", idx, "err", cerr)
-		} else {
-			succeeded++
+			fetch.failure = nil
+			failure := content.WarmChapterForSource(ctx, job.UserID, bookID, src, chapter)
+			if (observedHealth != nil && observedHealth.uncertain) || (observedCache != nil && observedCache.uncertain) {
+				return errJobEffectUnconfirmed
+			}
+			if ctx.Err() != nil {
+				return s.stopExecution(ctx, x, true)
+			}
+			var httpFailure *fetcher.HTTPStatusError
+			switch {
+			case failure == nil:
+				succeeded++
+			case fetch.failure != nil && errors.Is(fetch.failure, context.DeadlineExceeded):
+				sourceTimeouts++
+			case fetch.failure != nil || errors.As(failure, &httpFailure) || errors.Is(failure, sandbox.ErrRuleExecution):
+				// A source failure does not stop attempts at other chapters.
+			default:
+				return failure
+			}
+			attempted++
+			if err := s.updateJobProgress(ctx, x, int16(succeeded*100/total)); err != nil {
+				return err
+			}
 		}
-		done++
-		// 进度只按成功章节推进：循环内与终态同一口径，杜绝进度条倒退。
-		progress := int16(succeeded * 100 / total)
-		_ = s.jobs.UpdateProgress(jobCtx, s.pool, jobID, progress)
+		if succeeded == 0 {
+			if sourceTimeouts == attempted {
+				return s.failJob(ctx, x, "source_timeout", "source request timed out")
+			}
+			return s.failJob(ctx, x, "content_unavailable", "all chapters failed to fetch content")
+		}
 	}
-
-	if succeeded == 0 {
-		_ = s.jobs.MarkFailed(context.Background(), s.pool, jobID, "content_unavailable",
-			"all chapters failed to fetch content")
-		return fmt.Errorf("all chapters failed to cache")
+	progress := int16(100)
+	if total > 0 {
+		progress = int16(succeeded * 100 / total)
 	}
-
-	// done = 已尝试章节数（含失败）；succeeded = 成功章节数。键名与变量语义严格对齐。
-	finalProgress := int16(succeeded * 100 / total)
-	return s.jobs.MarkSucceeded(context.Background(), s.pool, jobID, finalProgress, map[string]any{
-		"total":                total,
-		"succeeded":            succeeded,
-		"attempted":            done,
-		"target_source_id":     sourceID.String(),
-		"skipped_out_of_range": skipped,
-	})
+	return s.succeedJob(ctx, x, progress, map[string]any{"total": total, "attempted": attempted,
+		"succeeded": succeeded, "target_source_id": sourceID.String(), "skipped_out_of_range": skipped})
 }
 
-func (s *JobService) executeTOCRefresh(ctx context.Context, job *repository.Job) error {
-	if s.toc == nil {
-		s.failJob(ctx, job.ID, "internal_error", "toc service unavailable")
-		return errors.New("toc service unavailable")
+func (s *JobService) executeTOCRefresh(ctx context.Context, x *jobExecution) error {
+	if s.toc == nil || s.toc.ft == nil {
+		return s.failJob(ctx, x, "internal_error", "toc service unavailable")
 	}
 	var p struct {
 		BookID   string  `json:"book_id"`
 		SourceID *string `json:"source_id"`
 	}
-	if err := json.Unmarshal(job.Payload, &p); err != nil {
-		s.failJob(ctx, job.ID, "internal_error", "invalid job payload")
-		return err
+	if err := json.Unmarshal(x.job.Payload, &p); err != nil {
+		return s.failJob(ctx, x, "internal_error", "invalid job payload")
 	}
 	bookID, err := uuid.Parse(p.BookID)
 	if err != nil {
-		s.failJob(ctx, job.ID, "internal_error", "invalid book id in payload")
-		return err
+		return s.failJob(ctx, x, "internal_error", "invalid book id in payload")
 	}
 	var sourceID *uuid.UUID
 	if p.SourceID != nil && *p.SourceID != "" {
-		sid, perr := uuid.Parse(*p.SourceID)
-		if perr != nil {
-			s.failJob(ctx, job.ID, "internal_error", "invalid source id in payload")
-			return perr
+		sid, err := uuid.Parse(*p.SourceID)
+		if err != nil {
+			return s.failJob(ctx, x, "internal_error", "invalid source id in payload")
 		}
 		sourceID = &sid
 	}
-
-	jobCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	defer s.registerRun(job.ID, cancel)()
-
-	view, err := s.toc.GetChapters(jobCtx, job.UserID, bookID, sourceID, true)
-	if err != nil {
-		if st, serr := s.jobs.GetStatus(context.Background(), s.pool, job.ID); serr == nil && st == "canceled" {
-			return nil
-		}
-		code := "source_request_failed"
-		if errors.Is(err, context.DeadlineExceeded) {
-			code = "source_timeout"
-		}
-		s.failJob(ctx, job.ID, code, "toc refresh failed")
+	if err := checkJobExecution(ctx, s.jobs, s.pool, x); err != nil {
 		return err
 	}
-	return s.jobs.MarkSucceeded(context.Background(), s.pool, job.ID, 100, map[string]any{
-		"book_id":   bookID.String(),
-		"source_id": view.SourceID.String(),
-		"total":     view.Total,
-	})
+	toc := *s.toc
+	fetch := &jobFetchObservation{fetcher: toc.ft}
+	toc.ft = fetch
+	health, observation := scopedJobHealth(ctx, toc.health)
+	toc.health = health
+	view, err := toc.GetChapters(ctx, x.job.UserID, bookID, sourceID, true)
+	if observation != nil && observation.uncertain {
+		return errJobEffectUnconfirmed
+	}
+	if ctx.Err() != nil && err != nil {
+		return s.stopExecution(ctx, x, fetch.failure != nil && errors.Is(err, fetch.failure))
+	}
+	if err != nil {
+		if fetch.failure != nil && errors.Is(err, fetch.failure) {
+			if errors.Is(fetch.failure, context.DeadlineExceeded) {
+				return s.failJob(ctx, x, "source_timeout", "source request timed out")
+			}
+			return s.failJob(ctx, x, "source_request_failed", "toc refresh failed")
+		}
+		var httpFailure *fetcher.HTTPStatusError
+		if errors.As(err, &httpFailure) || errors.Is(err, sandbox.ErrRuleExecution) {
+			return s.failJob(ctx, x, "source_request_failed", "toc refresh failed")
+		}
+		return err
+	}
+	return s.succeedJob(ctx, x, 100, map[string]any{"book_id": bookID.String(), "source_id": view.SourceID.String(), "total": view.Total})
 }
 
-func (s *JobService) executeSourceHealth(ctx context.Context, job *repository.Job) error {
-	if s.content == nil || s.content.ft == nil {
-		s.failJob(ctx, job.ID, "internal_error", "fetcher unavailable")
-		return errors.New("fetcher unavailable")
+func (s *JobService) executeSourceHealth(ctx context.Context, x *jobExecution) error {
+	if s.content == nil || s.content.ft == nil || s.health == nil {
+		return s.failJob(ctx, x, "internal_error", "fetcher unavailable")
 	}
 	var p struct {
 		SourceID string `json:"source_id"`
 		ProbeURL string `json:"probe_url"`
 	}
-	if err := json.Unmarshal(job.Payload, &p); err != nil {
-		s.failJob(ctx, job.ID, "internal_error", "invalid job payload")
-		return err
+	if err := json.Unmarshal(x.job.Payload, &p); err != nil {
+		return s.failJob(ctx, x, "internal_error", "invalid job payload")
 	}
 	sourceID, err := uuid.Parse(p.SourceID)
 	if err != nil {
-		s.failJob(ctx, job.ID, "internal_error", "invalid source id in payload")
+		return s.failJob(ctx, x, "internal_error", "invalid source id in payload")
+	}
+	src, err := s.sources.Get(ctx, s.pool, x.job.UserID, sourceID)
+	if ctx.Err() != nil {
+		return s.stopExecution(ctx, x, true)
+	}
+	if errors.Is(err, repository.ErrNotFound) {
+		return s.failJob(ctx, x, "not_found", "source missing")
+	}
+	if err != nil {
 		return err
 	}
-
-	jobCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	defer s.registerRun(job.ID, cancel)()
-
-	src, err := s.sources.Get(jobCtx, s.pool, job.UserID, sourceID)
-	if err != nil {
-		s.failJob(ctx, job.ID, "not_found", "source missing")
+	if err := checkJobExecution(ctx, s.jobs, s.pool, x); err != nil {
 		return err
 	}
 	target := src.BookSourceURL
@@ -534,26 +693,23 @@ func (s *JobService) executeSourceHealth(ctx context.Context, job *repository.Jo
 		target = p.ProbeURL
 	}
 	start := time.Now()
-	resp, ferr := s.content.ft.Get(sourceFetchContext(jobCtx, src), target, scopeHeadersForTarget(src.BookSourceURL, target, parseSourceHeaders(src.Header)))
+	response, err := s.content.ft.Get(sourceFetchContext(ctx, src), target, scopeHeadersForTarget(src.BookSourceURL, target, parseSourceHeaders(src.Header)))
 	elapsed := time.Since(start)
-	ok := ferr == nil && resp != nil && resp.StatusCode < 400
-	if !ok {
-		if ferr == nil && resp != nil {
-			ferr = &fetcher.HTTPStatusError{StatusCode: resp.StatusCode}
-		}
-		s.health.RecordFailure(job.UserID, src.ID, ferr)
-	} else {
-		s.health.RecordSuccess(job.UserID, src.ID, elapsed)
+	if ctx.Err() != nil {
+		return s.stopExecution(ctx, x, true)
 	}
-	return s.jobs.MarkSucceeded(context.Background(), s.pool, job.ID, 100, map[string]any{
-		"source_id":  src.ID.String(),
-		"ok":         ok,
-		"elapsed_ms": elapsed.Milliseconds(),
-	})
-}
-
-// failJob 记录失败终态。始终使用独立 context：Shutdown 窗口内父 ctx 已取消时，
-// 任务状态仍必须可靠落库（P3-1，M3c 闭环）。
-func (s *JobService) failJob(_ context.Context, jobID uuid.UUID, code, message string) {
-	_ = s.jobs.MarkFailed(context.Background(), s.pool, jobID, code, message)
+	health, observation := scopedJobHealth(ctx, s.health)
+	ok := err == nil && response != nil && response.StatusCode < 400
+	if ok {
+		health.RecordSuccess(x.job.UserID, src.ID, elapsed)
+	} else {
+		if err == nil && response != nil {
+			err = &fetcher.HTTPStatusError{StatusCode: response.StatusCode}
+		}
+		health.RecordFailure(x.job.UserID, src.ID, err)
+	}
+	if observation != nil && observation.uncertain {
+		return errJobEffectUnconfirmed
+	}
+	return s.succeedJob(ctx, x, 100, map[string]any{"source_id": src.ID.String(), "ok": ok, "elapsed_ms": elapsed.Milliseconds()})
 }
