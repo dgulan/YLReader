@@ -233,7 +233,7 @@ function readingOffset() {
 }
 function capture() {
   // A previewed remote chapter must not replace the unresolved local position.
-  if (localBeforeRemote || error.value || loading.value || restoring.value || !body.value || !viewport.value) return
+  if (!baseProgress.value || localBeforeRemote || error.value || loading.value || restoring.value || !body.value || !viewport.value) return
   const next = readingOffset()
   if (offset.value !== next) { offset.value = next; dirty.value = true; revision++ }
 }
@@ -343,7 +343,7 @@ function fetchChapter(request: ChapterRequest) {
     cacheError: () => { saveError.value = '章节缓存不可用，离线阅读暂不可用' },
   })
 }
-async function openChapter(i: number, at = 0, options: { refresh?: boolean; onCommitted?: () => void } = {}) {
+async function openChapter(i: number, at = 0, options: { refresh?: boolean } = {}) {
   if (!book.value) return false
   controller.abort(); controller = new AbortController(); const signal = controller.signal, serial = ++generation
   const request = { owner, bookId: bookId.value, context: chapterContext(book.value), index: i, signal, refresh: options.refresh }, total = book.value.total_chapters
@@ -353,7 +353,6 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean; onCo
     const loaded = await fetchChapter(request)
     if (!current()) return false
     content.value = loaded.result; index.value = i; offset.value = Math.min(Math.max(0, at), codePointLength(loaded.result.content)); offline.value = loaded.cached
-    options.onCommitted?.()
     loading.value = false; await restorePosition(current)
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     if (!current()) return false
@@ -375,7 +374,7 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean; onCo
   } finally { if (current()) { loading.value = false; restoring.value = false } }
 }
 async function reloadChapter() {
-  if (!book.value || (!content.value && !failedChapter)) return boot(true)
+  if (!baseProgress.value || !book.value || (!content.value && !failedChapter)) return boot(true)
   clearTimeout(timer)
   capture()
   const target = failedChapter ?? { index: index.value, offset: offset.value }
@@ -398,7 +397,9 @@ async function boot(refresh = false) {
     check()
     await config.initialize(owner)
     check()
-    const local = await db.positions.get(bookKey(owner, requestedBook)).catch(() => undefined)
+    const local = await db.positions.get(bookKey(owner, requestedBook)).catch(() => {
+      throw new Error('本机缓存不可用')
+    })
     check()
     const bootstrap = await loadBookBootstrap(
       { owner, bookId: requestedBook, local, signal },
@@ -418,24 +419,27 @@ async function boot(refresh = false) {
     const current = bootstrap.progress
     if (!toc.value.total) throw new Error('目录中没有可读章节，请检查书源或导入内容')
     const restored = reconcileProgress(current, local)
-    baseProgress.value = restored.base; dirty.value = restored.dirty; conflict.value = restored.conflict
-    let earlyPersist: Promise<void> | undefined
-    if (!await openChapter(Math.min(restored.index, Math.max(0, book.value!.total_chapters - 1)), restored.offset, {
+    let confirmedBase = restored.base
+    if (!await openChapter(Math.min(restored.index, Math.max(0, book.value.total_chapters - 1)), restored.offset, {
       refresh: refresh && book.value.book_type === 'online',
-      onCommitted: () => { earlyPersist = persistLocal().catch(() => undefined) },
     })) return
     check()
-    if (earlyPersist) await earlyPersist
     if (!restored.dirty && !offline.value && current.char_offset === 0 && current.chapter_ratio > 0) {
       const adjusted = await api.progress(requestedBook, signal)
       check()
-      if (adjusted.version !== baseProgress.value.version) { baseProgress.value = adjusted; await openChapter(Math.min(adjusted.chapter_index, Math.max(0, book.value!.total_chapters - 1)), adjusted.char_offset) }
+      if (adjusted.version !== confirmedBase.version) {
+        if (!await openChapter(Math.min(adjusted.chapter_index, Math.max(0, bootstrap.book.total_chapters - 1)), adjusted.char_offset)) return
+        confirmedBase = adjusted
+      }
     }
     check()
+    // Checkpoints can use the restored progress once its chapter has opened successfully.
+    baseProgress.value = confirmedBase; dirty.value = restored.dirty; conflict.value = restored.conflict
     await persistLocal().catch(() => { if (!signal.aborted) saveError.value = '本机缓存不可用' }); if (!signal.aborted && dirty.value && !conflict.value) void flush()
   } catch (e) { if (!signal.aborted && !(e instanceof DOMException && e.name === 'AbortError')) { error.value = errorText(e); loading.value = false } }
 }
 async function changeChapter(i: string | number, at = 0) {
+  if (!baseProgress.value) return
   drawer.value?.close(); capture(); await flush(); if (conflict.value) return
   const target = Number(i)
   const knownChapter = Boolean(toc.value?.items.some(chapter => !chapter.is_volume && chapter.chapter_index === target))

@@ -8,20 +8,25 @@ import { errorText, ApiError } from '@/api/client'
 const user = useUser(), router = useRouter(), route = useRoute()
 const username = ref(''), password = ref(''), busy = ref(false), error = ref('')
 let submission = 0
-onBeforeUnmount(() => { submission++ })
+let pending: { username: string; password: string } | undefined
+onBeforeUnmount(() => { submission++; pending = undefined })
 async function submit() {
-  if (!username.value.trim() || !password.value) { error.value = '请输入用户名和密码'; return }
+  const submittedUsername = username.value.trim()
+  const submittedPassword = password.value
+  if (!submittedUsername || !submittedPassword) { error.value = '请输入用户名和密码'; return }
+  if (pending?.username === submittedUsername && pending.password === submittedPassword) return
   const attempt = ++submission
+  pending = { username: submittedUsername, password: submittedPassword }
   busy.value = true; error.value = ''
   try {
-    const established = await user.login(username.value.trim(), password.value)
+    const established = await user.login(submittedUsername, submittedPassword)
     if (!established || attempt !== submission) return
     const target = String(route.query.redirect ?? '/bookshelf')
     await router.replace(target.startsWith('/') && !target.startsWith('//') && !target.startsWith('/login') ? target : '/bookshelf')
   } catch (e) {
     if (attempt === submission) error.value = e instanceof ApiError && e.status === 401 ? '用户名或密码不正确' : errorText(e)
   } finally {
-    if (attempt === submission) busy.value = false
+    if (attempt === submission) { pending = undefined; busy.value = false }
   }
 }
 </script>
