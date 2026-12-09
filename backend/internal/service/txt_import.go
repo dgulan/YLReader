@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -31,7 +32,7 @@ var (
 	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtNum + `节[^\n]*$`)
 	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第` + txtNum + `卷|卷[零一二三四五六七八九十百千\d]+)[^\n]*$`)
 	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?:Chapter|CHAPTER|Chap\.?)\s+[\dIVXivx]+[^\n]*$`)
-	reNumTitle  = regexp.MustCompile(`(?m)^` + txtLead + `\d+[\.、\s][^\n]{0,30}$`)
+	reNumTitle  = regexp.MustCompile(`(?m)^[ \t\p{Zs}]*\d+(?:[.、][ \t\p{Zs}]*|[ \t\p{Zs}]+)[^ \t\p{Zs}\r\n][^\r\n]{0,29}\r?$`)
 )
 
 // txtSingleChapterMaxRunes 单章切块阈值；txtMaxFileBytes 与 txtMaxChapters 防止大文件/海量章节 OOM。
@@ -63,8 +64,8 @@ func decodeTXT(raw []byte) (string, error) {
 	// GBK 与 Big5 的字节区间存在重叠：同一段字节往往能被两者「成功」解码，
 	// 但只有其中一种还原出真实文字。这里按「分章标题命中数」打分择优，
 	// 平票时保持规范顺序（GBK 优先）。
-	gbkText, gbkOK := decodeIfValid(raw, simplifiedchinese.GBK.NewDecoder())
-	big5Text, big5OK := decodeIfValid(raw, traditionalchinese.Big5.NewDecoder())
+	gbkText, gbkOK := decodeIfValid(raw, simplifiedchinese.GBK)
+	big5Text, big5OK := decodeIfValid(raw, traditionalchinese.Big5)
 	switch {
 	case gbkOK && big5OK:
 		if chapterScore(big5Text) > chapterScore(gbkText) {
@@ -76,18 +77,27 @@ func decodeTXT(raw []byte) (string, error) {
 	case big5OK:
 		return big5Text, nil
 	}
-	if text, ok := decodeIfValid(raw, simplifiedchinese.GB18030.NewDecoder()); ok {
+	if text, ok := decodeIfValid(raw, simplifiedchinese.GB18030); ok {
 		return text, nil
 	}
 	out, err := charmap.ISO8859_1.NewDecoder().Bytes(raw)
 	return string(out), err
 }
 
-// decodeIfValid 用指定解码器解码；解码失败或结果不是合法 UTF-8 时返回 false。
-func decodeIfValid(raw []byte, dec *encoding.Decoder) (string, bool) {
-	out, err := dec.Bytes(raw)
-	if err != nil || !utf8.Valid(out) || strings.ContainsRune(string(out), utf8.RuneError) {
+// decodeIfValid 校验解码结果。GB18030 中可以直接编码 U+FFFD，必须与解码替代符区分。
+func decodeIfValid(raw []byte, enc encoding.Encoding) (string, bool) {
+	out, err := enc.NewDecoder().Bytes(raw)
+	if err != nil || !utf8.Valid(out) {
 		return "", false
+	}
+	if bytes.ContainsRune(out, utf8.RuneError) {
+		if enc != simplifiedchinese.GB18030 {
+			return "", false
+		}
+		roundTrip, err := enc.NewEncoder().Bytes(out)
+		if err != nil || !bytes.Equal(roundTrip, raw) {
+			return "", false
+		}
 	}
 	return string(out), true
 }
@@ -163,7 +173,12 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if n := len(p.re.FindAllStringIndex(text, -1)); n > bestCount {
+		if p.re == reNumTitle && bestCount > 1 && patterns[bestIdx].re == reZhChapter {
+			// 数字标题仅作回退，避免正文编号盖过明确的中文分章。
+			continue
+		}
+		n := len(p.re.FindAllStringIndex(text, -1))
+		if n > bestCount {
 			bestIdx, bestCount = i, n
 		}
 	}

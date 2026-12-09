@@ -227,7 +227,8 @@ func (s *ImportService) ImportBook(
 		if attempt > 0 && !explicitTitle {
 			newName, newNorm, nerr := s.nextAvailableName(ctx, userID, baseName, authorName)
 			if nerr != nil {
-				break
+				s.cleanupBook(bookID)
+				return nil, fmt.Errorf("retry import name: %w", nerr)
 			}
 			book.Name, book.NormalizedName = newName, newNorm
 		}
