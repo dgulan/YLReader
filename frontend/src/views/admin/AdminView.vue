@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import 'element-plus/dist/index.css'
-import { ref, reactive, onMounted, computed } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount, computed } from 'vue'
 import { ElMessageBox, ElButton, ElInput, ElAlert, ElCheckbox, ElPagination, ElForm, ElFormItem, ElSelect, ElOption, ElInputNumber, ElSwitch } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { api } from '@/api/reader'
-import { errorText, type Model } from '@/api/client'
+import { ApiError, errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import { useSourceImport } from './sourceImport'
 import { buildSourceCreate, deleteSelectedSources, exportSourcesBundle } from './sourceManage'
 const router = useRouter()
@@ -31,28 +31,79 @@ const togglingAny = computed(() => toggling.size > 0)
 function isToggling(id: string) { return toggling.has(id) }
 function editSource(id: string) { void router.push('/admin/sources/' + id) }
 let loadVersion = 0
-async function load() {
+let disposed = false
+let sessionGeneration = 0
+let loadedSessionGen = -1
+let activeDeleteGen = 0
+function sessionFingerprint(session: ReturnType<typeof getSession>) {
+  if (!session) return ''
+  return `${session.user.id}\0${session.access_token}\0${session.refresh_token}`
+}
+let activeSessionFingerprint = sessionFingerprint(getSession())
+function onSessionChanged() {
+  const next = getSession()
+  const nextFingerprint = sessionFingerprint(next)
+  if (nextFingerprint === activeSessionFingerprint) return
+  activeSessionFingerprint = nextFingerprint
+  sessionGeneration++
+  loadVersion++
+  activeDeleteGen++
+  sources.value = undefined
+  loadedSessionGen = -1
+  loading.value = false
+  deleting.value = false
+  selecting.value = false
+  selected.value = []
+  toggling.clear()
+  bulkStatus.value = ''
+  bulkError.value = ''
+  error.value = ''
+  manageError.value = ''
+  manageNotice.value = ''
+  page.value = 1
+  if (next && !disposed) void load(true)
+}
+function sourceStatusLabel(source: Model<'Source'>) {
+  if (source.book_source_type === 3) return '内置只读'
+  return source.enabled ? '已启用' : '已禁用'
+}
+async function load(clearSelection = false) {
+  if (disposed) return
+  if (!getSession()) {
+    sources.value = undefined
+    loadedSessionGen = -1
+    loading.value = false
+    return
+  }
+  if (clearSelection) {
+    selected.value = []
+    bulkStatus.value = ''
+    bulkError.value = ''
+  }
+  const startedGen = sessionGeneration
   const version = ++loadVersion
   const requestedPage = page.value
   loading.value = true
   try {
     const result = await api.sources(requestedPage, filter.value)
-    if (version !== loadVersion) return
+    if (disposed || version !== loadVersion || sessionGeneration !== startedGen) return
     const lastPage = Math.max(1, Math.ceil(result.total / 100))
     if (requestedPage > lastPage) {
       page.value = lastPage
-      await load()
+      await load(clearSelection)
       return
     }
     sources.value = result
+    loadedSessionGen = startedGen
     const ids = new Set(selectable.value.map(source => source.id))
-    selected.value = selected.value.filter(id => ids.has(id))
+    selected.value = clearSelection ? [] : selected.value.filter(id => ids.has(id))
   } catch (e) {
-    if (version === loadVersion) error.value = errorText(e)
+    if (!disposed && version === loadVersion && sessionGeneration === startedGen) error.value = errorText(e)
   } finally {
-    if (version === loadVersion) loading.value = false
+    if (!disposed && version === loadVersion && sessionGeneration === startedGen) loading.value = false
   }
 }
+function refreshList() { void load(true) }
 function applyFilter() {
   selected.value = []
   page.value = 1
@@ -61,6 +112,7 @@ function applyFilter() {
 }
 function changePage() { selected.value = []; void load() }
 function toggleSelection() { selecting.value = !selecting.value; selected.value = [] }
+function cancelSelection() { selecting.value = false; selected.value = [] }
 function setSelected(id: string, checked: boolean) {
   selected.value = checked ? [...selected.value, id] : selected.value.filter(value => value !== id)
 }
@@ -69,36 +121,78 @@ function domain(value: string) {
   try { return new URL(value).hostname } catch { return '' }
 }
 async function toggleSource(source: Model<'Source'>, enabled: boolean) {
-  if (toggling.has(source.id) || deleting.value) return
+  if (toggling.has(source.id) || deleting.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  const startedGen = sessionGeneration
   toggling.add(source.id)
   manageError.value = ''
   try {
     const updated = await api.updateSource(source.id, { enabled, version: source.version })
+    if (disposed || sessionGeneration !== startedGen || loadedSessionGen !== startedGen) return
     if (sources.value) sources.value.items = sources.value.items.map(row => row.id === source.id ? updated : row)
   } catch (e) {
+    if (disposed || sessionGeneration !== startedGen) return
     manageError.value = errorText(e)
     await load()
-  } finally { toggling.delete(source.id) }
+  } finally {
+    if (sessionGeneration === startedGen) toggling.delete(source.id)
+  }
 }
 async function deleteSelection() {
-  if (!selected.value.length || deleting.value) return
+  if (!selected.value.length || deleting.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  const startedSession = getSession()
+  if (!startedSession) {
+    bulkError.value = errorText(new ApiError(401, 'unauthorized', null))
+    return
+  }
+  const startedGen = sessionGeneration
+  const myDeleteGen = ++activeDeleteGen
+  const isBatchValid = () => {
+    if (disposed || sessionGeneration !== startedGen || loadedSessionGen !== startedGen || activeDeleteGen !== myDeleteGen) return false
+    const current = getSession()
+    return Boolean(
+      current &&
+      current.user.id === startedSession.user.id &&
+      current.access_token === startedSession.access_token &&
+      current.refresh_token === startedSession.refresh_token,
+    )
+  }
   deleting.value = true
   bulkError.value = ''; bulkStatus.value = ''
   try {
     const targets = selectable.value.filter(source => selected.value.includes(source.id))
     try {
       await ElMessageBox.confirm(
-        '将删除选中的 ' + targets.length + ' 个书源。使用这些书源的书籍可能需要重新选源。',
+        '将删除当前页选中的 ' + targets.length + ' 个书源（仅限当前可见页已勾选项）。使用这些书源的书籍可能需要重新选源。',
         '确认删除书源',
         { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' },
       )
     } catch { return }
-    const { deleted, failed } = await deleteSelectedSources(targets, api.deleteSource)
+    if (!isBatchValid()) return
+    let stopReason: 'aborted' | 'unauthorized' | undefined
+    let stopError: unknown
+    const { deleted, failed } = await deleteSelectedSources(targets, api.deleteSource, {
+      shouldContinue: isBatchValid,
+      onStop: (reason, err) => {
+        stopReason = reason
+        stopError = err
+      },
+    })
+    if (disposed) return
+    if (stopReason === 'unauthorized') {
+      if (sessionGeneration === startedGen || !getSession()) {
+        selected.value = failed.map(source => source.id)
+        bulkError.value = errorText(stopError ?? new ApiError(401, 'unauthorized', null))
+      }
+      return
+    }
+    if (!isBatchValid()) return
     selected.value = failed.map(source => source.id)
     if (deleted) bulkStatus.value = '已删除 ' + deleted + ' 个书源'
     if (failed.length) bulkError.value = failed.length + ' 个书源删除失败，仍保持选中。'
     await load()
-  } finally { deleting.value = false }
+  } finally {
+    if (!disposed && activeDeleteGen === myDeleteGen) deleting.value = false
+  }
 }
 async function chooseFile(event: Event) { const input = event.target as HTMLInputElement, file = input.files?.[0]; input.value = ''; if (file) await readFile(file) }
 async function createOne() {
@@ -130,7 +224,18 @@ async function exportAll() {
   } catch (e) { manageError.value = errorText(e) }
   finally { exporting.value = false }
 }
-onMounted(load)
+onMounted(() => {
+  activeSessionFingerprint = sessionFingerprint(getSession())
+  sessionEvents.addEventListener('change', onSessionChanged)
+  if (getSession()) void load()
+})
+onBeforeUnmount(() => {
+  disposed = true
+  sessionGeneration++
+  loadVersion++
+  activeDeleteGen++
+  sessionEvents.removeEventListener('change', onSessionChanged)
+})
 </script>
 <template>
   <main class="page-width admin-page"><div class="page-heading"><div><span class="eyebrow">连接故事的入口</span><h1>我的书源<span class="heading-dot">.</span></h1><p class="muted">导入你信任的 Legado 书源，开启在线阅读。</p></div></div><ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElAlert v-if="manageError" :title="manageError" type="error" :closable="false" /><ElAlert v-if="manageNotice" :title="manageNotice" type="success" closable @close="manageNotice = ''" />
@@ -161,26 +266,35 @@ onMounted(load)
         <div class="button-row source-tools">
           <ElButton :disabled="deleting" @click="toggleSelection">{{ selecting ? '退出多选' : '多选' }}</ElButton>
           <ElButton :loading="exporting" @click="exportAll">导出 JSON</ElButton>
-          <ElButton :disabled="deleting" @click="load">刷新</ElButton>
+          <ElButton :disabled="deleting" @click="refreshList">刷新</ElButton>
         </div>
       </div>
       <form class="search-row source-filter" @submit.prevent="applyFilter">
         <ElInput v-model="filterText" aria-label="筛选书源" placeholder="按书源名称或网址筛选" maxlength="100" clearable :disabled="deleting" @clear="applyFilter" />
         <ElButton native-type="submit" :loading="loading" :disabled="deleting">筛选</ElButton>
       </form>
-      <div v-if="selecting" class="button-row source-tools">
-        <ElButton :disabled="!selectable.length || loading || deleting" @click="selectAll">{{ allSelected ? '取消全选' : '全选本页' }}</ElButton>
-        <ElButton type="danger" :disabled="!selected.length || loading || togglingAny" :loading="deleting" @click="deleteSelection">删除所选 ({{ selected.length }})</ElButton>
+      <div v-if="selecting" class="selection-bar">
+        <p class="selection-summary muted" role="status">已选 {{ selected.length }} / 本页可选 {{ selectable.length }} 个（仅当前页）</p>
+        <div class="button-row source-tools">
+          <ElButton :disabled="!selectable.length || loading || deleting" @click="selectAll">{{ allSelected ? '取消全选' : '全选本页' }}</ElButton>
+          <ElButton :disabled="deleting" @click="cancelSelection">取消选择</ElButton>
+          <ElButton type="danger" :disabled="!selected.length || loading || togglingAny || deleting" :loading="deleting" @click="deleteSelection">删除所选 ({{ selected.length }})</ElButton>
+        </div>
       </div>
       <p v-if="!loading && !sources?.items.length" class="muted">没有匹配的书源。</p>
       <p v-if="bulkStatus" role="status">{{ bulkStatus }}</p>
       <p v-if="bulkError" class="error-note" role="alert">{{ bulkError }}</p>
       <ul class="source-list" aria-label="书源列表" :aria-busy="loading">
         <li v-for="source in sources?.items" :key="source.id" class="source-row">
-          <ElCheckbox v-if="selecting" :model-value="selected.includes(source.id)" @change="setSelected(source.id, $event === true)" :aria-label="'选择 ' + source.book_source_name" :disabled="source.book_source_type === 3 || loading || deleting" />
-          <div class="source-copy">
-            <strong>{{ source.book_source_name }}</strong>
-            <small>{{ [domain(source.book_source_url), source.book_source_group].filter(Boolean).join(' · ') || '未分组' }}</small>
+          <div class="source-main">
+            <ElCheckbox v-if="selecting" class="source-check" :model-value="selected.includes(source.id)" @change="setSelected(source.id, $event === true)" :aria-label="'选择 ' + source.book_source_name" :disabled="source.book_source_type === 3 || loading || deleting" />
+            <div class="source-copy">
+              <div class="source-headline">
+                <strong class="source-name" :title="source.book_source_name">{{ source.book_source_name }}</strong>
+                <span class="source-status" :class="{ enabled: source.enabled && source.book_source_type !== 3, builtin: source.book_source_type === 3 }">{{ sourceStatusLabel(source) }}</span>
+              </div>
+              <small class="source-meta" :title="source.book_source_url">{{ [domain(source.book_source_url), source.book_source_group].filter(Boolean).join(' · ') || '未分组' }}</small>
+            </div>
           </div>
           <div class="source-actions">
             <ElSwitch :model-value="source.enabled" :aria-label="'启用 ' + source.book_source_name" :loading="isToggling(source.id)" :disabled="source.book_source_type === 3 || deleting" @change="toggleSource(source, $event === true)" />
@@ -197,13 +311,27 @@ onMounted(load)
 .source-filter { margin: 12px 0; }
 .source-filter :deep(.el-input__wrapper) { border-radius: 999px; }
 .source-filter :deep(.el-input__inner) { font-size: 16px; }
+.selection-bar { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin: 8px 0 12px; border: 1px solid #d6dcd3; border-radius: 8px; background: #f4f6f2; }
+.selection-summary { margin: 0; font-size: 13px; }
 .source-tools { gap: 8px; margin: 6px 0; }
 .source-tools :deep(.el-button + .el-button) { margin-left: 0; }
 .source-list { margin: 0; padding: 0; list-style: none; }
-.source-row { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 6px 0; border-bottom: 1px solid #e3e5dc; }
-.source-copy { display: flex; flex-direction: column; gap: 3px; flex: 1 1 0; min-width: 0; }
-.source-copy strong, .source-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.source-copy strong { font-size: 15px; }
-.source-copy small { color: #657569; font-size: 13px; line-height: 1.35; }
-.source-actions { display: flex; gap: 8px; align-items: center; }
+.source-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 64px; padding: 10px 0; border-bottom: 1px solid #e3e5dc; }
+.source-main { display: flex; align-items: flex-start; gap: 10px; flex: 1 1 0; min-width: 0; }
+.source-check { flex-shrink: 0; padding-top: 2px; }
+.source-copy { display: flex; flex-direction: column; gap: 4px; flex: 1 1 0; min-width: 0; }
+.source-headline { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.source-name { font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
+.source-status { flex-shrink: 0; padding: 1px 6px; border-radius: 999px; font-size: 12px; line-height: 1.5; background: #e9ece7; color: #556358; }
+.source-status.enabled { background: #e3f1e8; color: #24573d; }
+.source-status.builtin { background: #efe9dc; color: #6e5938; }
+.source-meta { color: #657569; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.source-actions { display: flex; gap: 10px; align-items: center; flex-shrink: 0; }
+@media (max-width: 650px) {
+  .source-row { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 0; }
+  .source-main { align-items: flex-start; }
+  .source-check { min-width: 32px; min-height: 36px; display: inline-flex; align-items: center; }
+  .source-actions { justify-content: flex-end; padding-top: 4px; border-top: 1px dashed #e7e9e1; }
+  .source-tools :deep(.el-button), .source-actions :deep(.el-button) { min-height: 44px; }
+}
 </style>

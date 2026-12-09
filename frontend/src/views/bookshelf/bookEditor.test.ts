@@ -39,9 +39,20 @@ it('preserves failed deletion and reconciles 404 with book-scoped local cleanup'
   expect(await state.remove()).toBe(true); expect(state.deleted.value).toBe(true); expect(positions).toHaveBeenCalledWith('a:book'); expect(jobs).toHaveBeenCalledWith('a:book')
 })
 it('ignores writes returned after account logout', async () => {
-  const state = setup(); await state.load(); let finish!: (value: Model<'Book'>) => void
+  const state = setup(); await state.load(); state.draft.name = '未保存草稿'; let finish!: (value: Model<'Book'>) => void
   vi.spyOn(api, 'updateBook').mockImplementation(() => new Promise(resolve => { finish = resolve }))
-  const pending = state.save(); setSession(null); finish({ ...book, version: 4 }); expect(await pending).toBe(false); expect(state.book.value?.version).toBe(3)
+  const pending = state.save(); setSession(null)
+  expect(state.book.value).toBeUndefined(); expect(state.draft.name).toBe(''); expect(state.dirty.value).toBe(false)
+  expect(state.mappings.value).toEqual([]); expect(state.sources.value).toEqual([])
+  finish({ ...book, version: 4 })
+  expect(await pending).toBe(false); expect(state.book.value).toBeUndefined(); expect(state.draft.name).toBe('')
+  setSession({ access_token: 'b', refresh_token: 'b', token_type: 'Bearer', expires_in: 900, user: { id: 'b', username: 'b', role: 'user', token_version: 1, created_at: '' } })
+  const freshBook = { ...book, id: 'book-b', name: '新账号书', version: 1 } as Model<'Book'>
+  vi.mocked(api.book).mockResolvedValueOnce(freshBook)
+  const freshScope = effectScope(); scopes.push(freshScope)
+  const nextState = freshScope.run(() => useBookEditor(ref('book-b')))!
+  await nextState.load()
+  expect(nextState.book.value?.name).toBe('新账号书'); expect(state.book.value).toBeUndefined()
 })
 it('adds and removes backup source mappings while protecting the active source', async () => {
   vi.spyOn(api, 'book').mockResolvedValue({ ...book, book_type: 'online', active_source_id: 'src-active' } as Model<'Book'>)

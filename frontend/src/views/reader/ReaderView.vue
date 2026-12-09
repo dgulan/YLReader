@@ -143,6 +143,11 @@ async function locateCurrentChapter() {
   await nextTick()
   directory.value?.revealSelected()
 }
+async function clearDirectoryQuery() {
+  directoryQuery.value = ''
+  await nextTick()
+  directory.value?.revealSelected()
+}
 const bookmarkTrigger = ref<HTMLButtonElement>(), directoryTrigger = ref<HTMLButtonElement>()
 let lastDirectoryTrigger: HTMLElement | null = null
 function openDirectory() {
@@ -151,6 +156,7 @@ function openDirectory() {
   drawer.value?.showModal(); void locateCurrentChapter()
 }
 function onDirectoryClose() {
+  directoryQuery.value = ''
   const target = lastDirectoryTrigger
   lastDirectoryTrigger = null
   if (target && target.isConnected && !target.hasAttribute('disabled')) target.focus()
@@ -172,9 +178,10 @@ async function overrideUpdated(targetIndex: number) {
   try { await deleteChapter(owner, bookId.value, targetIndex) } catch { /* Best-effort cache invalidation. */ }
   if (index.value === targetIndex) await openChapter(targetIndex, offset.value)
 }
-async function openSwitcher() { clearTimeout(timer); capture(); if (!await flush()) { saveError.value = '请先同步阅读进度或解决冲突，再切换书源'; return }; await switcher.value?.open() }
+async function openSwitcher() { if (!canSwitchSource.value) return; clearTimeout(timer); capture(); if (!await flush()) { saveError.value = '请先同步阅读进度或解决冲突，再切换书源'; return }; await switcher.value?.open() }
 async function switched() {
   resetQuickCache()
+  directoryQuery.value = ''
   cacheSourceChanging.value = true
   clearTimeout(timer)
   controller.abort()
@@ -189,6 +196,8 @@ const bookId = computed(() => String(route.params.bookId))
 const canQuickCache = computed(() => cacheOwnerActive.value && !cacheSourceChanging.value && book.value?.id === bookId.value && book.value.book_type === 'online')
 const canSwitchSource = computed(() => book.value?.book_type === 'online')
 const entries = computed(() => directoryEntries(toc.value?.items ?? [], directoryQuery.value, directoryNewestFirst.value))
+const readableChapterCount = computed(() => (toc.value?.items ?? []).filter(chapter => !chapter.is_volume).length)
+const matchedChapterCount = computed(() => entries.value.filter(entry => !entry.disabled).length)
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
 const status = computed(() => conflict.value ? '进度有冲突' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
 async function persistLocal() {
@@ -366,6 +375,7 @@ async function reloadChapter() {
 }
 async function boot(refresh = false) {
   resetQuickCache()
+  directoryQuery.value = ''
   saveEpoch++; localFault.value = false; saving.value = false; uncertain.value = false; reviewing.value = false
   bookController.abort(); bookController = new AbortController(); controller.abort()
   const signal = bookController.signal, requestedBook = bookId.value
@@ -415,7 +425,9 @@ async function boot(refresh = false) {
 }
 async function changeChapter(i: string | number, at = 0) {
   drawer.value?.close(); capture(); await flush(); if (conflict.value) return
-  const target = Number(i); if (!Number.isInteger(target) || target < 0 || target >= (book.value?.total_chapters ?? 0)) return
+  const target = Number(i)
+  const knownChapter = Boolean(toc.value?.items.some(chapter => !chapter.is_volume && chapter.chapter_index === target))
+  if (!Number.isInteger(target) || target < 0 || (target >= (book.value?.total_chapters ?? 0) && !knownChapter)) return
   if (!await openChapter(target, at)) return
   dirty.value = true; revision++; await flush()
 }
@@ -431,7 +443,6 @@ async function useRemote() {
   catch { if (current()) saveError.value = '进度已同步，但本机记录更新失败，请保持页面打开并重试保存' }
 }
 async function leave() {
-  resetQuickCache()
   clearTimeout(timer); capture(); bookController.abort(); controller.abort()
   try { await persistLocal() }
   catch { if (dirty.value || uncertain.value) { saveError.value = '本机记录未保存，请先重试保存后再离开'; return false } }
@@ -458,6 +469,7 @@ window.addEventListener('online', online)
 onBeforeRouteLeave(leave)
 onBeforeRouteUpdate(leave)
 sessionEvents.addEventListener('change', cacheSessionChanged)
+watch(bookId, () => { resetQuickCache(); directoryQuery.value = '' }, { flush: 'sync' })
 watch(bookId, () => { void boot() }, { immediate: true })
 onBeforeUnmount(() => { sessionEvents.removeEventListener('change', cacheSessionChanged); resetQuickCache() })
 onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTimeout(timer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
@@ -544,12 +556,16 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
       </div>
       <span class="reader-status" role="status">{{ status }}</span>
     </footer>
-    <SourceSwitcher ref="switcher" :book-id="bookId" :active-source="book?.active_source_id" :book-name="book?.name" :book-author="book?.author" :active-latest-chapter="book?.latest_chapter_title" :active-total-chapters="book?.total_chapters" @switched="switched" />
+    <SourceSwitcher ref="switcher" :book-id="bookId" :active-source="book?.active_source_id" :active-book-url="book?.active_book_url" :book-name="book?.name" :book-author="book?.author" :active-latest-chapter="book?.latest_chapter_title" :active-total-chapters="book?.total_chapters" @switched="switched" />
     <BookmarksPanel ref="bookmarks" :book-id="bookId" :total="book?.total_chapters ?? 0" @navigate="visitBookmark" />
     <ChapterOverrideDialog ref="overrideDialog" :book-id="bookId" :chapter-index="index" :chapter-title="title" :is-overridden="Boolean(content?.is_overridden)" @updated="overrideUpdated" />
     <dialog id="reader-directory" ref="drawer" class="toc-dialog" aria-labelledby="toc-title" @close="onDirectoryClose">
       <div class="toc-heading"><h2 id="toc-title">章节目录</h2><button type="button" autofocus @click="drawer?.close()">关闭</button></div>
-      <input v-model="directoryQuery" class="toc-search" type="search" aria-label="搜索章节" placeholder="按章节名称搜索">
+      <div class="toc-search-row">
+        <input v-model="directoryQuery" class="toc-search" type="search" aria-label="搜索章节" placeholder="按章节名称搜索">
+        <button v-if="directoryQuery" type="button" class="toc-clear" @click="clearDirectoryQuery">清空</button>
+      </div>
+      <p class="toc-count" role="status">{{ directoryQuery.trim() ? `匹配 ${matchedChapterCount} / ${readableChapterCount} 章` : `共 ${readableChapterCount} 章` }}{{ offline ? '（离线模式：仅搜索当前已加载目录）' : '' }}</p>
       <div class="toc-actions">
         <button type="button" @click="directoryNewestFirst = !directoryNewestFirst">{{ directoryNewestFirst ? '倒序' : '正序' }}</button>
         <button type="button" @click="locateCurrentChapter">定位当前</button>
@@ -573,7 +589,10 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
 .reader-header span { min-width: 0; flex: 1; }
 .reader-article { padding-inline: max(22px, env(safe-area-inset-left)) max(22px, env(safe-area-inset-right)); }
 .reader-footer { padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); padding-bottom: max(14px, env(safe-area-inset-bottom)); }
-.toc-search { width: 100%; padding: 8px 14px; border: 1px solid #8886; border-radius: 999px; font-size: 16px; background: var(--reader-bg); color: var(--reader-ink); }
+.toc-search-row { display: flex; align-items: center; gap: 8px; }
+.toc-search { flex: 1 1 auto; min-width: 0; width: 100%; padding: 8px 14px; border: 1px solid #8886; border-radius: 999px; font-size: 16px; background: var(--reader-bg); color: var(--reader-ink); }
+.toc-clear { flex-shrink: 0; white-space: nowrap; }
+.toc-count { margin: 8px 0 4px; font-size: 12px; color: var(--reader-muted); }
 .toc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .reader-error-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .reader .reader-error-switch { border-color: currentColor; font-weight: 600; }

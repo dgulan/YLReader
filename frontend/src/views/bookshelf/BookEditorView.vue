@@ -10,8 +10,11 @@ const props = defineProps<{ bookId?: string }>()
 const route = useRoute(), bookId = computed(() => props.bookId ?? String(route.params.bookId))
 const { book, draft, dirty, busy, error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice, load, save, remove, addBackupMapping, removeBackupMapping } = useBookEditor(bookId)
 const activeTab = ref(props.bookId ? 'overview' : 'edit')
+const introExpanded = ref(false)
 const statusLabels = { unknown: '状态未知', serializing: '连载中', completed: '已完结', paused: '暂停' }
 const total = computed(() => book.value?.total_chapters ?? 0)
+const introText = computed(() => book.value?.intro?.trim() ?? '')
+const introLong = computed(() => introText.value.length > 120 || introText.value.split(/\r?\n/).length > 4)
 const progress = computed(() => book.value?.progress)
 const hasRead = computed(() => Boolean(book.value?.last_read_at || progress.value?.chapter_title || progress.value?.chapter_index
   || progress.value?.char_offset || progress.value?.chapter_ratio))
@@ -27,12 +30,17 @@ async function submitMapping() { if (await addBackupMapping(newMappingSourceId.v
 async function discard() { if (!dirty.value) return true; try { await ElMessageBox.confirm('放弃尚未保存的书籍修改？', '书籍信息', { confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', type: 'warning' }); return true } catch { return false } }
 async function canClose() { return !getSession() || deleted.value || (!busy.value && await discard()) }
 async function reload() { if (await discard()) await load(true) }
+async function retryLoad() { await load(false) }
 async function confirmDelete() {
   if (!book.value) return
   try { await ElMessageBox.confirm(`删除《${book.value.name}》及其阅读进度、书签和关联记录？${book.value.book_type === 'local' ? '本地书还将清理服务端文件。' : ''}删除后无法撤销。`, '删除书籍', { confirmButtonText: '确认删除书籍', cancelButtonText: '取消', type: 'warning' }) } catch { return }
   await remove()
 }
-watch(bookId, () => { void load() }, { immediate: true })
+watch(bookId, () => {
+  introExpanded.value = false
+  if (props.bookId) activeTab.value = 'overview'
+  void load()
+}, { immediate: true })
 onBeforeRouteLeave(canClose)
 onBeforeRouteUpdate((to, from) =>
   props.bookId || to.params.bookId === from.params.bookId || !dirty.value ? true : canClose(),
@@ -49,35 +57,45 @@ defineExpose({ canClose })
             <div class="overview-metadata">
               <h2>{{ book.name }}</h2>
               <p>{{ book.author || '佚名' }} · {{ book.book_type === 'local' ? '本地书籍' : activeSourceName || '书源名称未知' }}</p>
-              <p class="overview-status"><ElTag size="small" effect="plain">{{ statusLabels[book.status] }}</ElTag> 共 {{ total }} 章</p>
-              <p>最新章节 · {{ latestChapter || '暂无记录' }}</p>
-              <ElButton type="primary" @click="$router.push({ name: 'reader', params: { bookId: book.id } })">继续阅读</ElButton>
+              <p class="overview-status"><ElTag size="small" effect="plain">{{ statusLabels[book.status] }}</ElTag><span v-if="total > 0">共 {{ total }} 章</span><span v-else class="muted">章节数待同步</span><ElTag v-if="book.needs_source" size="small" type="warning" effect="plain">需要重新选源</ElTag></p>
+              <p v-if="book.book_type === 'online' || latestChapter">最新章节 · {{ latestChapter || '暂无记录' }}</p>
+              <div class="overview-actions">
+                <ElButton type="primary" @click="$router.push({ name: 'reader', params: { bookId: book.id } })">继续阅读</ElButton>
+                <ElButton @click="activeTab = 'edit'">编辑信息</ElButton>
+              </div>
             </div>
           </div>
           <section class="overview-progress" aria-label="阅读进度">
-            <div class="overview-progress-heading">
-              <div>
-                <h3>{{ chapter ? `当前读至：第 ${chapter} 章` : '尚无阅读进度' }}</h3>
-                <p v-if="progress?.chapter_title">{{ progress.chapter_title }}</p>
+            <template v-if="total > 0">
+              <div class="overview-progress-heading">
+                <div>
+                  <h3>{{ chapter ? `当前读至：第 ${chapter} 章` : '尚无阅读进度' }}</h3>
+                  <p v-if="progress?.chapter_title">{{ progress.chapter_title }}</p>
+                </div>
+                <strong>{{ percent }}%</strong>
               </div>
-              <strong>{{ percent }}%</strong>
-            </div>
-            <progress :value="percent" max="100" aria-label="全书阅读百分比" />
-            <p class="muted">剩余 {{ remaining }} 章</p>
+              <progress :value="percent" max="100" aria-label="全书阅读百分比" />
+              <p class="muted">剩余 {{ remaining }} 章</p>
+            </template>
+            <p v-else class="muted">尚无阅读进度与章节统计</p>
           </section>
           <section class="overview-intro" aria-labelledby="overview-intro-title">
             <div class="overview-intro-heading">
               <h3 id="overview-intro-title">作品简介</h3>
               <ElButton :loading="busy" @click="reload">重新加载书籍</ElButton>
             </div>
-            <p class="overview-intro-text">{{ book.intro?.trim() || '暂无作品简介' }}</p>
+            <p class="overview-intro-text" :class="{ 'is-collapsed': introLong && !introExpanded, 'is-empty': !introText }">{{ introText || '暂无作品简介' }}</p>
+            <ElButton v-if="introLong" text type="primary" class="intro-toggle" @click="introExpanded = !introExpanded">{{ introExpanded ? '收起简介' : '展开全部' }}</ElButton>
           </section>
         </div>
         <p v-else-if="busy" role="status">正在加载书籍…</p>
-        <ElButton v-else @click="reload">重新加载书籍</ElButton>
+        <div v-else class="overview-retry">
+          <p class="muted">未能加载书籍详情，请稍后重试。</p>
+          <ElButton @click="retryLoad">重试加载</ElButton>
+        </div>
       </ElTabPane>
       <ElTabPane label="编辑与绑定" name="edit" lazy>
-        <section class="surface"><div class="section-heading"><h2>书籍信息</h2><ElButton :disabled="busy" @click="reload">重新加载书籍</ElButton></div><ElForm label-position="top" :disabled="busy || !book" @submit.prevent="save"><ElFormItem label="书名"><ElInput v-model="draft.name" aria-label="编辑书名" /></ElFormItem><ElFormItem label="作者"><ElInput v-model="draft.author" aria-label="编辑作者" /></ElFormItem><ElFormItem label="连载状态"><ElSelect v-model="draft.status" aria-label="连载状态"><ElOption label="未知" value="unknown" /><ElOption label="连载中" value="serializing" /><ElOption label="已完结" value="completed" /><ElOption label="暂停" value="paused" /></ElSelect></ElFormItem><ElFormItem label="简介"><ElInput v-model="draft.intro" aria-label="编辑简介" type="textarea" :rows="5" /></ElFormItem><div class="button-row"><ElButton type="primary" native-type="submit" :loading="busy" :disabled="!book">保存书籍信息</ElButton><ElButton type="danger" plain :disabled="busy || !book" @click="confirmDelete">删除书籍</ElButton><span v-if="dirty" class="muted">有未保存修改</span></div></ElForm></section>
+        <section class="surface"><div class="section-heading"><h2>书籍信息</h2><div class="button-row edit-head-actions"><ElButton @click="activeTab = 'overview'">返回详情</ElButton><ElButton :disabled="busy" @click="reload">重新加载书籍</ElButton></div></div><ElForm label-position="top" :disabled="busy || !book" @submit.prevent="save"><ElFormItem label="书名"><ElInput v-model="draft.name" aria-label="编辑书名" /></ElFormItem><ElFormItem label="作者"><ElInput v-model="draft.author" aria-label="编辑作者" /></ElFormItem><ElFormItem label="连载状态"><ElSelect v-model="draft.status" aria-label="连载状态"><ElOption label="未知" value="unknown" /><ElOption label="连载中" value="serializing" /><ElOption label="已完结" value="completed" /><ElOption label="暂停" value="paused" /></ElSelect></ElFormItem><ElFormItem label="简介"><ElInput v-model="draft.intro" aria-label="编辑简介" type="textarea" :rows="5" /></ElFormItem><div class="button-row"><ElButton type="primary" native-type="submit" :loading="busy" :disabled="!book">保存书籍信息</ElButton><ElButton type="danger" plain :disabled="busy || !book" @click="confirmDelete">删除书籍</ElButton><span v-if="dirty" class="muted">有未保存修改</span></div></ElForm></section>
     <section v-if="book?.book_type === 'online'" class="surface">
       <div class="section-heading"><h2>备用书源绑定</h2></div>
       <ElAlert v-if="mappingError" :title="mappingError" type="error" :closable="false" />
@@ -113,7 +131,10 @@ defineExpose({ canClose })
 .overview-metadata { overflow-wrap: anywhere; }
 .overview-metadata h2 { margin: 0; font-size: clamp(18px, 4vw, 24px); font-weight: 650; color: var(--el-text-color-primary); }
 .overview-metadata p { margin: 6px 0; }
-.overview-metadata :deep(.el-button) { margin-top: 6px; border-radius: 999px; }
+.overview-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+.overview-actions :deep(.el-button) { margin-left: 0; border-radius: 999px; }
+.edit-head-actions { margin-top: 0; gap: 8px; }
+.edit-head-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .overview-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .overview-progress, .overview-intro { border-top: 1px solid var(--el-border-color-light); padding-top: 16px; }
 .overview-progress-heading, .overview-intro-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
@@ -123,4 +144,11 @@ defineExpose({ canClose })
 .overview-progress progress { width: 100%; height: 8px; margin-top: 10px; accent-color: var(--accent, #315d4d); }
 .overview-progress > p { margin: 5px 0 0; }
 .overview-intro-text { margin: 12px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
+.overview-intro-text.is-collapsed { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.overview-intro-text.is-empty { color: var(--el-text-color-secondary); }
+.intro-toggle { margin-top: 8px; padding-inline: 0; }
+.overview-retry { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 12px 0; }
+@media (max-width: 650px) {
+  .overview-actions :deep(.el-button), .overview-retry :deep(.el-button) { min-height: 44px; }
+}
 </style>

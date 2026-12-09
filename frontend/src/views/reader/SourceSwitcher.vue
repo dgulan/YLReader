@@ -7,6 +7,7 @@ import VirtualList from '@/components/VirtualList.vue'
 const props = defineProps<{
   bookId: string
   activeSource?: string | null
+  activeBookUrl?: string | null
   bookName?: string
   bookAuthor?: string
   activeLatestChapter?: string | null
@@ -15,6 +16,8 @@ const props = defineProps<{
 const emit = defineEmits<{ switched: [] }>()
 
 interface SearchMatch {
+  key: string
+  sourceId: string
   name: string
   host?: string
   bookUrl: string
@@ -22,70 +25,193 @@ interface SearchMatch {
   elapsedMs?: number
   latestChapter?: string | null
 }
+interface PreparedSwitch {
+  rowId: string
+  sourceId: string
+  bookUrl: string
+  result: Model<'SwitchSourceResult'>
+}
 interface SourceRow {
   id: string
+  sourceId: string
+  bookUrl?: string
+  tocUrl?: string
+  urlHint?: string
+  origin: 'current' | 'bound' | 'candidate'
   label: string
   host: string
   elapsedMs?: number
   latestChapter?: string | null
   total?: number
   current: boolean
+  ambiguous: boolean
+  missingUrl: boolean
   disabled: boolean
 }
 const fastLimit = 1500
 const sorts = [{ id: 'default', label: '默认' }, { id: 'latest', label: '最新' }, { id: 'fastest', label: '最快' }] as const
-const rowHeight = 88
+const rowHeight = 96
 const sort = ref<(typeof sorts)[number]['id']>('default')
 const dialog = ref<HTMLDialogElement>()
 const confirmButton = ref<HTMLButtonElement>()
 const mappings = ref<Model<'BookSourceMapping'>[]>([])
 const discovered = ref(new Map<string, SearchMatch>())
+const searchFailures = ref<Model<'SearchFailure'>[]>([])
 const activeDetails = ref<Model<'Source'>>()
 const selected = ref('')
-const preview = ref<Model<'SwitchSourceResult'>>()
+const preview = ref<PreparedSwitch>()
 const error = ref('')
+const notice = ref('')
 const busy = ref(false)
 const refreshing = ref(false)
+const scanState = ref<'idle' | 'scanning' | 'done' | 'stopped' | 'partial_error' | 'error'>('idle')
 const searched = ref(0)
 const version = ref<number>()
 let controller = new AbortController()
 let scan: AbortController | undefined
 let openedOwner = ''
+let sessionGen = 0
+let openedSessionGen = -1
 
-const activeMapping = computed(() => mappings.value.find(row => row.source_id === props.activeSource))
+function candidateKey(sourceId: string, bookUrl?: string | null) {
+  const cleanUrl = bookUrl?.trim()
+  return cleanUrl ? `${sourceId}\0${cleanUrl}` : `${sourceId}\0`
+}
+
+function isActiveCandidate(sourceId: string, bookUrl?: string | null) {
+  if (!props.activeSource || sourceId !== props.activeSource) return false
+  const activeUrl = props.activeBookUrl?.trim()
+  if (activeUrl) return bookUrl?.trim() === activeUrl
+  return true
+}
+
+function safeUrlHint(url?: string | null) {
+  const raw = url?.trim()
+  if (!raw) return ''
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
+    const path = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '/'
+    return path
+  } catch {
+    return ''
+  }
+}
+
+const activeMapping = computed(() => {
+  if (!props.activeSource) return undefined
+  const activeUrl = props.activeBookUrl?.trim()
+  const sameSource = mappings.value.filter(row => row.source_id === props.activeSource)
+  if (activeUrl) {
+    const exact = sameSource.find(row => row.book_url?.trim() === activeUrl)
+    if (exact) return exact
+    const unlabeled = sameSource.filter(row => !row.book_url?.trim())
+    return sameSource.length === 1 && unlabeled.length === 1 ? unlabeled[0] : undefined
+  }
+  return sameSource.length === 1 ? sameSource[0] : undefined
+})
 const currentName = computed(() => activeMapping.value?.source_name || activeDetails.value?.book_source_name
-  || discovered.value.get(props.activeSource ?? '')?.name || '未知书源')
+  || [...discovered.value.values()].find(item => isActiveCandidate(item.sourceId, item.bookUrl))?.name
+  || '未知书源')
 
 function hostname(url?: string | null) {
   try { return url ? new URL(url).hostname : '' } catch { return '' }
 }
 
+const sourceUrlSets = computed(() => {
+  const bySource = new Map<string, Set<string>>()
+  const record = (sourceId?: string | null, bookUrl?: string | null) => {
+    if (!sourceId) return
+    let set = bySource.get(sourceId)
+    if (!set) {
+      set = new Set<string>()
+      bySource.set(sourceId, set)
+    }
+    set.add(bookUrl?.trim() || '')
+  }
+  if (props.activeSource) record(props.activeSource, props.activeBookUrl || activeMapping.value?.book_url)
+  for (const mapping of mappings.value) {
+    const url = mapping.book_url?.trim() || (mapping === activeMapping.value ? props.activeBookUrl?.trim() : '')
+    record(mapping.source_id, url)
+  }
+  for (const found of discovered.value.values()) record(found.sourceId, found.bookUrl)
+  return bySource
+})
+
 const sourceRows = computed(() => {
   const rows = new Map<string, SourceRow>()
-  const addRow = (id: string, mapping?: Model<'BookSourceMapping'>) => {
-    const found = discovered.value.get(id)
-    const current = id === props.activeSource
+  const isMultiUrlSource = (sourceId: string) => (sourceUrlSets.value.get(sourceId)?.size ?? 0) > 1
+  const addBoundRow = (sourceId: string, mapping?: Model<'BookSourceMapping'>, forcedBookUrl?: string | null) => {
+    const cleanUrl = (mapping?.book_url || forcedBookUrl || '').trim()
+    const key = candidateKey(sourceId, cleanUrl)
+    const found = discovered.value.get(key)
+      ?? (cleanUrl ? undefined : [...discovered.value.values()].find(item => item.sourceId === sourceId))
+    const current = isActiveCandidate(sourceId, cleanUrl || undefined)
+    const multi = isMultiUrlSource(sourceId)
+    const ambiguous = !current && multi
+    const missingUrl = !current && !cleanUrl
     const total = mapping?.total_chapters || (current ? props.activeTotalChapters : undefined)
-    rows.set(id, {
-      id,
+    rows.set(key, {
+      id: key,
+      sourceId,
+      bookUrl: cleanUrl || found?.bookUrl || undefined,
+      tocUrl: found?.tocUrl,
+      urlHint: multi ? safeUrlHint(cleanUrl || found?.bookUrl) : undefined,
+      origin: current ? 'current' : 'bound',
       label: current ? currentName.value : mapping?.source_name || found?.name || '未命名书源',
       host: mapping?.source_host || found?.host || hostname(current ? activeDetails.value?.book_source_url : undefined)
-        || hostname(mapping?.book_url || found?.bookUrl),
+        || hostname(cleanUrl || found?.bookUrl),
       elapsedMs: found?.elapsedMs,
       latestChapter: found?.latestChapter || mapping?.latest_chapter_title || (current ? props.activeLatestChapter : undefined),
       total: total || undefined,
       current,
-      disabled: current || busy.value || version.value === undefined,
+      ambiguous,
+      missingUrl,
+      disabled: current || ambiguous || missingUrl || busy.value || version.value === undefined,
     })
   }
-  if (props.activeSource) addRow(props.activeSource, activeMapping.value)
-  for (const mapping of mappings.value) if (!rows.has(mapping.source_id)) addRow(mapping.source_id, mapping)
-  for (const id of discovered.value.keys()) if (!rows.has(id)) addRow(id)
+  if (props.activeSource) addBoundRow(props.activeSource, activeMapping.value, props.activeBookUrl)
+  for (const mapping of mappings.value) {
+    if (mapping === activeMapping.value) continue
+    const key = candidateKey(mapping.source_id, mapping.book_url)
+    if (!rows.has(key)) addBoundRow(mapping.source_id, mapping)
+  }
+  for (const [key, found] of discovered.value.entries()) {
+    if (rows.has(key)) continue
+    const cleanUrl = found.bookUrl.trim()
+    const current = isActiveCandidate(found.sourceId, cleanUrl)
+    const multi = isMultiUrlSource(found.sourceId)
+    const ambiguous = !current && multi
+    const missingUrl = !current && !cleanUrl
+    rows.set(key, {
+      id: key,
+      sourceId: found.sourceId,
+      bookUrl: cleanUrl || undefined,
+      tocUrl: found.tocUrl,
+      urlHint: multi ? safeUrlHint(cleanUrl) : undefined,
+      origin: current ? 'current' : 'candidate',
+      label: current ? currentName.value : found.name || '未命名书源',
+      host: found.host || hostname(cleanUrl),
+      elapsedMs: found.elapsedMs,
+      latestChapter: found.latestChapter || (current ? props.activeLatestChapter : undefined),
+      total: current ? props.activeTotalChapters || undefined : undefined,
+      current,
+      ambiguous,
+      missingUrl,
+      disabled: current || ambiguous || missingUrl || busy.value || version.value === undefined,
+    })
+  }
   return [...rows.values()]
 })
+const hasAmbiguousSameSource = computed(() => sourceRows.value.some(row => row.ambiguous))
+const uniqueSourceCount = computed(() => new Set(sourceRows.value.map(row => row.sourceId)).size)
 const alternatives = computed(() => sourceRows.value.filter(row => !row.current).length)
 const fastCount = computed(() => sourceRows.value.filter(row => row.elapsedMs !== undefined && row.elapsedMs < fastLimit).length)
 const slowCount = computed(() => sourceRows.value.filter(row => row.elapsedMs !== undefined && row.elapsedMs >= fastLimit).length)
+const countSummary = computed(() => {
+  const base = `快 ${fastCount.value} · 慢 ${slowCount.value} · 共 ${uniqueSourceCount.value} 源`
+  return rows.value.length > uniqueSourceCount.value ? `${base}（${rows.value.length} 候选）` : base
+})
 const maximumTotal = computed(() => sourceRows.value.reduce((max, row) => Math.max(max, row.total ?? 0), 0))
 const latestRanks = computed(() => {
   const chapterNumbers = sourceRows.value.map(row => Number(row.latestChapter?.normalize('NFKC').match(/^第\s*(\d+)\s*[章节回]/)?.[1] ?? 0))
@@ -102,41 +228,62 @@ const rows = computed(() => {
   return sourceRows.value
 })
 
+function rowActionLabel(item: SourceRow) {
+  if (item.current) return '✓'
+  if (item.ambiguous) return '同源多址受限'
+  if (item.missingUrl) return '缺少书址'
+  return '预览切换'
+}
+
 function stopScan() {
+  const wasRefreshing = refreshing.value
   scan?.abort()
   scan = undefined
   refreshing.value = false
+  if (wasRefreshing && scanState.value === 'scanning') scanState.value = 'stopped'
 }
 function reset() {
   stopScan()
   controller.abort()
   controller = new AbortController()
   openedOwner = ''
+  openedSessionGen = -1
   version.value = undefined
   activeDetails.value = undefined
   mappings.value = []
   discovered.value.clear()
+  searchFailures.value = []
   selected.value = ''
   preview.value = undefined
   error.value = ''
+  notice.value = ''
   busy.value = false
+  scanState.value = 'idle'
   searched.value = 0
   sort.value = 'default'
 }
 function close() { reset(); dialog.value?.close() }
-function sessionChanged() { if (openedOwner && openedOwner !== getSession()?.user.id) close() }
+function sessionChanged() {
+  sessionGen++
+  if (openedOwner) close()
+}
 watch(() => props.bookId, close, { flush: 'sync' })
 sessionEvents.addEventListener('change', sessionChanged)
 onScopeDispose(() => { sessionEvents.removeEventListener('change', sessionChanged); close() })
 
 function snapshot() {
-  const book = props.bookId, owner = openedOwner, signal = controller.signal
-  return { book, signal, valid: () => Boolean(owner) && owner === getSession()?.user.id && book === props.bookId && !signal.aborted }
+  const book = props.bookId, owner = openedOwner, signal = controller.signal, gen = openedSessionGen
+  return {
+    book,
+    signal,
+    valid: () => Boolean(owner) && gen === sessionGen && owner === getSession()?.user.id && book === props.bookId && !signal.aborted,
+  }
 }
 
 async function open() {
   reset()
   openedOwner = getSession()?.user.id ?? ''
+  openedSessionGen = sessionGen
   const at = snapshot()
   if (!at.valid()) { dialog.value?.close(); return }
   if (!dialog.value?.open) dialog.value?.showModal()
@@ -158,83 +305,155 @@ async function open() {
   }
 }
 
+function collectMatches(group: Model<'SearchGroup'>, keyword: string, author?: string): SearchMatch[] {
+  const sameName = group.items.filter(item => item.name.trim() === keyword)
+  if (!sameName.length) return []
+  const matched = author
+    ? (() => {
+        const exactAuthor = sameName.filter(item => item.author?.trim() === author)
+        return exactAuthor.length ? exactAuthor : sameName.filter(item => !item.author?.trim())
+      })()
+    : sameName
+  const unique = new Map<string, SearchMatch>()
+  for (const item of matched) {
+    const cleanUrl = item.book_url?.trim() ?? ''
+    const key = candidateKey(group.source_id, cleanUrl)
+    if (!unique.has(key)) {
+      unique.set(key, {
+        key,
+        sourceId: group.source_id,
+        name: group.source_name,
+        host: group.source_host,
+        bookUrl: cleanUrl,
+        tocUrl: item.toc_url,
+        elapsedMs: group.elapsed_ms,
+        latestChapter: item.latest_chapter,
+      })
+    }
+  }
+  return [...unique.values()]
+}
+
 async function refreshSources() {
   const at = snapshot(), keyword = props.bookName?.trim(), author = props.bookAuthor?.trim()
   if (!at.valid() || !keyword || busy.value || refreshing.value) return
   const request = new AbortController()
   scan = request
   refreshing.value = true
+  scanState.value = 'scanning'
   error.value = ''
+  notice.value = ''
   preview.value = undefined
   selected.value = ''
   searched.value = 0
-  discovered.value.clear()
+  searchFailures.value = []
+  discovered.value = new Map()
   const active = () => at.valid() && scan === request && !request.signal.aborted
   function accept(group: Model<'SearchGroup'>) {
     if (!active()) return
-    const matches = group.items.filter(item => item.name.trim() === keyword)
-    const exact = author
-      ? matches.find(item => item.author?.trim() === author) ?? matches.find(item => !item.author?.trim())
-      : matches[0]
-    if (exact) discovered.value.set(group.source_id, {
-      name: group.source_name,
-      host: group.source_host,
-      bookUrl: exact.book_url,
-      tocUrl: exact.toc_url,
-      elapsedMs: group.elapsed_ms,
-      latestChapter: exact.latest_chapter,
-    })
+    const items = collectMatches(group, keyword!, author)
+    if (!items.length) return
+    const next = new Map(discovered.value)
+    for (const item of items) next.set(item.key, item)
+    discovered.value = next
   }
   try {
     const result = await api.search(keyword, request.signal, accept, count => { if (active()) searched.value = count })
     if (active()) {
-      for (const group of result.groups ?? []) accept(group)
+      const reconciled = new Map<string, SearchMatch>()
+      for (const group of result.groups ?? []) {
+        for (const item of collectMatches(group, keyword, author)) {
+          reconciled.set(item.key, item)
+        }
+      }
+      discovered.value = reconciled
+      searchFailures.value = result.failures ?? []
+      scanState.value = 'done'
+      if (selected.value) {
+        const currentRow = sourceRows.value.find(row => row.id === selected.value)
+        if (!currentRow || currentRow.ambiguous || currentRow.missingUrl) {
+          selected.value = ''
+          preview.value = undefined
+          notice.value = '所选候选在最终结果中已变更，请重新选择'
+        }
+      }
       // Old servers may return JSON or omit probe events.
       if (!searched.value) {
         searched.value = new Set([...(result.groups ?? []), ...(result.failures ?? [])].map(source => source.source_id)).size
       }
     }
   } catch (e) {
-    if (active()) error.value = errorText(e)
+    if (active()) {
+      const hasPartial = discovered.value.size > 0
+      scanState.value = hasPartial ? 'partial_error' : 'error'
+      error.value = hasPartial
+        ? `未搜索完成，已保留部分结果，可重试（${errorText(e)}）`
+        : errorText(e)
+    }
   } finally {
     if (scan === request) { scan = undefined; refreshing.value = false }
   }
 }
 
 async function prepare(id: string | number) {
-  const at = snapshot(), target = String(id)
-  if (!at.valid() || target === props.activeSource || busy.value || version.value === undefined) return
+  const at = snapshot(), rowKey = String(id)
+  const row = sourceRows.value.find(item => item.id === rowKey)
+  if (!at.valid() || !row || row.current || busy.value || version.value === undefined) return
+  if (row.ambiguous) {
+    error.value = '同一书源存在多个书址候选；现行目录接口仅按书源编号预热，暂不支持同源异址预览与切换。'
+    return
+  }
+  const bookUrl = row.bookUrl?.trim()
+  if (row.missingUrl || !bookUrl) {
+    error.value = '该候选缺少明确书址，暂不允许预览或切换。'
+    return
+  }
   stopScan()
-  selected.value = target
+  const target = { rowId: row.id, sourceId: row.sourceId, bookUrl }
+  selected.value = target.rowId
   busy.value = true
   error.value = ''
+  notice.value = ''
   preview.value = undefined
   try {
-    if (!mappings.value.some(mapping => mapping.source_id === target)) {
-      const found = discovered.value.get(target)
-      if (!found) return
-      const body: Model<'MappingCreate'> = { source_id: target, book_url: found.bookUrl }
-      if (found.tocUrl && found.tocUrl !== found.bookUrl) body.toc_url = found.tocUrl
+    const bound = mappings.value.some(mapping =>
+      mapping.source_id === target.sourceId && mapping.book_url?.trim() === target.bookUrl,
+    )
+    if (!bound) {
+      const found = discovered.value.get(target.rowId)
+      if (!found || found.bookUrl.trim() !== target.bookUrl) return
+      const body: Model<'MappingCreate'> = { source_id: target.sourceId, book_url: target.bookUrl }
+      if (found.tocUrl && found.tocUrl !== target.bookUrl) body.toc_url = found.tocUrl
       const created = await api.addMapping(at.book, body)
       if (!at.valid()) return
       mappings.value = [...mappings.value, created]
     }
-    await api.chapters(at.book, false, target, at.signal)
+    await api.chapters(at.book, false, target.sourceId, at.signal)
     if (!at.valid()) return
-    const result = await api.switchSource(at.book, { source_id: target, dry_run: true }, at.signal)
-    if (at.valid()) preview.value = result
+    const result = await api.switchSource(at.book, { source_id: target.sourceId, book_url: target.bookUrl, dry_run: true }, at.signal)
+    if (at.valid() && selected.value === target.rowId && result.source_id === target.sourceId) {
+      preview.value = { ...target, result }
+    }
   } catch (e) {
     if (at.valid()) error.value = errorText(e)
   } finally {
     if (at.valid()) busy.value = false
   }
   await nextTick()
-  if (at.valid() && preview.value?.source_id === target) confirmButton.value?.focus()
+  if (at.valid() && preview.value?.rowId === target.rowId) confirmButton.value?.focus()
 }
 
 async function commit() {
   const at = snapshot(), prepared = preview.value
-  if (!at.valid() || busy.value || !prepared || prepared.source_id !== selected.value) return
+  const selectedRow = sourceRows.value.find(row => row.id === selected.value)
+  if (
+    !at.valid() || busy.value || !prepared || !selectedRow ||
+    selectedRow.current || selectedRow.ambiguous || selectedRow.missingUrl ||
+    prepared.rowId !== selectedRow.id ||
+    prepared.sourceId !== selectedRow.sourceId ||
+    prepared.bookUrl !== selectedRow.bookUrl?.trim() ||
+    prepared.result.source_id !== prepared.sourceId
+  ) return
   busy.value = true
   error.value = ''
   try {
@@ -243,7 +462,7 @@ async function commit() {
     if (progress.version !== version.value) { preview.value = undefined; error.value = '阅读进度已更新，请关闭后重新预览'; return }
     // Consume the preview before the mutation: an uncertain response cannot authorize replay.
     preview.value = undefined
-    await api.switchSource(at.book, { source_id: prepared.source_id, dry_run: false }, at.signal)
+    await api.switchSource(at.book, { source_id: prepared.sourceId, book_url: prepared.bookUrl, dry_run: false }, at.signal)
     if (at.valid()) { close(); emit('switched') }
   } catch (e) {
     if (at.valid()) error.value = errorText(e)
@@ -269,11 +488,15 @@ defineExpose({ open })
       <div class="switch-sorts" role="group" aria-label="书源排序">
         <button v-for="item in sorts" :key="item.id" type="button" :aria-pressed="sort === item.id" @click="sort = item.id">{{ item.label }}</button>
       </div>
-      <p class="source-counts" title="快源低于 1500ms">{{ '快 ' + fastCount + ' · 慢 ' + slowCount + ' · 共 ' + rows.length + ' 源' }}</p>
+      <p class="source-counts" title="快源低于 1500ms">{{ countSummary }}</p>
       <p v-if="refreshing || searched" class="probe-count" role="status">已探 {{ searched }} 源</p>
     </div>
+    <p v-if="hasAmbiguousSameSource" class="multi-url-note" role="status">同源多址受限：同一书源存在多个书址候选；现行目录接口仅按书源编号预热，暂不支持同源异址预览与切换。</p>
     <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="busy" role="status">正在处理…</p>
+    <p v-if="scanState === 'done' && !error" class="scan-complete" role="status">搜索已完成</p>
+    <p v-if="searchFailures.length" class="scan-failures" role="status">{{ searchFailures.length }} 个书源搜索失败</p>
     <p v-if="!busy && !refreshing && !alternatives">暂无备用源。可点击「刷新书源」搜索同名书籍。</p>
     <VirtualList v-if="rows.length" class="source-list" label="换源候选列表" :style="{ height: `${Math.min(rows.length, 4) * rowHeight}px` }"
       :items="rows" :selected="selected" :row-height="rowHeight" preserve-scroll @select="prepare">
@@ -282,15 +505,17 @@ defineExpose({ open })
           <span class="source-identity">
             <strong class="source-name" :title="item.label">{{ item.label }}</strong>
             <small v-if="item.host" class="source-host" :title="item.host">{{ item.host }}</small>
+            <small v-if="item.urlHint" class="source-path" :title="item.urlHint">{{ item.urlHint }}</small>
           </span>
           <span class="source-flags">
             <span v-if="item.current" class="source-badge">当前源</span>
             <span v-if="latestRank && latestRanks.get(item.id) === latestRank" class="source-badge newest">最新</span>
           </span>
           <span v-if="item.elapsedMs !== undefined" class="source-latency" :class="item.elapsedMs < fastLimit ? 'fast' : 'slow'">{{ item.elapsedMs }}ms</span>
-          <span class="source-action">{{ item.current ? '✓' : '预览切换' }}</span>
+          <span class="source-action">{{ rowActionLabel(item) }}</span>
         </span>
         <span class="source-secondary">
+          <span v-if="!item.current" class="source-origin" :class="item.origin">{{ item.origin === 'bound' ? '已绑定' : '搜索候选' }}</span>
           <span class="source-chapter" :title="item.latestChapter || undefined">{{ item.latestChapter || '暂无最新章节' }}</span>
           <small v-if="item.total && item.total < maximumTotal" class="source-lag">落后 {{ maximumTotal - item.total }} 章</small>
         </span>
@@ -298,10 +523,10 @@ defineExpose({ open })
     </VirtualList>
     <p v-if="refreshing" class="scan-footer">正在持续扫描其他书源…</p>
     <section v-if="preview" class="switch-preview">
-      <p>预计第 {{ preview.chapter_index + 1 }} 章 · 置信度 {{ Math.round(preview.confidence * 100) }}%</p>
-      <p v-if="preview.confidence === 0" role="alert">服务端尚未完成可靠重定位，切换后请打开目录核对章节。</p>
-      <p v-else-if="preview.strategy === 'ratio'" role="alert">按整书位置比例回退，章节可能不精确，请核对目录。</p>
-      <p v-else-if="preview.strategy">定位策略：{{ preview.strategy }}</p>
+      <p>预计第 {{ preview.result.chapter_index + 1 }} 章 · 置信度 {{ Math.round(preview.result.confidence * 100) }}%</p>
+      <p v-if="preview.result.confidence === 0" role="alert">服务端尚未完成可靠重定位，切换后请打开目录核对章节。</p>
+      <p v-else-if="preview.result.strategy === 'ratio'" role="alert">按整书位置比例回退，章节可能不精确，请核对目录。</p>
+      <p v-else-if="preview.result.strategy">定位策略：{{ preview.result.strategy }}</p>
       <button ref="confirmButton" type="button" :disabled="busy" @click="commit">确认切换并清除单章覆盖</button>
     </section>
   </dialog>
@@ -311,7 +536,7 @@ defineExpose({ open })
 .switch-dialog { width: min(620px, calc(100% - 24px)); max-height: 90dvh; overflow: auto; background: var(--reader-bg); color: var(--reader-ink); border: 1px solid #8885; border-radius: 16px; padding: clamp(12px, 4vw, 22px); }
 .switch-dialog::backdrop { background: #10282077; }
 header, .switch-summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; }
-.header-actions, .switch-sorts { display: flex; gap: 6px; }
+.header-actions, .switch-sorts { display: flex; flex-wrap: wrap; gap: 6px; }
 h2 { margin: 0; font-size: 18px; }
 p { font-size: 13px; line-height: 1.6; }
 button { min-height: 40px; border: 1px solid #8885; border-radius: 8px; padding: 6px 10px; cursor: pointer; background: transparent; color: inherit; }
@@ -321,25 +546,32 @@ button:disabled { opacity: .55; cursor: default; }
 [role=alert] { color: #b06437; }
 .current-source { margin: 14px 0 8px; font-weight: 650; overflow-wrap: anywhere; }
 .source-counts, .probe-count { margin: 0; font-variant-numeric: tabular-nums; }
-.probe-count, .scan-footer { color: var(--reader-muted); }
+.probe-count, .scan-footer, .scan-complete, .scan-failures, .multi-url-note { color: var(--reader-muted); }
+.scan-complete, .scan-failures, .multi-url-note { margin: 6px 0 0; }
 .source-list { margin-top: 10px; }
-.source-list :deep(button[data-row]) { border: 1px solid #8884; border-radius: 10px; height: calc(100% - 6px); padding: 8px; }
+.source-list :deep(button[data-row]) { border: 1px solid #8884; border-radius: 10px; height: calc(100% - 6px); padding: 8px 10px; }
 .source-list :deep(button[data-row]:disabled) { opacity: .75; }
 .source-primary, .source-secondary { display: flex; align-items: center; gap: clamp(4px, 1.4vw, 10px); }
 .source-primary { min-height: 32px; }
-.source-secondary { margin-top: 4px; color: var(--reader-muted); font-size: 12px; }
+.source-secondary { margin-top: 6px; color: var(--reader-muted); font-size: 12px; }
 .source-identity { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 8px; min-width: 0; flex: 1; }
-.source-name, .source-host, .source-chapter { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-name, .source-host, .source-path, .source-chapter { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .source-name { font-size: 14px; }
-.source-host { color: var(--reader-muted); font-size: 11px; }
-.source-flags { display: grid; gap: 2px; }
-.source-badge { border-radius: 4px; padding: 2px 4px; background: #8882; font-size: 10px; white-space: nowrap; }
+.source-host, .source-path { color: var(--reader-muted); font-size: 12px; }
+.source-flags { display: grid; gap: 2px; flex-shrink: 0; }
+.source-badge { border-radius: 4px; padding: 2px 5px; background: #8882; font-size: 11px; white-space: nowrap; }
 .source-badge.newest { background: #3d9a6229; }
-.source-latency { font-size: 12px; font-variant-numeric: tabular-nums; }
+.source-origin { flex-shrink: 0; border-radius: 4px; padding: 1px 5px; font-size: 11px; background: #8882; color: var(--reader-ink); }
+.source-origin.bound { background: #315d4d26; }
+.source-latency { font-size: 12px; font-variant-numeric: tabular-nums; flex-shrink: 0; }
 .source-latency.fast { color: var(--switch-fast, #27754a); }
 .source-latency.slow { color: var(--switch-slow, #a94425); }
 :global(.reader[data-theme="night"] .switch-dialog) { --switch-fast: #8dd5a4; --switch-slow: #ffab85; }
 .source-action { flex-shrink: 0; padding: 4px 6px; border-radius: 5px; background: #8882; font-size: 12px; font-weight: 650; }
 .source-lag { flex-shrink: 0; margin-left: auto; }
 .switch-preview { border-top: 1px solid #8884; margin-top: 12px; }
+@media (max-width: 650px) {
+  .switch-dialog { width: calc(100% - 16px); padding: 14px; }
+  button, .switch-sorts button { min-height: 44px; }
+}
 </style>
