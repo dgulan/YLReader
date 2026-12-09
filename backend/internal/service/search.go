@@ -73,13 +73,13 @@ type SearchOutcome struct {
 
 // SearchService 编排多源并发搜索。
 type SearchService struct {
-	pool    *pgxpool.Pool
-	sources *repository.SourceRepository
-	ft      Fetcher
-	sb      *sandbox.Sandbox
-	health  *SourceHealthService
-	logger  *slog.Logger
-	slots   chan struct{}
+	pool      *pgxpool.Pool
+	sources   *repository.SourceRepository
+	ft        Fetcher
+	sb        *sandbox.Sandbox
+	health    *SourceHealthService
+	logger    *slog.Logger
+	admission searchAdmission
 }
 
 // NewSearchService 构造搜索服务。
@@ -91,7 +91,6 @@ func NewSearchService(pool *pgxpool.Pool, ft Fetcher, sb *sandbox.Sandbox) *Sear
 		sb:      sb,
 		health:  NewSourceHealthService(pool, nil),
 		logger:  slog.Default(),
-		slots:   make(chan struct{}, searchConcurrency),
 	}
 }
 
@@ -134,7 +133,7 @@ func (s *SearchService) SearchProgress(ctx context.Context, userID uuid.UUID, ke
 	}
 	out.Failures = append(out.Failures, early...)
 
-	s.searchSources(ctx, sources, keyword, page, pageSize, out, onGroup, onProbe)
+	s.searchSources(ctx, userID, sources, keyword, page, pageSize, out, onGroup, onProbe)
 	s.logSearchSummary(ctx, len(sources), out)
 	return out, nil
 }
@@ -168,7 +167,7 @@ func (s *SearchService) logSearchSummary(ctx context.Context, eligible int, out 
 		"timeouts", timeouts, "http_network_errors", upstream, "canceled", canceled, "failures", len(out.Failures), "examples", examples)
 }
 
-func (s *SearchService) searchSources(ctx context.Context, sources []*repository.BookSource, keyword string, page, pageSize int, out *SearchOutcome, onGroup func(GroupResult), onProbe func(int)) {
+func (s *SearchService) searchSources(ctx context.Context, userID uuid.UUID, sources []*repository.BookSource, keyword string, page, pageSize int, out *SearchOutcome, onGroup func(GroupResult), onProbe func(int)) {
 	type result struct {
 		group  GroupResult
 		err    error
@@ -179,6 +178,7 @@ func (s *SearchService) searchSources(ctx context.Context, sources []*repository
 	var workers sync.WaitGroup
 	var publish sync.Mutex
 	completed := 0
+	request := searchAdmissionRequest{userID: userID}
 	run := func(index int) (res result) {
 		src := sources[index]
 		defer func() {
@@ -186,13 +186,11 @@ func (s *SearchService) searchSources(ctx context.Context, sources []*repository
 				res.err = fmt.Errorf("search source panic")
 			}
 		}()
-		select {
-		case <-ctx.Done():
-			res.err = ctx.Err()
+		if err := s.admission.acquire(ctx, &request); err != nil {
+			res.err = err
 			return
-		case s.slots <- struct{}{}:
 		}
-		defer func() { <-s.slots }()
+		defer s.admission.release()
 		start := time.Now()
 		items, err := s.searchOne(ctx, src, keyword, page, pageSize)
 		if err != nil {
