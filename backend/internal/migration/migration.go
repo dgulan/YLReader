@@ -39,6 +39,9 @@ func Status(ctx context.Context, db Database) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
 	if !exists {
 		return []Entry{}, nil
 	}
@@ -55,7 +58,11 @@ func Status(ctx context.Context, db Database) ([]Entry, error) {
 		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 func validate(entries []Entry) error {
 	expected := Expected()
