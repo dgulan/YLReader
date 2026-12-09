@@ -44,29 +44,26 @@ func (r *ProgressRepository) Get(ctx context.Context, q Querier, userID, bookID 
 	return p, err
 }
 
-// Update 以带版本检查的 Upsert 写入进度：//   - 无记录：插入 version=1；
-//   - 有记录：仅当 version = expectedVersion 时自增并更新；
-//   - 影响行数为 0（版本不匹配或记录不存在）时返回 ErrVersionConflict。
+// Update 以乐观锁更新已有阅读进度：
+//   - 仅当 (user_id, book_id) 存在且 version = expectedVersion 时更新并自增 version；
+//   - 记录不存在或版本不匹配（影响行数为 0）时返回 ErrVersionConflict，不隐式插入；
+//   - 首次创建由 InsertInitial 承担。
 func (r *ProgressRepository) Update(ctx context.Context, q Querier, p *ReadingProgress, expectedVersion int64) error {
 	if p.ProgressPercent == 0 && p.ChapterRatio > 0 {
 		p.ProgressPercent = p.ChapterRatio * 100
 	}
 	err := q.QueryRow(ctx, `
-		INSERT INTO reading_progress (
-			user_id, book_id, chapter_index, char_offset, chapter_title, normalized_title,
-			chapter_ratio, progress_percent, client_updated_at, version, device_id
-		) VALUES ($1,$2,$3,$4,$5,$6,$7::float8::numeric(6,5),$8::float8::numeric(5,2),$9,1,$10)
-		ON CONFLICT (user_id, book_id) DO UPDATE SET
-			chapter_index = EXCLUDED.chapter_index,
-			char_offset = EXCLUDED.char_offset,
-			chapter_title = EXCLUDED.chapter_title,
-			normalized_title = EXCLUDED.normalized_title,
-			chapter_ratio = EXCLUDED.chapter_ratio,
-			progress_percent = EXCLUDED.progress_percent,
-			client_updated_at = EXCLUDED.client_updated_at,
-			device_id = EXCLUDED.device_id,
-			version = reading_progress.version + 1
-		WHERE reading_progress.version = $11
+		UPDATE reading_progress SET
+			chapter_index = $3,
+			char_offset = $4,
+			chapter_title = $5,
+			normalized_title = $6,
+			chapter_ratio = $7::float8::numeric(6,5),
+			progress_percent = $8::float8::numeric(5,2),
+			client_updated_at = $9,
+			device_id = $10,
+			version = version + 1
+		WHERE user_id = $1 AND book_id = $2 AND version = $11
 		RETURNING version, server_updated_at`,
 		p.UserID, p.BookID, p.ChapterIndex, p.CharOffset, p.ChapterTitle, p.NormalizedTitle,
 		p.ChapterRatio, p.ProgressPercent, p.ClientUpdatedAt, p.DeviceID, expectedVersion,
