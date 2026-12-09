@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 
@@ -123,6 +124,13 @@ func (s *JobService) Notify() {
 
 // CacheBook 创建整本预热任务：校验归属/本地书/书源，单书防重，插入 queued 后唤醒 Worker。
 func (s *JobService) CacheBook(ctx context.Context, userID, bookID uuid.UUID, in CacheBookInput) (*repository.Job, error) {
+	if (in.FromChapter != nil && (*in.FromChapter < 0 || *in.FromChapter > math.MaxInt32)) ||
+		(in.ToChapter != nil && (*in.ToChapter < 0 || *in.ToChapter > math.MaxInt32)) {
+		return nil, fmt.Errorf("%w: chapter bounds must be between 0 and %d", repository.ErrInvalidArgument, math.MaxInt32)
+	}
+	if in.FromChapter != nil && in.ToChapter != nil && *in.FromChapter > *in.ToChapter {
+		return nil, fmt.Errorf("%w: from_chapter must be <= to_chapter", repository.ErrInvalidArgument)
+	}
 	book, err := s.books.Get(ctx, s.pool, userID, bookID)
 	if err != nil {
 		return nil, err
@@ -340,9 +348,10 @@ func (s *JobService) executeFullCache(ctx context.Context, job *repository.Job, 
 		if p.FromChapter != nil && *p.FromChapter >= 0 {
 			from = *p.FromChapter
 		}
-		to := from + 4
+		room := math.MaxInt32 - from
+		to := from + min(4, room)
 		if p.ToChapter != nil && *p.ToChapter >= from {
-			to = min(*p.ToChapter, from+maxChapters-1)
+			to = min(*p.ToChapter, from+min(maxChapters-1, room))
 		}
 		p.FromChapter = &from
 		p.ToChapter = &to
@@ -365,15 +374,21 @@ func (s *JobService) executeFullCache(ctx context.Context, job *repository.Job, 
 		s.failJob(jobCtx, jobID, "internal_error", err.Error())
 		return err
 	}
-	// to_chapter 超出目标源范围时静默截断，如实记入 skipped_out_of_range。
-	readableTotal, cErr := s.chapters.CountReadable(jobCtx, s.pool, userID, bookID, sourceID)
-	if cErr != nil {
-		s.failJob(jobCtx, jobID, "internal_error", cErr.Error())
-		return cErr
-	}
-	skipped := 0
-	if p.ToChapter != nil && *p.ToChapter >= readableTotal {
-		skipped = *p.ToChapter - readableTotal + 1
+	var skipped int64
+	if p.ToChapter != nil {
+		last, err := s.chapters.LastReadableIndex(jobCtx, s.pool, userID, bookID, sourceID)
+		if err != nil {
+			s.failJob(jobCtx, jobID, "internal_error", err.Error())
+			return err
+		}
+		from := 0
+		if p.FromChapter != nil {
+			from = max(from, *p.FromChapter)
+		}
+		// Count only the requested tail beyond the last readable index. Interior
+		// gaps are not out of range, and a missing upper bound requests no tail.
+		firstSkipped := max(int64(from), int64(last)+1)
+		skipped = max(0, int64(*p.ToChapter)-firstSkipped+1)
 	}
 	total := len(chapters)
 	if total == 0 {

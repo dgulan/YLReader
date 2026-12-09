@@ -157,6 +157,16 @@ func (r *ChapterRepository) CountReadable(ctx context.Context, q Querier, userID
 	return n, err
 }
 
+// LastReadableIndex returns the catalogue's last readable chapter index, or -1 if empty.
+func (r *ChapterRepository) LastReadableIndex(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) (int32, error) {
+	var index int32
+	err := q.QueryRow(ctx, `SELECT COALESCE(max(c.chapter_index), -1) FROM chapters c
+		JOIN books b ON b.id = c.book_id AND b.user_id = $1
+		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL`,
+		userID, bookID, sourceID).Scan(&index)
+	return index, err
+}
+
 // TOCChapter 是目录行 + 单章覆盖关联（override 通过 chapter_index 关联）。
 type TOCChapter struct {
 	Chapter
