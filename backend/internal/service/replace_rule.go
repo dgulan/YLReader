@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +21,8 @@ var ErrInvalidRegex = errors.New("invalid regex pattern")
 const (
 	maxReplacePatternBytes     = 1024
 	maxReplaceReplacementBytes = 1024
+	maxReplaceNameRunes        = 128
+	maxReplaceGroupRunes       = 64
 )
 
 // ReplaceRuleInput 是新建/更新替换规则的业务入参。
@@ -48,8 +52,16 @@ func NewReplaceRuleService(pool *pgxpool.Pool, log *slog.Logger) *ReplaceRuleSer
 }
 
 func validateReplaceRuleInput(in *ReplaceRuleInput) error {
+	in.Name = strings.TrimSpace(in.Name)
+	in.GroupName = strings.TrimSpace(in.GroupName)
 	if in.Name == "" {
 		return fmt.Errorf("%w: name is required", repository.ErrInvalidArgument)
+	}
+	if utf8.RuneCountInString(in.Name) > maxReplaceNameRunes {
+		return fmt.Errorf("%w: name exceeds %d characters", repository.ErrInvalidArgument, maxReplaceNameRunes)
+	}
+	if utf8.RuneCountInString(in.GroupName) > maxReplaceGroupRunes {
+		return fmt.Errorf("%w: group_name exceeds %d characters", repository.ErrInvalidArgument, maxReplaceGroupRunes)
 	}
 	if in.Pattern == "" {
 		return fmt.Errorf("%w: pattern is required", repository.ErrInvalidArgument)

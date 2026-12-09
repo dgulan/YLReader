@@ -79,6 +79,9 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 		if !got.Enabled {
 			return nil, nil, "", fmt.Errorf("%w: source disabled", repository.ErrInvalidArgument)
 		}
+		if got.BookSourceType == 3 {
+			return nil, nil, "", fmt.Errorf("%w: local sources do not support chapter overrides", repository.ErrInvalidArgument)
+		}
 		src = got
 	} else {
 		matched, err := s.matchByHost(ctx, userID, chapterURL)

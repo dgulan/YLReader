@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 
@@ -75,7 +76,7 @@ func (s *Server) CreateSource(w http.ResponseWriter, r *http.Request, _ CreateSo
 		writeError(w, r, err)
 		return
 	}
-	if invalidPublicSourceType(req.BookSourceType) {
+	if invalidPublicSourceType(req.BookSourceType) || invalidSourceWeight(req.Weight) {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
@@ -140,7 +141,7 @@ func (s *Server) UpdateSource(w http.ResponseWriter, r *http.Request, sourceId S
 		writeError(w, r, repository.ErrNotFound)
 		return
 	}
-	if invalidPublicSourceType(req.BookSourceType) {
+	if invalidPublicSourceType(req.BookSourceType) || invalidSourceWeight(req.Weight) {
 		if int64(req.Version) != cur.Version {
 			writeError(w, r, repository.ErrVersionConflict)
 			return
@@ -372,6 +373,10 @@ func validateSourceURL(raw string) error {
 
 func invalidPublicSourceType(value *int) bool {
 	return value != nil && (*value < 0 || *value > 2)
+}
+
+func invalidSourceWeight(value *int) bool {
+	return value != nil && (*value < math.MinInt32 || *value > math.MaxInt32)
 }
 
 func applySourceCreate(dst *repository.BookSource, req SourceCreate) {

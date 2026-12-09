@@ -18,7 +18,7 @@ func IdempotencyKeyValidation(log *slog.Logger) func(http.Handler) http.Handler 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
-			contracted := r.Method == http.MethodPost && (r.URL.Path == "/api/v1/sources" || r.URL.Path == "/api/v1/sources/import" || r.URL.Path == "/api/v1/books")
+			contracted := r.Method == http.MethodPost && (r.URL.Path == "/api/v1/sources" || r.URL.Path == "/api/v1/sources/import" || r.URL.Path == "/api/v1/sources/import-url" || r.URL.Path == "/api/v1/books")
 			if len(parts) == 3 && parts[0] == "books" {
 				contracted = (r.Method == http.MethodPut && parts[2] == "progress") || (r.Method == http.MethodPost && parts[2] == "cache")
 			}
