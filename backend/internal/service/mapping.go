@@ -225,16 +225,28 @@ func (s *MappingService) Add(ctx context.Context, userID, bookID, sourceID uuid.
 
 // Delete 删除一条备用源绑定；删除当前活跃源绑定 → ErrMappingActive(409)。
 func (s *MappingService) Delete(ctx context.Context, userID, bookID, mappingID uuid.UUID) error {
-	book, err := s.books.Get(ctx, s.pool, userID, bookID)
-	if err != nil {
-		return err
-	}
-	m, err := s.mappings.GetByID(ctx, s.pool, userID, bookID, mappingID)
-	if err != nil {
-		return err
-	}
-	if book.ActiveSourceID != nil && m.SourceID == *book.ActiveSourceID {
-		return fmt.Errorf("%w: cannot delete active source mapping", ErrMappingActive)
-	}
-	return s.mappings.DeleteByID(ctx, s.pool, userID, bookID, mappingID)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.books.Lock(ctx, tx, userID, bookID); err != nil {
+			return err
+		}
+		book, err := s.books.Get(ctx, tx, userID, bookID)
+		if err != nil {
+			return err
+		}
+		m, err := s.mappings.GetByID(ctx, tx, userID, bookID, mappingID)
+		if err != nil {
+			return err
+		}
+		if book.ActiveSourceID != nil && m.SourceID == *book.ActiveSourceID {
+			return fmt.Errorf("%w: cannot delete active source mapping", ErrMappingActive)
+		}
+		if err := s.mappings.DeleteByID(ctx, tx, userID, bookID, mappingID); err != nil {
+			return err
+		}
+		// An inconsistent historical active mapping is not a standby directory.
+		if m.SyncStatus == repository.MappingStatusActive {
+			return nil
+		}
+		return s.mappings.DeleteUnmappedChapters(ctx, tx, userID, bookID, m.SourceID)
+	})
 }

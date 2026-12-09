@@ -431,6 +431,18 @@ func (r *MappingRepository) DeleteByID(ctx context.Context, q Querier, userID, b
 	return nil
 }
 
+// DeleteUnmappedChapters removes a standby directory after its last mapping is removed.
+// The caller holds the book row lock in tx, which serializes TOC publication and FK-referencing inserts.
+func (r *MappingRepository) DeleteUnmappedChapters(ctx context.Context, tx pgx.Tx, userID, bookID, sourceID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `DELETE FROM chapters c
+		USING books b
+		WHERE b.id = $2 AND b.user_id = $1 AND b.active_source_id IS DISTINCT FROM $3
+		  AND c.book_id = b.id AND c.source_id = $3
+		  AND NOT EXISTS (SELECT 1 FROM book_source_mappings m WHERE m.book_id = b.id AND m.source_id = $3)`,
+		userID, bookID, sourceID)
+	return err
+}
+
 // Lock serializes progress and source changes using the same book-first lock order.
 func (r *BookRepository) Lock(ctx context.Context, q Querier, userID, bookID uuid.UUID) error {
 	var id uuid.UUID
