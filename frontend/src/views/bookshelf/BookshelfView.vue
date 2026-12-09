@@ -4,11 +4,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElInput, ElAlert, ElEmpty, ElPagination, ElTabs, ElTabPane, ElSkeleton, ElMessageBox, ElDialog } from 'element-plus'
 import { api } from '@/api/reader'
-import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
+import { errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import BookCover from './BookCover.vue'
 import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
-import { bookKey, clearBookCache, db } from '@/db/chapters'
+import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
+import { isCacheJobId } from '@/views/admin/cacheTask'
 import { groupSearchResults } from './searchResults'
 import { detectHorizontalSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
@@ -40,12 +41,13 @@ async function remove(book: Model<'Book'>) {
     await api.deleteBook(book.id)
     invalidateBookCover(owner, book.id)
     let cacheFailed = false
-    try { await clearBookCache(owner, book.id); await db.jobs.delete(bookKey(owner, book.id)) }
+    try { await clearBookCache(owner, book.id) }
     catch { cacheFailed = true }
     if (disposed || getSession()?.user.id !== owner) return
     if (books.value?.items.length === 1 && page.value > 1) page.value--
     if (book.active_book_url) delete addedUrls.value[book.active_book_url]
     notice.value = cacheFailed ? '书籍已删除，本机缓存清理失败' : '书籍已删除'
+    if (recoveryOpen.value) void loadRecovery()
     await load()
   } catch (e) { if (!disposed && getSession()?.user.id === owner) error.value = errorText(e) }
   finally { removing.value = false }
@@ -70,6 +72,7 @@ async function closeEditor(done: () => void) {
 function editorClosed() {
   editingBook.value = undefined
   if (getSession()?.user.id) void load()
+  if (recoveryOpen.value) void loadRecovery()
 }
 let touchStart: TouchPoint | null = null
 function onTouchStart(event: TouchEvent) {
@@ -129,7 +132,46 @@ async function load() {
   } catch (e) { if (current()) error.value = errorText(e) }
   finally { if (serial === loadSerial) { busy.value = false; loadController = undefined; window.removeEventListener('beforeunload', cancelLoad) } }
 }
+const recoveryOpen = ref(false), recoveryRows = ref<CachedJob[]>([])
+const recoveryOwner = ref(getSession()?.user.id)
+const recoveryState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+let recoverySession = getSessionGeneration(), recoverySerial = 0
+function resetRecovery() {
+  ++recoverySerial
+  recoveryRows.value = []
+  recoveryState.value = 'idle'
+}
+async function loadRecovery() {
+  const owner = getSession()?.user.id, session = getSessionGeneration()
+  resetRecovery()
+  if (!owner || !recoveryOpen.value || disposed || pageHidden) return
+  const serial = recoverySerial
+  const current = () => !disposed && !pageHidden && recoveryOpen.value &&
+    recoverySerial === serial && getSession()?.user.id === owner && getSessionGeneration() === session
+  recoveryState.value = 'loading'
+  try {
+    const rows = await db.jobs.where('owner').equals(owner).toArray()
+    if (!current()) return
+    recoveryRows.value = rows.filter(row => row.owner === owner && row.bookId &&
+      row.key === bookKey(owner, row.bookId) && isCacheJobId(row.job?.id))
+    recoveryState.value = 'ready'
+  } catch {
+    if (current()) recoveryState.value = 'error'
+  }
+}
+function toggleRecovery() {
+  recoveryOpen.value = !recoveryOpen.value
+  if (recoveryOpen.value) void loadRecovery()
+  else resetRecovery()
+}
 function shelfSessionChanged() {
+  const session = getSessionGeneration()
+  if (session !== recoverySession) {
+    recoverySession = session
+    recoveryOwner.value = getSession()?.user.id
+    resetRecovery()
+    if (recoveryOpen.value && recoveryOwner.value) void loadRecovery()
+  }
   const owner = getSession()?.user.id
   if (owner === listOwner) return
   listOwner = owner
@@ -142,8 +184,13 @@ function shelfSessionChanged() {
   notice.value = ''
   if (owner) void load()
 }
-function hidePage() { pageHidden = true; cancelLoad(); cancelSearch() }
-function showPage(event: PageTransitionEvent) { pageHidden = false; if (event.persisted) void load() }
+function hidePage() { pageHidden = true; cancelLoad(); cancelSearch(); resetRecovery() }
+function showPage(event: PageTransitionEvent) {
+  pageHidden = false
+  if (!event.persisted) return
+  void load()
+  if (recoveryOpen.value) void loadRecovery()
+}
 async function importLocal(event: Event) {
   const input = event.target as HTMLInputElement, file = input.files?.[0]; input.value = ''; if (!file) return
   if (file.size > 100 * 1024 * 1024) { error.value = '文件不能超过 100 MiB'; return }
@@ -179,11 +226,30 @@ async function findBooks() {
 async function add(book: Model<'SearchBook'>) { adding.value = book.book_url; error.value = ''; try { const added = await api.addBook(book); addedUrls.value[book.book_url] = true; notice.value = `《${added.name}》已加入书架`; await load() } catch (e) { error.value = errorText(e) } finally { adding.value = '' } }
 function read(book: Model<'Book'>) { void router.push(`/reader/${book.id}`) }
 onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
-onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
+onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
   <main class="library page-width" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房<span class="heading-dot">.</span></h1><p class="muted">把想读的故事放在这里，随时继续。</p></div><label class="file-button" :class="{ disabled: importing }">{{ importing ? '正在导入…' : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" :disabled="importing" @change="importLocal"></label></div>
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon /><ElAlert v-if="notice" :title="notice" type="success" closable @close="notice = ''" />
+    <ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton>
+    <section v-if="recoveryOpen" id="local-cache-tasks" class="surface" aria-label="本机缓存任务">
+      <p v-if="!recoveryOwner" role="status">登录后可查看本机缓存任务。</p>
+      <template v-else>
+        <p class="muted">本机最近登记，任务状态待核实。</p>
+        <ElButton :disabled="recoveryState === 'loading'" @click="loadRecovery">刷新本机缓存任务</ElButton>
+        <p v-if="recoveryState === 'loading'" role="status">正在读取本机缓存任务…</p>
+        <p v-else-if="recoveryState === 'error'" role="alert">无法读取本机缓存任务，请重试。</p>
+        <p v-else-if="recoveryState === 'ready' && !recoveryRows.length" role="status">本机没有缓存任务登记。</p>
+        <ul v-else-if="recoveryRows.length">
+          <li v-for="row in recoveryRows" :key="row.key">
+            <RouterLink :to="{ name: 'cache-task', params: { bookId: row.bookId }, query: { jobId: row.job.id } }">
+              书籍 {{ row.bookId }} · 任务 {{ row.job.id }}
+            </RouterLink>
+            <span v-if="row.job.target_source_id"> · 书源 {{ row.job.target_source_id }}</span>
+          </li>
+        </ul>
+      </template>
+    </section>
     <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row" @submit.prevent="page = 1; load()"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable @clear="page = 1; load()" /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books?.total ?? 0 }} 本藏书</span></form>
       <ElSkeleton v-if="busy && !books" :rows="6" animated />
       <ElEmpty v-else-if="!books?.items.length" description="书架还很安静。导入一本书，或去找书吧。" />

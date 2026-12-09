@@ -129,7 +129,7 @@ export function useBookEditor(bookId: Ref<string>) {
       invalidateBookCover(owner, id)
       if (!valid(token)) return false
       deleted.value = true
-      try { await clearBookCache(owner, id); await db.jobs.delete(bookKey(owner, id)); if (valid(token)) notice.value = '书籍已删除' }
+      try { await clearBookCache(owner, id); if (valid(token)) notice.value = '书籍已删除' }
       catch { if (valid(token)) notice.value = '书籍已从服务端删除，但本机缓存清理失败，请保持联网' }
       if (!valid(token)) return false
       return true
