@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -59,6 +60,7 @@ func (s *SettingsService) Patch(ctx context.Context, userID uuid.UUID, patch map
 		}
 		keys = append(keys, key)
 	}
+	slices.Sort(keys)
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

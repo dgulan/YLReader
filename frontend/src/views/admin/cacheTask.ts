@@ -13,9 +13,10 @@ export function useCacheTask(bookId: Ref<string>) {
   const job = ref<Model<'Job'>>(), busy = ref(false), error = ref(''), notice = ref(''), missing = ref(false)
   const active = computed(() => !missing.value && isActiveJob(job.value))
   let generation = 0, timer: ReturnType<typeof setTimeout> | undefined
+  let queuedPoll: Promise<void> | undefined
   const valid = (token: number) => Boolean(owner) && generation === token && getSession()?.user.id === owner
   function stop() { clearTimeout(timer) }
-  function reset() { stop(); generation++; job.value = undefined; busy.value = false; error.value = ''; notice.value = ''; missing.value = false }
+  function reset() { stop(); generation++; queuedPoll = undefined; job.value = undefined; busy.value = false; error.value = ''; notice.value = ''; missing.value = false }
   watch(bookId, reset, { flush: 'sync' }); onScopeDispose(reset)
   async function remember(token: number) {
     if (!valid(token) || !job.value) return
@@ -23,7 +24,14 @@ export function useCacheTask(bookId: Ref<string>) {
     catch { if (valid(token)) notice.value = '任务已提交，但本机记录保存失败，请记下任务编号' }
   }
   function schedule() { stop(); if (active.value && !error.value) timer = setTimeout(() => { void refresh() }, 2000) }
-  async function refresh() {
+  function refresh() {
+    if (!valid(generation) || !job.value || busy.value) return queuedPoll ?? Promise.resolve()
+    const task = poll()
+    queuedPoll = task
+    void task.finally(() => { if (queuedPoll === task) queuedPoll = undefined })
+    return task
+  }
+  async function poll() {
     if (!valid(generation) || !job.value || busy.value) return
     const token = generation, id = job.value.id
     stop(); busy.value = true; error.value = ''
@@ -47,14 +55,26 @@ export function useCacheTask(bookId: Ref<string>) {
     catch (e) { if (valid(token)) error.value = e instanceof ApiError && e.status === 409 ? '该书源已有进行中的任务，请稍后重试；已有本机记录可刷新查看' : e instanceof TypeError ? '请求结果尚未确认，重新提交可能提示任务已存在' : errorText(e) }
     finally { if (valid(token)) { busy.value = false; schedule() } }
   }
-  async function cancel() {
-    if (!valid(generation) || !job.value || !active.value || busy.value) return
+  function prepareCancel() {
+    if (!valid(generation) || !job.value || !active.value) return
     const token = generation, id = job.value.id
+    let confirmed = false
+    return async () => {
+      if (confirmed || !valid(token) || job.value?.id !== id) return
+      confirmed = true
+      const pending = queuedPoll
+      if (pending) await pending
+      if (!valid(token) || job.value?.id !== id || !active.value || busy.value || (pending && error.value)) return
+      await cancelJob(token, id)
+    }
+  }
+  async function cancelJob(token: number, id: string) {
     stop(); busy.value = true; error.value = ''; notice.value = ''
     try { await api.cancelJob(id); if (valid(token)) notice.value = '取消请求已发送，正在核对任务状态' }
     catch (e) { if (valid(token)) { if (e instanceof ApiError && e.status === 409) notice.value = '任务状态已变化，正在读取最新状态'; else { error.value = errorText(e); return } } }
     finally { if (valid(token)) busy.value = false }
     if (valid(token)) await refresh()
   }
-  return { job, busy, error, notice, missing, active, load, refresh, submit, cancel, stop }
+  async function cancel() { await prepareCancel()?.() }
+  return { job, busy, error, notice, missing, active, load, refresh, submit, prepareCancel, cancel, stop }
 }

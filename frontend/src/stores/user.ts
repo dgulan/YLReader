@@ -5,11 +5,23 @@ import { api } from '@/api/reader'
 import { clearUserCache } from '@/db/chapters'
 export const useUser = defineStore('user', () => {
   const user = ref(getSession()?.user ?? null)
-  function syncSession() { user.value = getSession()?.user ?? null }
+  let loginIntent = 0
+  function syncSession() { loginIntent++; user.value = getSession()?.user ?? null }
   sessionEvents.addEventListener('change', syncSession)
-  onScopeDispose(() => sessionEvents.removeEventListener('change', syncSession))
+  onScopeDispose(() => { loginIntent++; sessionEvents.removeEventListener('change', syncSession) })
   const signedIn = computed(() => user.value !== null)
-  async function login(username: string, password: string) { setSession(await api.login(username, password)) }
+  async function login(username: string, password: string) {
+    const intent = ++loginIntent
+    try {
+      const session = await api.login(username, password)
+      if (intent !== loginIntent) return false
+      setSession(session)
+      return true
+    } catch (error) {
+      if (intent !== loginIntent) return false
+      throw error
+    }
+  }
   async function logout() {
     const prior = getSession()
     // Remove credentials immediately even if the logout endpoint is unavailable.

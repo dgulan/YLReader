@@ -1,17 +1,28 @@
 <script setup lang="ts">
 import 'element-plus/dist/index.css'
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElForm, ElFormItem, ElInput, ElButton, ElAlert } from 'element-plus'
 import { useUser } from '@/stores/user'
 import { errorText, ApiError } from '@/api/client'
 const user = useUser(), router = useRouter(), route = useRoute()
 const username = ref(''), password = ref(''), busy = ref(false), error = ref('')
+let submission = 0
+onBeforeUnmount(() => { submission++ })
 async function submit() {
   if (!username.value.trim() || !password.value) { error.value = '请输入用户名和密码'; return }
+  const attempt = ++submission
   busy.value = true; error.value = ''
-  try { await user.login(username.value.trim(), password.value); const target = String(route.query.redirect ?? '/bookshelf'); await router.replace(target.startsWith('/') && !target.startsWith('//') && !target.startsWith('/login') ? target : '/bookshelf') }
-  catch (e) { error.value = e instanceof ApiError && e.status === 401 ? '用户名或密码不正确' : errorText(e) } finally { busy.value = false }
+  try {
+    const established = await user.login(username.value.trim(), password.value)
+    if (!established || attempt !== submission) return
+    const target = String(route.query.redirect ?? '/bookshelf')
+    await router.replace(target.startsWith('/') && !target.startsWith('//') && !target.startsWith('/login') ? target : '/bookshelf')
+  } catch (e) {
+    if (attempt === submission) error.value = e instanceof ApiError && e.status === 401 ? '用户名或密码不正确' : errorText(e)
+  } finally {
+    if (attempt === submission) busy.value = false
+  }
 }
 </script>
 <template>

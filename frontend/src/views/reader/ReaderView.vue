@@ -21,13 +21,20 @@ import { withDeadline, RequestDeadlineError } from './deadline'
 import { detectHorizontalSwipe, type TouchPoint } from './touchNavigation'
 import { cacheRange, clampLineHeight, loadLineHeight, saveLineHeight } from './lineHeight'
 const lineHeight = ref(loadLineHeight()), cacheNotice = ref(''), settingsOpen = ref(false)
+let cacheAttempt = 0
 function changeLineHeight(delta: number) { void changeAppearance(() => { lineHeight.value = clampLineHeight(lineHeight.value + delta); saveLineHeight(lineHeight.value) }) }
 async function cacheChapters(count: number | 'all') {
-  if (!book.value) return
+  const id = bookId.value
+  if (book.value?.id !== id || !owner || getSession()?.user.id !== owner) return
+  const attempt = ++cacheAttempt
+  const current = () => attempt === cacheAttempt && bookId.value === id && getSession()?.user.id === owner
   const range = cacheRange(index.value, book.value.total_chapters, count)
   cacheNotice.value = '正在提交缓存任务…'
-  try { await api.cacheBook(bookId.value, range); cacheNotice.value = `已提交缓存任务：第 ${range.from_chapter + 1}–${range.to_chapter + 1} 章`; settingsOpen.value = false }
-  catch (e) { cacheNotice.value = errorText(e) }
+  try {
+    await api.cacheBook(id, range)
+    if (!current()) return
+    cacheNotice.value = `已提交缓存任务：第 ${range.from_chapter + 1}–${range.to_chapter + 1} 章`; settingsOpen.value = false
+  } catch (e) { if (current()) cacheNotice.value = errorText(e) }
 }
 function toggleToolbar(event: MouseEvent) {
   const target = event.target as HTMLElement | null
@@ -389,7 +396,8 @@ const stopCheckpoint = watchPageCheckpoint(checkpoint)
 window.addEventListener('online', online)
 onBeforeRouteLeave(leave)
 onBeforeRouteUpdate(leave)
-watch(bookId, () => { void boot() }, { immediate: true })
+watch(bookId, () => { cacheAttempt++; cacheNotice.value = ''; void boot() }, { immediate: true })
+onBeforeUnmount(() => { cacheAttempt++ })
 onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTimeout(timer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
 </script>
 <template>

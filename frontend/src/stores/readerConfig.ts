@@ -9,7 +9,24 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   const values = ref(defaultPreferences()), pending = ref<PreferencePatch>({}), loading = ref(false), saving = ref(false), error = ref('')
   const theme = computed(() => values.value.theme), fontSize = computed(() => values.value.fontSize), dirty = computed(() => Object.keys(pending.value).length > 0)
   let owner: string | undefined, generation = 0, initial: Promise<void> | undefined, task: Promise<void> | undefined
-  function reset() { generation++; owner = undefined; initial = undefined; task = undefined; values.value = defaultPreferences(); pending.value = {}; loading.value = false; saving.value = false; error.value = '' }
+  const requests = new Set<AbortController>()
+  function reset() {
+    generation++
+    for (const controller of requests) controller.abort()
+    requests.clear()
+    owner = undefined; initial = undefined; task = undefined; values.value = defaultPreferences(); pending.value = {}; loading.value = false; saving.value = false; error.value = ''
+  }
+  async function ownedRequest<T>(request: (signal: AbortSignal) => Promise<T>) {
+    const controller = new AbortController()
+    requests.add(controller)
+    try {
+      return await withDeadline(deadline => {
+        deadline.addEventListener('abort', () => controller.abort(deadline.reason), { once: true })
+        return request(controller.signal)
+      })
+    }
+    finally { requests.delete(controller) }
+  }
   function same(token: number) { return token === generation && owner === getSession()?.user.id }
   async function cache(token: number) {
     if (!owner || !same(token)) return
@@ -27,7 +44,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
         await cache(token)
         while (same(token) && dirty.value) {
           const sent = { ...pending.value }
-          const result = await withDeadline(signal => api.patchSettings(sent, signal))
+          const result = await ownedRequest(signal => api.patchSettings(sent, signal))
           if (!same(token)) return
           const next = { ...pending.value }
           for (const key of Object.keys(sent) as (keyof PreferencePatch)[]) if (next[key] === sent[key]) delete next[key]
@@ -55,7 +72,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
           if (local.pending?.['reader.font_size'] === null || local.pending?.['reader.font_size'] === cached.fontSize) patch['reader.font_size'] = local.pending['reader.font_size']
           pending.value = patch
         }
-        const remote = await withDeadline(signal => api.settings(signal))
+        const remote = await ownedRequest(signal => api.settings(signal))
         if (!same(token)) return
         values.value = parsePreferences({ ...remote, ...pending.value })
         await cache(token)

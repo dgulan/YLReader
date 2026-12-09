@@ -34,7 +34,18 @@ async function boot() {
   finally { if (token === generation) loading.value = false }
 }
 async function submit() { try { const request = cacheRequest(first.value ?? NaN, last.value ?? NaN, total.value, source.value); problem.value = ''; await tracker.submit(request) } catch (e) { problem.value = errorText(e) } }
-async function cancel() { try { await ElMessageBox.confirm('取消剩余章节的缓存？已完成的服务端缓存将保留。', '取消缓存任务', { confirmButtonText: '确认取消任务', cancelButtonText: '继续缓存', type: 'warning' }); await tracker.cancel() } catch { /* Canceled. */ } }
+let confirming = false
+async function cancel() {
+  if (confirming) return
+  const cancelConfirmedJob = tracker.prepareCancel()
+  if (!cancelConfirmedJob) return
+  confirming = true
+  try {
+    await ElMessageBox.confirm('取消剩余章节的缓存？已完成的服务端缓存将保留。', '取消缓存任务', { confirmButtonText: '确认取消任务', cancelButtonText: '继续缓存', type: 'warning' })
+    await cancelConfirmedJob()
+  } catch { /* Canceled. */ }
+  finally { confirming = false }
+}
 watch(bookId, boot, { immediate: true })
 onBeforeUnmount(() => { generation++; directoryGeneration++; tracker.stop() })
 </script>
