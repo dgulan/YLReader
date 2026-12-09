@@ -37,7 +37,9 @@ func evalXPath(rule, content string) ([]string, error) {
 		}
 		temp := make([]string, 0, len(nodes))
 		for _, n := range nodes {
-			if s := htmlquery.InnerText(n); s != "" {
+			// Indentation alone cannot make an alternative succeed. Preserve
+			// the original spacing of values returned to the caller.
+			if s := htmlquery.InnerText(n); s != "" && (op != "||" || strings.TrimSpace(s) != "") {
 				temp = append(temp, s)
 			}
 		}

@@ -45,19 +45,15 @@ func evalCSS(rule, content string) ([]string, error) {
 // cssSegment 求值单个 CSS 段落：按 @ 链式选择器，末段为 getter。
 // 无 @ 时按 Legado 语义默认取文本。
 func cssSegment(root *goquery.Selection, seg string) []string {
-	parts := strings.Split(seg, "@")
-	if len(parts) == 1 {
+	getterAt := lastTopLevelAt(seg)
+	if getterAt < 0 {
 		return getResultLast(selectElements(root, strings.TrimSpace(seg)), "text")
 	}
 	sel := root
-	for _, p := range parts[:len(parts)-1] {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
+	for _, p := range splitSelectorChain(seg[:getterAt]) {
 		sel = selectElements(sel, p)
 	}
-	return getResultLast(sel, strings.TrimSpace(parts[len(parts)-1]))
+	return getResultLast(sel, strings.TrimSpace(seg[getterAt+1:]))
 }
 
 var (

@@ -49,18 +49,18 @@ func evalJSON(rule, content string) ([]string, error) {
 }
 
 // toGJSONPath 把 Legado JSONPath（`$.`/`$[` 前缀、`[0]` 索引、`[*]` 数组展开）
-// 转成 gjson 路径。gjson 无 `[*]` 语法，数组由路径本身直接返回。
+// 转成 gjson 路径。终端通配符使用 #.@this 投影数组元素。
 // 递归下降 `..` 由调用方先行拒绝，这里不做任何静默降级。
 func toGJSONPath(rule string) string {
 	rule = strings.TrimSpace(rule)
-	rule = starIndex.ReplaceAllString(rule, "")
-	if strings.HasPrefix(rule, "$.") {
-		rule = rule[2:]
-	} else if strings.HasPrefix(rule, "$") {
-		rule = rule[1:]
+	rule = strings.TrimPrefix(strings.TrimPrefix(rule, "$"), ".")
+	terminalWildcard := strings.HasSuffix(rule, "[*]")
+	rule = starIndex.ReplaceAllString(rule, ".#")
+	rule = bracketIndex.ReplaceAllString(rule, ".$1")
+	if terminalWildcard {
+		rule += ".@this"
 	}
-	rule = strings.TrimPrefix(rule, ".")
-	return bracketIndex.ReplaceAllString(rule, ".$1")
+	return strings.TrimPrefix(rule, ".")
 }
 
 // jsonSegment 用 gjson 提取单个 JSONPath，数组展开为多值。

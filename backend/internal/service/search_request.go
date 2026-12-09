@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -16,6 +17,7 @@ import (
 
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"yreader/backend/internal/engine/sandbox"
+	"yreader/backend/internal/repository"
 )
 
 type searchRequest struct {
@@ -30,6 +32,8 @@ var searchJSEnd = regexp.MustCompile(`(?i)</js>`)
 func requestOptionError() error {
 	return fmt.Errorf("%w: unsupported search request options", sandbox.ErrUnsupportedRule)
 }
+
+var errSearchKeywordEncoding = fmt.Errorf("%w: keyword cannot be represented in source charset", repository.ErrInvalidArgument)
 
 // optionObject rejects duplicate keys and trailing JSON rather than accepting
 // whichever security-relevant method/header appeared last.
@@ -187,32 +191,7 @@ func parseSearchRequestMode(raw, keyword string, page int, appendDefaults bool) 
 	if target == "" || (r.method != http.MethodGet && r.method != http.MethodPost) || (r.method == http.MethodGet && r.body != "") {
 		return r, requestOptionError()
 	}
-	encodedKeyword := keyword
-	switch r.charset {
-	case "gbk", "gb2312", "gb18030":
-		codec := simplifiedchinese.GBK
-		if r.charset == "gb18030" {
-			codec = simplifiedchinese.GB18030
-		}
-		encoded, err := codec.NewEncoder().String(keyword)
-		if err != nil {
-			return r, requestOptionError()
-		}
-		encodedKeyword = encoded
-	}
-	replace := func(value string) string {
-		return strings.NewReplacer("{{key}}", url.QueryEscape(encodedKeyword), "{{page}}", strconv.Itoa(page)).Replace(value)
-	}
-	if r.method == http.MethodGet {
-		r.url = replace(target)
-		if appendDefaults {
-			r.url = expandSearchURL(target, encodedKeyword, page)
-		}
-	} else {
-		r.url, r.body = replace(target), replace(r.body)
-		if len(r.body) > 64<<10 {
-			return r, requestOptionError()
-		}
+	if r.method == http.MethodPost {
 		if r.header == nil {
 			r.header = make(http.Header)
 		}
@@ -237,6 +216,38 @@ func parseSearchRequestMode(raw, keyword string, page int, appendDefaults bool) 
 			}
 		}
 		r.header.Set("Content-Type", contentType)
+	}
+	encodedKeyword := keyword
+	switch r.charset {
+	case "gbk", "gb2312", "gb18030":
+		codec := simplifiedchinese.GBK
+		if r.charset == "gb18030" {
+			codec = simplifiedchinese.GB18030
+		}
+		encoded, err := codec.NewEncoder().String(keyword)
+		if err != nil {
+			// x/text encoders expose repertoire errors through Replacement.
+			var repertoire interface{ Replacement() byte }
+			if errors.As(err, &repertoire) {
+				return r, errSearchKeywordEncoding
+			}
+			return r, requestOptionError()
+		}
+		encodedKeyword = encoded
+	}
+	replace := func(value string) string {
+		return strings.NewReplacer("{{key}}", url.QueryEscape(encodedKeyword), "{{page}}", strconv.Itoa(page)).Replace(value)
+	}
+	if r.method == http.MethodGet {
+		r.url = replace(target)
+		if appendDefaults {
+			r.url = expandSearchURL(target, encodedKeyword, page)
+		}
+	} else {
+		r.url, r.body = replace(target), replace(r.body)
+		if len(r.body) > 64<<10 {
+			return r, requestOptionError()
+		}
 	}
 	return r, nil
 }

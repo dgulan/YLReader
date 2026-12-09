@@ -78,12 +78,12 @@ func (s *SourceHealthService) RecordSuccess(userID, sourceID uuid.UUID, elapsed 
 	}
 }
 
-// RecordFailure 归因并记录书源失败；客户端主动取消（context.Canceled）不计为书源故障。
+// RecordFailure 归因并记录书源失败。客户端主动取消和关键词无法编码不计为书源故障。
 func (s *SourceHealthService) RecordFailure(userID, sourceID uuid.UUID, err error) {
 	if s == nil || s.store == nil || err == nil || userID == uuid.Nil || sourceID == uuid.Nil {
 		return
 	}
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errSearchKeywordEncoding) {
 		return
 	}
 	kind, code, msg := ClassifySourceFailure(err)
@@ -99,6 +99,8 @@ func (s *SourceHealthService) RecordFailure(userID, sourceID uuid.UUID, err erro
 func ClassifySourceFailure(err error) (kind, errorCode, safeMessage string) {
 	var statusErr *fetcher.HTTPStatusError
 	switch {
+	case errors.Is(err, errSearchKeywordEncoding):
+		return "", "validation_error", "keyword cannot be represented in source charset"
 	case errors.Is(err, sandbox.ErrSandboxTimeout):
 		return repository.FailureKindTimeout, "sandbox_timeout", "sandbox script execution timed out"
 	case errors.Is(err, context.DeadlineExceeded):

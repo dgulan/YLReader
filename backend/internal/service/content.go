@@ -604,7 +604,12 @@ func applySourceReplaceRegex(content, rule string) string {
 }
 
 func replaceBounded(re *regexp.Regexp, src, repl string, maxBytes int) (string, bool, bool) {
-	locs := re.FindAllStringIndex(src, -1)
+	var locs [][]int
+	if re.NumSubexp() > 0 && strings.Contains(repl, "$") {
+		locs = re.FindAllStringSubmatchIndex(src, -1)
+	} else {
+		locs = re.FindAllStringIndex(src, -1)
+	}
 	if len(locs) == 0 {
 		return src, false, false
 	}

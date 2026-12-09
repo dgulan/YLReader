@@ -262,7 +262,10 @@ func cssSink(rule, value string) string {
 		el := parseCSSSeg(parts[i])
 		if i == len(parts)-1 {
 			el.text = "MockTitle"
-			if getter == "href" || getter == "src" || el.tag == "a" {
+			switch {
+			case getter == "src":
+				el.attrs["src"] = value
+			case getter == "href" || el.tag == "a":
 				el.attrs["href"] = value
 			}
 		}
@@ -563,7 +566,6 @@ func evaluateSample(ctx context.Context, e *Engine, s legadoSample, content stri
 	if strings.TrimSpace(name) == "" {
 		return false, "name 为空"
 	}
-	e.ResetVars()
 	bookURL, err := e.EvalField(ctx, nodes[0], s.Rule.BookURL)
 	if err != nil {
 		return false, "bookUrl 错误: " + err.Error()
@@ -581,7 +583,15 @@ func evaluateSample(ctx context.Context, e *Engine, s legadoSample, content stri
 // hasRecursiveDescent 判断规则是否使用 Jayway 递归下降 `..`。M1c 收紧后该语法
 // 显式返回 unsupported_rule，静态检查将其计入「不支持」而非通过/失败。
 func hasRecursiveDescent(bookList, name, bookURL string) bool {
-	return strings.Contains(bookList, "..") || strings.Contains(name, "..") || strings.Contains(bookURL, "..")
+	listMode, _ := detectFieldMode(bookList)
+	for i, rule := range []string{bookList, name, bookURL} {
+		mode, body := detectFieldMode(strings.TrimSpace(rule))
+		plainJSON := i > 0 && listMode == ModeJSON && mode == ModeDefault && jsonPlainPath.MatchString(body)
+		if (mode == ModeJSON || plainJSON) && strings.Contains(body, "..") {
+			return true
+		}
+	}
+	return false
 }
 
 // TestLegadoSyntaxEvaluateRate 对 50 条真实书源做静态语法可求值率检查。

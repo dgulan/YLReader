@@ -445,6 +445,7 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 	return BookItem{
 		Name: name, Author: eval("author"), BookURL: base, TOCURL: searchTOCURL(base, eval("tocUrl"), base),
 		CoverURL: derefString(cover), Intro: eval("intro"), LatestChapter: eval("lastChapter"),
+		WordCount: parseSearchWordCount(eval("wordCount")),
 	}, true
 }
 
@@ -566,9 +567,18 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 			Intro:         evalBookField(ctx, engine, node, rules.Intro),
 			Kind:          evalBookField(ctx, engine, node, rules.Kind),
 			LatestChapter: evalBookField(ctx, engine, node, rules.LastChapter),
+			WordCount:     parseSearchWordCount(evalBookField(ctx, engine, node, rules.WordCount)),
 		})
 	}
 	return items, nil
+}
+
+func parseSearchWordCount(value string) *int {
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n <= 0 {
+		return nil
+	}
+	return &n
 }
 
 func searchTOCURL(baseURL, ruleValue, bookURL string) string {

@@ -375,7 +375,7 @@ func (e *Engine) evalMode(ctx context.Context, mode Mode, rule string, result []
 	case ModeJSON:
 		return evalJSON(rule, content)
 	case ModeRegex:
-		return evalRegex(rule, content), nil
+		return evalRegex(rule, content)
 	default:
 		return evalCSS(rule, content)
 	}
