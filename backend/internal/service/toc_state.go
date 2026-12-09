@@ -56,6 +56,9 @@ func (p tocPositions) target(index int32) (repository.Chapter, error) {
 }
 func (p tocPositions) relocate(refs repository.TOCReferences) (*repository.ReadingProgress, []repository.BookmarkTOCMove, error) {
 	for _, o := range refs.Overrides {
+		if o == nil || o.Status == repository.OverrideStatusStale {
+			continue
+		} // Non-active stale overrides are retained per contract and do not block TOC relocation.
 		if o.ChapterIndex >= int32(p.total) {
 			continue
 		} // Existing out-of-range stale policy.
