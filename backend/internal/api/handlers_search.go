@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -72,7 +73,7 @@ func (s *Server) SearchBooks(w http.ResponseWriter, r *http.Request, params Sear
 		Failures: make([]SearchFailure, 0, len(out.Failures)),
 	}
 	for _, f := range out.Failures {
-		_, code := mapErrorToCode(f.Err)
+		code := searchFailureCode(f.Err)
 		resp.Failures = append(resp.Failures, SearchFailure{
 			SourceId: f.SourceID,
 			Code:     code,
@@ -90,6 +91,18 @@ func (s *Server) SearchBooks(w http.ResponseWriter, r *http.Request, params Sear
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func searchFailureCode(err error) string {
+	switch {
+	case errors.Is(err, service.ErrSourceNotFound):
+		return string(ErrorCodeNotFound)
+	case errors.Is(err, service.ErrSourceDisabled):
+		return string(ErrorCodeSourceDisabled)
+	default:
+		_, code := mapErrorToCode(err)
+		return code
+	}
 }
 
 type searchEvent struct {

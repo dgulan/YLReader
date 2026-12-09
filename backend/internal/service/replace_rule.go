@@ -52,6 +52,11 @@ func NewReplaceRuleService(pool *pgxpool.Pool, log *slog.Logger) *ReplaceRuleSer
 }
 
 func validateReplaceRuleInput(in *ReplaceRuleInput) error {
+	for _, field := range []string{in.Name, in.GroupName, in.Pattern, in.Replacement} {
+		if strings.IndexByte(field, 0) >= 0 {
+			return fmt.Errorf("%w: replacement rule contains NUL", repository.ErrInvalidArgument)
+		}
+	}
 	in.Name = strings.TrimSpace(in.Name)
 	in.GroupName = strings.TrimSpace(in.GroupName)
 	if in.Name == "" {

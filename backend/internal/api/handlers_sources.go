@@ -94,6 +94,10 @@ func (s *Server) CreateSource(w http.ResponseWriter, r *http.Request, _ CreateSo
 		src.BookSourceName = src.BookSourceURL
 	}
 	applySourceCreate(src, req)
+	if err := service.ValidateJSONNoNUL(src.Header); err != nil {
+		writeError(w, r, err)
+		return
+	}
 
 	if err := s.Sources.Create(r.Context(), uid, src); err != nil {
 		writeError(w, r, err)
@@ -150,6 +154,12 @@ func (s *Server) UpdateSource(w http.ResponseWriter, r *http.Request, sourceId S
 		return
 	}
 	applySourceUpdate(cur, req)
+	if req.Header != nil {
+		if err := service.ValidateJSONNoNUL(cur.Header); err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
 
 	if err := s.Sources.Update(r.Context(), uid, cur, int64(req.Version)); err != nil {
 		writeError(w, r, err)

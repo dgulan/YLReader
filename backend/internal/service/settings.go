@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,9 @@ func (s *SettingsService) Patch(ctx context.Context, userID uuid.UUID, patch map
 		if !json.Valid(raw) {
 			return nil, fmt.Errorf("%w: %q has invalid json value", ErrInvalidSettingsKey, key)
 		}
+		if err := ValidateJSONNoNUL(raw); err != nil {
+			return nil, err
+		}
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
@@ -84,4 +88,22 @@ func (s *SettingsService) Patch(ctx context.Context, userID uuid.UUID, patch map
 		return nil, err
 	}
 	return s.Get(ctx, userID)
+}
+
+// ValidateJSONNoNUL checks JSON headed to a PostgreSQL text or JSONB write.
+// Scan the raw escapes so duplicate keys cannot hide a NUL and a literal
+// backslash followed by u0000 remains valid.
+func ValidateJSONNoNUL(raw json.RawMessage) error {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == 0 {
+			return fmt.Errorf("%w: JSON contains NUL", repository.ErrInvalidArgument)
+		}
+		if raw[i] == '\\' {
+			if bytes.HasPrefix(raw[i+1:], []byte("u0000")) {
+				return fmt.Errorf("%w: JSON contains NUL", repository.ErrInvalidArgument)
+			}
+			i++
+		}
+	}
+	return nil
 }

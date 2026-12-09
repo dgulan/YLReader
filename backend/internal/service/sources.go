@@ -94,6 +94,9 @@ func (s *SourceService) Get(ctx context.Context, userID, id uuid.UUID) (*reposit
 
 // Create 新建书源（src.UserID 必须已设置）。
 func (s *SourceService) Create(ctx context.Context, userID uuid.UUID, src *repository.BookSource) error {
+	if err := validateSourceWrite(src); err != nil {
+		return err
+	}
 	src.UserID = userID
 	// v1.4（ADR-010）：AAD = user_id|source_id，因此 id 必须在加密前确定。
 	// Service 显式预生成，Repository.Create 会保留该 id（不再依赖 DB DEFAULT）。
@@ -105,8 +108,25 @@ func (s *SourceService) Create(ctx context.Context, userID uuid.UUID, src *repos
 
 // Update 乐观锁更新书源（src.UserID 必须已设置）。
 func (s *SourceService) Update(ctx context.Context, userID uuid.UUID, src *repository.BookSource, expectedVersion int64) error {
+	if err := validateSourceWrite(src); err != nil {
+		return err
+	}
 	src.UserID = userID
 	return s.sources.Update(ctx, s.pool, src, expectedVersion)
+}
+
+func validateSourceWrite(src *repository.BookSource) error {
+	for _, field := range []string{src.BookSourceURL, src.BookSourceName, src.BookSourceGroup} {
+		if strings.IndexByte(field, 0) >= 0 {
+			return fmt.Errorf("%w: source text contains NUL", repository.ErrInvalidArgument)
+		}
+	}
+	for _, field := range []*string{src.Charset, src.ConcurrentRate, src.LoginURL, src.LoginCheckJS} {
+		if field != nil && strings.IndexByte(*field, 0) >= 0 {
+			return fmt.Errorf("%w: source text contains NUL", repository.ErrInvalidArgument)
+		}
+	}
+	return ValidateJSONNoNUL(src.Rules)
 }
 
 // Delete 删除书源。

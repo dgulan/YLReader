@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -142,6 +143,7 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 		if exists {
 			err = s.progress.Update(ctx, tx, prog, expected)
 		} else {
+			prog.ClientUpdatedAt = time.Now().UTC()
 			err = s.progress.InsertInitial(ctx, tx, prog)
 		}
 		if err != nil {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"yreader/backend/internal/repository"
@@ -28,6 +29,14 @@ type LocalImporter interface {
 func (s *Server) ImportLocalBook(w http.ResponseWriter, r *http.Request, params ImportLocalBookParams) {
 	filename := sanitizeFilename(params.Filename)
 	if filename == "" {
+		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+		return
+	}
+
+	const maxImportTitleRunes = 512
+	const maxImportAuthorRunes = 128
+	if (params.Title != nil && utf8.RuneCountInString(*params.Title) > maxImportTitleRunes) ||
+		(params.Author != nil && utf8.RuneCountInString(*params.Author) > maxImportAuthorRunes) {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
