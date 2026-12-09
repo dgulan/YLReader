@@ -3,10 +3,12 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"yreader/backend/internal/pkg/crypto"
 )
@@ -299,6 +301,15 @@ const sourceConfigUpdate = `
 			login_url = $13, login_check_js = $14, rules = $15
 		WHERE user_id = $1 AND id = $2 AND version = $16`
 
+func sourceEditError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+		pgErr.TableName == "book_sources" && pgErr.ConstraintName == "uq_book_sources_user_url" {
+		return fmt.Errorf("%w: %w", ErrDuplicate, err)
+	}
+	return err
+}
+
 // Update 以乐观锁更新书源配置，健康遥测由独立写入路径维护。
 // version 由数据库触发器维护，Update 不修改 s。
 // 版本不匹配（或记录不存在）时返回 ErrVersionConflict。
@@ -312,7 +323,7 @@ func (r *SourceRepository) Update(ctx context.Context, q Querier, s *BookSource,
 		s.BookSourceType, s.Enabled, s.EnabledExplore, s.Weight,
 		s.Charset, s.ConcurrentRate, header, s.LoginURL, s.LoginCheckJS, defaultJSON(s.Rules), expectedVersion)
 	if err != nil {
-		return err
+		return sourceEditError(err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrVersionConflict
@@ -334,6 +345,43 @@ func (r *SourceRepository) UpdateVersioned(ctx context.Context, q Querier, s *Bo
 	).Scan(&s.Version, &s.UpdatedAt, &s.RespondTime, &s.FailureCount, &s.LastCheckedAt, &s.LastSuccessAt)
 	if err == pgx.ErrNoRows {
 		return ErrVersionConflict
+	}
+	return sourceEditError(err)
+}
+
+// DetachOnlineBooksForDelete serializes deletion with source references and
+// clears the pair on the owner's online books. The caller must delete the
+// source in the same transaction to retain the existing foreign-key actions.
+func (r *SourceRepository) DetachOnlineBooksForDelete(ctx context.Context, tx pgx.Tx, userID, id uuid.UUID) error {
+	var virtual bool
+	err := tx.QueryRow(ctx, `
+		SELECT book_source_type = 3 FROM book_sources
+		WHERE user_id = $1 AND id = $2 FOR UPDATE NOWAIT`, userID, id).Scan(&virtual)
+	if err == pgx.ErrNoRows {
+		return ErrNotFound
+	}
+	if err != nil || virtual {
+		return sourceDeleteLockError(err)
+	}
+
+	// TOC publication also locks the source before the book. If a concurrent
+	// switch already holds an affected book, fail before waiting on its lock.
+	_, err = tx.Exec(ctx, `
+		WITH affected AS (
+			SELECT id FROM books
+			WHERE user_id = $1 AND active_source_id = $2 AND book_type = 'online'
+			ORDER BY id FOR UPDATE NOWAIT
+		)
+		UPDATE books b SET active_source_id = NULL, active_book_url = NULL
+		FROM affected
+		WHERE b.id = affected.id AND b.user_id = $1 AND b.active_source_id = $2`, userID, id)
+	return sourceDeleteLockError(err)
+}
+
+func sourceDeleteLockError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		return fmt.Errorf("%w: %w", ErrVersionConflict, err)
 	}
 	return err
 }

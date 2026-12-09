@@ -111,7 +111,18 @@ func (s *SourceService) Update(ctx context.Context, userID uuid.UUID, src *repos
 
 // Delete 删除书源。
 func (s *SourceService) Delete(ctx context.Context, userID, id uuid.UUID) error {
-	return s.sources.Delete(ctx, s.pool, userID, id)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.sources.DetachOnlineBooksForDelete(ctx, tx, userID, id); err != nil {
+		return err
+	}
+	if err := s.sources.Delete(ctx, tx, userID, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // Import 导入书源。dry_run 时在 tx 内完整执行后回滚，保证报告统计真实。

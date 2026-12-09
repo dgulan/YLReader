@@ -188,7 +188,7 @@ func (r *BookRepository) UpdateMeta(ctx context.Context, q Querier, userID, book
 		UPDATE books SET
 			name = COALESCE($3, name),
 			author = COALESCE($4, author),
-			custom_cover_url = COALESCE($5, custom_cover_url),
+			custom_cover_url = CASE WHEN $5::text IS NULL THEN custom_cover_url ELSE NULLIF($5, '') END,
 			intro = COALESCE($6, intro),
 			status = COALESCE($7::book_status, status),
 			normalized_name = COALESCE($9, normalized_name),

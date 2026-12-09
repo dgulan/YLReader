@@ -3,10 +3,14 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"yreader/backend/internal/repository/testutil"
 )
@@ -92,36 +96,115 @@ func TestWave13RepositoryImportAndSourceFilter(t *testing.T) {
 }
 
 func TestWave13DuplicateSourceEditLeavesState(t *testing.T) {
-	pool := testutil.TestPool(t)
-	tx := testutil.BeginTx(t, pool)
-	ctx := t.Context()
-	user := mustSeedUser(t, tx)
-	repo := NewSourceRepository()
-	first, second := seedSource(t, tx, user, "first"), seedSource(t, tx, user, "second")
-	first.BookSourceURL = "https://fixture.invalid/edited"
-	if err := repo.UpdateVersioned(ctx, tx, first, first.Version); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"Update", "UpdateVersioned"} {
+		t.Run(name, func(t *testing.T) {
+			pool := testutil.TestPool(t)
+			tx := testutil.BeginTx(t, pool)
+			ctx := t.Context()
+			user, peer := mustSeedUser(t, tx), mustSeedUser(t, tx)
+			repo := NewSourceRepository()
+			first, second := seedSource(t, tx, user, "first"), seedSource(t, tx, user, "second")
+			peerSource := seedSource(t, tx, peer, "peer-only")
+			read := func() *BookSource {
+				t.Helper()
+				got, err := repo.Get(ctx, tx, user, first.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			method := repo.Update
+			if name == "UpdateVersioned" {
+				method = repo.UpdateVersioned
+			}
+			if _, err := tx.Exec(ctx, `UPDATE book_sources SET respond_time=34,failure_count=1,
+				last_checked_at=now(),last_success_at=now() WHERE id=$1 AND user_id=$2`, first.ID, user); err != nil {
+				t.Fatal(err)
+			}
+			before := read()
+			legit := *first // intentionally carries stale health fields
+			legit.BookSourceURL, legit.BookSourceName = peerSource.BookSourceURL, "edited"
+			if err := method(ctx, tx, &legit, before.Version); err != nil {
+				t.Fatal(err)
+			}
+			current := read()
+			if current.Version != before.Version+1 || current.BookSourceURL != peerSource.BookSourceURL || current.BookSourceName != "edited" ||
+				current.RespondTime != 34 || current.FailureCount != 1 ||
+				current.LastCheckedAt == nil || !current.LastCheckedAt.Equal(*before.LastCheckedAt) ||
+				current.LastSuccessAt == nil || !current.LastSuccessAt.Equal(*before.LastSuccessAt) {
+				t.Fatalf("normal edit lost persisted config or health state: %+v", current)
+			}
+			bad := *current
+			bad.BookSourceURL = second.BookSourceURL
+			for _, rejection := range []struct {
+				label   string
+				in      BookSource
+				version int64
+			}{
+				{"stale", bad, before.Version},
+				{"missing", BookSource{ID: uuid.New(), UserID: user}, current.Version},
+				{"invisible", BookSource{ID: first.ID, UserID: peer}, current.Version},
+			} {
+				if err := method(ctx, tx, &rejection.in, rejection.version); !errors.Is(err, ErrVersionConflict) {
+					t.Fatalf("%s: %v", rejection.label, err)
+				}
+			}
+			savepoint, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			collision := method(ctx, savepoint, &bad, current.Version)
+			if err := savepoint.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(collision, ErrDuplicate) {
+				t.Errorf("same-tenant collision lacks ErrDuplicate: %v", collision)
+			}
+			if got := read(); !reflect.DeepEqual(got, current) {
+				t.Fatal("rejected edit changed ID, configuration, version, or telemetry")
+			}
+			// Use independent SQL to witness the constraint, not the production
+			// error wrapper's implementation choice.
+			sql, err := tx.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, raw := sql.Exec(ctx, "UPDATE book_sources SET book_source_url=$1 WHERE user_id=$2 AND id=$3", bad.BookSourceURL, user, first.ID)
+			if err := sql.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var pgErr *pgconn.PgError
+			if !errors.As(raw, &pgErr) || pgErr.Code != "23505" || pgErr.ConstraintName != "uq_book_sources_user_url" {
+				t.Fatalf("expected real unique-URL constraint: %v", raw)
+			}
+			t.Logf("same-tenant 23505/%s mapped=%t; version=%d; health=%d/%d checked_at and success_at retained",
+				pgErr.ConstraintName, errors.Is(collision, ErrDuplicate), current.Version, current.RespondTime, current.FailureCount)
+
+			for _, original := range []error{
+				&pgconn.PgError{Code: "23505", ConstraintName: "book_sources_pkey"},
+				&pgconn.PgError{Code: "23514", ConstraintName: "uq_book_sources_user_url"},
+				context.Canceled,
+			} {
+				if got := method(ctx, sourceEditErrorQuery{err: original}, &bad, current.Version); got != original {
+					t.Errorf("non-target errors must pass through unchanged: got %v want %v", got, original)
+				}
+			}
+		})
 	}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bad := *first
-	bad.BookSourceURL = second.BookSourceURL
-	collision := repo.UpdateVersioned(ctx, savepoint, &bad, first.Version)
-	var pgErr *pgconn.PgError
-	if !errors.As(collision, &pgErr) || pgErr.Code != "23505" || pgErr.ConstraintName != "uq_book_sources_user_url" {
-		t.Fatalf("expected unique-URL constraint, got %v", collision)
-	}
-	if err := savepoint.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	got, err := repo.Get(ctx, tx, user, first.ID)
-	if err != nil || got.Version != first.Version || got.BookSourceURL != first.BookSourceURL {
-		t.Fatalf("duplicate URL edit changed data: %+v %v", got, err)
-	}
-	t.Logf("duplicate URL rejected by PostgreSQL; previous URL/version=%s/%d, ErrDuplicate mapped=%t", got.BookSourceURL, got.Version, errors.Is(collision, ErrDuplicate))
 }
+
+type sourceEditErrorQuery struct {
+	Querier
+	err error
+}
+
+func (q sourceEditErrorQuery) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, q.err
+}
+
+func (q sourceEditErrorQuery) QueryRow(context.Context, string, ...any) pgx.Row { return q }
+
+func (q sourceEditErrorQuery) Scan(...any) error { return q.err }
 
 func TestWave13HistoricalJobState(t *testing.T) {
 	pool := testutil.TestPool(t)
