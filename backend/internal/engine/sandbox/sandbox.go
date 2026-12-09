@@ -225,7 +225,7 @@ func (s *Sandbox) evaluate(parent context.Context, script string, vars map[strin
 			if err != nil {
 				return
 			}
-			if goja.IsUndefined(value) || goja.IsNull(value) {
+			if value == nil || goja.IsUndefined(value) {
 				value = state.rt.Get("result")
 			}
 			if value == nil {
@@ -233,6 +233,8 @@ func (s *Sandbox) evaluate(parent context.Context, script string, vars map[strin
 			}
 			if structured {
 				result, err = exportBounded(ctx, value, s.cfg.OutputLimit)
+			} else if goja.IsUndefined(value) || goja.IsNull(value) {
+				result = ""
 			} else {
 				out := value.String()
 				if len(out) > s.cfg.OutputLimit {
