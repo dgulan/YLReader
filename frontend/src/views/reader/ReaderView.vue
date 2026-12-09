@@ -3,7 +3,7 @@ import '@/reader-overlays.css'
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { api } from '@/api/reader'
-import { getSession, errorText, ApiError, type Model } from '@/api/client'
+import { getSession, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
 import { db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache } from '@/db/chapters'
 import { useReaderConfig } from '@/stores/readerConfig'
 import VirtualList from '@/components/VirtualList.vue'
@@ -19,22 +19,52 @@ import { loadBookBootstrap } from './bookBootstrap'
 import { singleFlight, watchPageCheckpoint } from './checkpoint'
 import { withDeadline, RequestDeadlineError } from './deadline'
 import { detectHorizontalSwipe, type TouchPoint } from './touchNavigation'
+import { rememberCacheJob } from '@/views/admin/cacheTask'
 import { cacheRange, clampLineHeight, loadLineHeight, saveLineHeight } from './lineHeight'
 const lineHeight = ref(loadLineHeight()), cacheNotice = ref(''), settingsOpen = ref(false)
+const pendingCaches = ref(new Set<string>())
 let cacheAttempt = 0
+let cacheGeneration = 0
+let cacheAccepted = 0
+function resetQuickCache() {
+  cacheGeneration++
+  pendingCaches.value.clear()
+  cacheAccepted = 0
+  cacheNotice.value = ''
+}
+function cacheKey(range: ReturnType<typeof cacheRange>) { return `${range.from_chapter}:${range.to_chapter}` }
+function cachePending(count: number) {
+  return !!book.value && pendingCaches.value.has(cacheKey(cacheRange(index.value, book.value.total_chapters, count)))
+}
 function changeLineHeight(delta: number) { void changeAppearance(() => { lineHeight.value = clampLineHeight(lineHeight.value + delta); saveLineHeight(lineHeight.value) }) }
 async function cacheChapters(count: number | 'all') {
-  const id = bookId.value
-  if (book.value?.id !== id || !owner || getSession()?.user.id !== owner) return
-  const attempt = ++cacheAttempt
-  const current = () => attempt === cacheAttempt && bookId.value === id && getSession()?.user.id === owner
-  const range = cacheRange(index.value, book.value.total_chapters, count)
-  cacheNotice.value = '正在提交缓存任务…'
+  const id = bookId.value, metadata = book.value
+  if (!canQuickCache.value || !metadata || loading.value || restoring.value || getSession()?.user.id !== owner) return
+  const range = cacheRange(index.value, metadata.total_chapters, count)
+  const key = cacheKey(range)
+  if (pendingCaches.value.has(key)) return
+  if (!pendingCaches.value.size) cacheAccepted = 0
+  pendingCaches.value.add(key)
+  const attempt = ++cacheAttempt, generation = cacheGeneration
+  const current = () => generation === cacheGeneration && bookId.value === id &&
+    getSession()?.user.id === owner && book.value?.active_source_id === metadata.active_source_id
+  if (!cacheAccepted) cacheNotice.value = '正在提交缓存任务…'
   try {
-    await api.cacheBook(id, range)
-    if (!current()) return
-    cacheNotice.value = `已提交缓存任务：第 ${range.from_chapter + 1}–${range.to_chapter + 1} 章`; settingsOpen.value = false
-  } catch (e) { if (current()) cacheNotice.value = errorText(e) }
+    const accepted = await api.cacheBook(id, range)
+    if (!current() || attempt < cacheAccepted) return
+    cacheAccepted = attempt
+    let stored = true
+    try { await rememberCacheJob(owner, id, accepted) }
+    catch { stored = false }
+    if (!current() || attempt !== cacheAccepted) return
+    cacheNotice.value = `已提交缓存任务：第 ${range.from_chapter + 1}–${range.to_chapter + 1} 章`
+    if (!stored) cacheNotice.value += `。本机记录保存失败，请记下任务编号 ${accepted.id}`
+    settingsOpen.value = false
+  } catch (e) {
+    if (current() && !cacheAccepted && attempt === cacheAttempt) cacheNotice.value = errorText(e)
+  } finally {
+    if (current()) pendingCaches.value.delete(key)
+  }
 }
 function toggleToolbar(event: MouseEvent) {
   const target = event.target as HTMLElement | null
@@ -43,6 +73,14 @@ function toggleToolbar(event: MouseEvent) {
 }
 const route = useRoute(), router = useRouter(), config = useReaderConfig()
 const owner = getSession()?.user.id ?? ''
+const cacheOwnerActive = ref(Boolean(owner))
+const cacheSourceChanging = ref(false)
+function cacheSessionChanged() {
+  const active = Boolean(owner) && getSession()?.user.id === owner
+  if (cacheOwnerActive.value === active) return
+  cacheOwnerActive.value = active
+  resetQuickCache()
+}
 const book = ref<Model<'Book'>>(), toc = ref<Model<'ChapterList'>>(), content = ref<Model<'ChapterContent'>>()
 const baseProgress = ref<Model<'Progress'>>(), conflict = ref<Model<'Progress'>>()
 const index = ref(0), offset = ref(0), dirty = ref(false), loading = ref(true), saving = ref(false), offline = ref(false), error = ref(''), saveError = ref('')
@@ -135,8 +173,20 @@ async function overrideUpdated(targetIndex: number) {
   if (index.value === targetIndex) await openChapter(targetIndex, offset.value)
 }
 async function openSwitcher() { clearTimeout(timer); capture(); if (!await flush()) { saveError.value = '请先同步阅读进度或解决冲突，再切换书源'; return }; await switcher.value?.open() }
-async function switched() { clearTimeout(timer); controller.abort(); let cacheFailed = false; try { await clearBookCache(owner, bookId.value) } catch { cacheFailed = true }; await boot(); if (cacheFailed) saveError.value = '已切换书源，但本机缓存清理失败，请保持联网' }
+async function switched() {
+  resetQuickCache()
+  cacheSourceChanging.value = true
+  clearTimeout(timer)
+  controller.abort()
+  let cacheFailed = false
+  try { await clearBookCache(owner, bookId.value) } catch { cacheFailed = true }
+  try {
+    await boot()
+    if (cacheFailed) saveError.value = '已切换书源，但本机缓存清理失败，请保持联网'
+  } finally { cacheSourceChanging.value = false }
+}
 const bookId = computed(() => String(route.params.bookId))
+const canQuickCache = computed(() => cacheOwnerActive.value && !cacheSourceChanging.value && book.value?.id === bookId.value && book.value.book_type === 'online')
 const canSwitchSource = computed(() => book.value?.book_type === 'online')
 const entries = computed(() => directoryEntries(toc.value?.items ?? [], directoryQuery.value, directoryNewestFirst.value))
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
@@ -315,6 +365,7 @@ async function reloadChapter() {
   await flush()
 }
 async function boot(refresh = false) {
+  resetQuickCache()
   saveEpoch++; localFault.value = false; saving.value = false; uncertain.value = false; reviewing.value = false
   bookController.abort(); bookController = new AbortController(); controller.abort()
   const signal = bookController.signal, requestedBook = bookId.value
@@ -380,6 +431,7 @@ async function useRemote() {
   catch { if (current()) saveError.value = '进度已同步，但本机记录更新失败，请保持页面打开并重试保存' }
 }
 async function leave() {
+  resetQuickCache()
   clearTimeout(timer); capture(); bookController.abort(); controller.abort()
   try { await persistLocal() }
   catch { if (dirty.value || uncertain.value) { saveError.value = '本机记录未保存，请先重试保存后再离开'; return false } }
@@ -405,8 +457,9 @@ const stopCheckpoint = watchPageCheckpoint(checkpoint)
 window.addEventListener('online', online)
 onBeforeRouteLeave(leave)
 onBeforeRouteUpdate(leave)
-watch(bookId, () => { cacheAttempt++; cacheNotice.value = ''; void boot() }, { immediate: true })
-onBeforeUnmount(() => { cacheAttempt++ })
+sessionEvents.addEventListener('change', cacheSessionChanged)
+watch(bookId, () => { void boot() }, { immediate: true })
+onBeforeUnmount(() => { sessionEvents.removeEventListener('change', cacheSessionChanged); resetQuickCache() })
 onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTimeout(timer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
 </script>
 <template>
@@ -472,12 +525,12 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
             <button :disabled="loading || restoring || saving || reviewing" @click="capture(); flush(true)">保存进度</button>
           </div>
         </div>
-        <div class="reader-setting-group">
+        <div v-if="canQuickCache" class="reader-setting-group">
           <span class="reader-setting-label">缓存章节</span>
           <div class="reader-setting-actions">
-            <button :disabled="!book || loading || restoring" @click="cacheChapters(15)">15 章</button>
-            <button :disabled="!book || loading || restoring" @click="cacheChapters(50)">50 章</button>
-            <button :disabled="!book || loading || restoring" @click="cacheChapters(100)">100 章</button>
+            <button :disabled="loading || restoring || cachePending(15)" @click="cacheChapters(15)">15 章</button>
+            <button :disabled="loading || restoring || cachePending(50)" @click="cacheChapters(50)">50 章</button>
+            <button :disabled="loading || restoring || cachePending(100)" @click="cacheChapters(100)">100 章</button>
           </div>
         </div>
       </div>

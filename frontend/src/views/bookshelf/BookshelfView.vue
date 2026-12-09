@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElInput, ElAlert, ElEmpty, ElPagination, ElTabs, ElTabPane, ElSkeleton, ElMessageBox, ElDialog } from 'element-plus'
 import { api } from '@/api/reader'
-import { errorText, getSession, type Model } from '@/api/client'
+import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import BookCover from './BookCover.vue'
 import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
@@ -69,7 +69,7 @@ async function closeEditor(done: () => void) {
 }
 function editorClosed() {
   editingBook.value = undefined
-  void load()
+  if (getSession()?.user.id) void load()
 }
 let touchStart: TouchPoint | null = null
 function onTouchStart(event: TouchEvent) {
@@ -97,6 +97,7 @@ function isBookInShelf(item: Model<'SearchBook'>): boolean {
   const list = books.value?.items ?? []
   return list.some(b => b.active_book_url === item.book_url || (b.name.trim() === item.name.trim() && (b.author || '').trim() === (item.author || '').trim()))
 }
+let listOwner = getSession()?.user.id
 let loadSerial = 0
 let loadController: AbortController | undefined
 let disposed = false, pageHidden = false
@@ -106,11 +107,40 @@ async function load() {
   cancelLoad()
   const serial = ++loadSerial, controller = new AbortController()
   loadController = controller; busy.value = true; error.value = ''
+  const owner = listOwner, filter = query.value, initialPage = page.value
+  const current = () => serial === loadSerial && !controller.signal.aborted &&
+    getSession()?.user.id === owner && query.value === filter && page.value === initialPage
   // Only pending GETs need this early teardown hook; never prompt or block leaving.
   window.addEventListener('beforeunload', cancelLoad)
-  try { const result = await api.books(page.value, query.value, controller.signal); if (serial === loadSerial && !controller.signal.aborted) books.value = result }
-  catch (e) { if (serial === loadSerial && !controller.signal.aborted) error.value = errorText(e) }
+  try {
+    let requested = initialPage
+    while (current()) {
+      const result = await api.books(requested, filter, controller.signal)
+      if (!current()) return
+      const lastPage = Math.max(1, Math.ceil(result.total / result.page_size))
+      if (result.total > 0 && requested > lastPage) {
+        requested = lastPage
+        continue
+      }
+      page.value = result.total ? requested : 1
+      books.value = result
+      return
+    }
+  } catch (e) { if (current()) error.value = errorText(e) }
   finally { if (serial === loadSerial) { busy.value = false; loadController = undefined; window.removeEventListener('beforeunload', cancelLoad) } }
+}
+function shelfSessionChanged() {
+  const owner = getSession()?.user.id
+  if (owner === listOwner) return
+  listOwner = owner
+  cancelLoad()
+  books.value = undefined
+  editingBook.value = undefined
+  editorOpen.value = false
+  page.value = 1
+  error.value = ''
+  notice.value = ''
+  if (owner) void load()
 }
 function hidePage() { pageHidden = true; cancelLoad(); cancelSearch() }
 function showPage(event: PageTransitionEvent) { pageHidden = false; if (event.persisted) void load() }
@@ -148,8 +178,8 @@ async function findBooks() {
 
 async function add(book: Model<'SearchBook'>) { adding.value = book.book_url; error.value = ''; try { const added = await api.addBook(book); addedUrls.value[book.book_url] = true; notice.value = `《${added.name}》已加入书架`; await load() } catch (e) { error.value = errorText(e) } finally { adding.value = '' } }
 function read(book: Model<'Book'>) { void router.push(`/reader/${book.id}`) }
-onMounted(() => { document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
-onBeforeUnmount(() => { disposed = true; cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
+onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
+onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
   <main class="library page-width" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房<span class="heading-dot">.</span></h1><p class="muted">把想读的故事放在这里，随时继续。</p></div><label class="file-button" :class="{ disabled: importing }">{{ importing ? '正在导入…' : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" :disabled="importing" @change="importLocal"></label></div>

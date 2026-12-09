@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, watch, onScopeDispose } from 'vue'
 import { api } from '@/api/reader'
-import { errorText, getSession, type Model } from '@/api/client'
+import { loadSourceChoices } from '@/api/sourceChoices'
+import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
 
 const props = defineProps<{
   bookId: string
@@ -43,7 +44,9 @@ function close() {
 }
 
 watch(() => props.bookId, close, { flush: 'sync' })
-onScopeDispose(close)
+function sessionChanged() { if (openedOwner && openedOwner !== getSession()?.user.id) close() }
+sessionEvents.addEventListener('change', sessionChanged)
+onScopeDispose(() => { sessionEvents.removeEventListener('change', sessionChanged); close() })
 
 function snapshot() {
   const token = generation
@@ -75,10 +78,8 @@ async function open() {
   dialog.value?.showModal()
   busy.value = true
   try {
-    const page = await api.sources(1)
-    if (at.valid()) {
-      sources.value = page.items.filter(s => s.book_source_type !== 3 && s.enabled)
-    }
+    const choices = await loadSourceChoices(at.valid, at.signal)
+    if (at.valid()) sources.value = choices
   } catch (e) {
     if (at.valid()) error.value = errorText(e)
   } finally {

@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, reactive, ref, watch, type Ref } from 'vue'
 import { api } from '@/api/reader'
-import { ApiError, errorText, getSession, type Model } from '@/api/client'
+import { loadSourceChoices } from '@/api/sourceChoices'
+import { ApiError, errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import { bookKey, clearBookCache, db } from '@/db/chapters'
 import { invalidateBookCover } from './coverCache'
 export interface BookDraft { name: string; author: string; status: Model<'Book'>['status']; intro: string }
@@ -23,10 +24,13 @@ export function useBookEditor(bookId: Ref<string>) {
     busy.value = false; error.value = ''; notice.value = ''; deleted.value = false
     mappings.value = []; sources.value = []; activeSourceName.value = ''; mappingBusy.value = false; mappingError.value = ''; mappingNotice.value = ''
   }
-  watch(bookId, reset, { flush: 'sync' }); onScopeDispose(reset)
+  function sessionChanged() { if (getSession()?.user.id !== owner) reset() }
+  sessionEvents.addEventListener('change', sessionChanged)
+  watch(bookId, reset, { flush: 'sync' })
+  onScopeDispose(() => { sessionEvents.removeEventListener('change', sessionChanged); reset() })
   function apply(value: Model<'Book'>) { book.value = value; Object.assign(draft, { name: value.name, author: value.author || '', status: value.status, intro: value.intro || '' }); baseline.value = JSON.stringify(draft) }
   async function loadMappings(token: number, id: string, activeSource?: string | null) {
-    mappingBusy.value = true; mappingError.value = ''
+    mappingBusy.value = true; mappingError.value = ''; sources.value = []
     try {
       const results = await Promise.allSettled([
         api.mappings(id).then(async list => {
@@ -36,8 +40,8 @@ export function useBookEditor(bookId: Ref<string>) {
           const source = activeSource && !active?.source_name ? await api.source(activeSource).catch(() => undefined) : undefined
           if (valid(token)) activeSourceName.value = active?.source_name || source?.book_source_name || ''
         }),
-        api.sources(1).then(page => {
-          if (valid(token)) sources.value = page.items.filter(source => source.book_source_type !== 3 && source.enabled)
+        loadSourceChoices(() => valid(token)).then(choices => {
+          if (valid(token)) sources.value = choices
         }),
       ])
       const failure = results.find(result => result.status === 'rejected')

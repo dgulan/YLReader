@@ -29,7 +29,8 @@ export const api = {
   setChapterOverride: (bookId: string, chapterIndex: number, data: Model<'ChapterOverrideCreate'>, signal?: AbortSignal) => request<Model<'ChapterOverride'>>(`/books/${id(bookId)}/chapters/${chapterIndex}/override`, { method: 'POST', signal, ...jsonBody(data) }),
   deleteChapterOverride: (bookId: string, chapterIndex: number, signal?: AbortSignal) => request<void>(`/books/${id(bookId)}/chapters/${chapterIndex}/override`, { method: 'DELETE', signal }),
   switchSource: (bookId: string, data: Model<'SwitchSourceRequest'>, signal?: AbortSignal) => request<Model<'SwitchSourceResult'>>(`/books/${id(bookId)}/switch-source`, { method: 'POST', signal, ...jsonBody(data) }),
-  sources: (page = 1, q = '') => request<Model<'SourcePage'>>(`/sources?page=${page}&page_size=100&q=${id(q)}`),
+  sources: (page = 1, q = '', options?: { enabled?: boolean; signal?: AbortSignal }) =>
+    request<Model<'SourcePage'>>(`/sources?page=${page}&page_size=100&q=${id(q)}${options?.enabled === undefined ? '' : '&enabled=' + options.enabled}`, { signal: options?.signal }),
   importSources: (data: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite' = 'skip') => request<Model<'ImportResult'>>('/sources/import', { method: 'POST', ...jsonBody({ format: 'legado_json', data, dry_run, conflict_mode }) }),
   importSourcesFromUrl: (url: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite' = 'skip') => request<Model<'ImportResult'>>('/sources/import-url', { method: 'POST', ...jsonBody({ url, dry_run, conflict_mode }) }),
   search: (keyword: string, signal?: AbortSignal, onGroup?: (group: Model<'SearchGroup'>) => void, onProbe?: (searched: number) => void) => {

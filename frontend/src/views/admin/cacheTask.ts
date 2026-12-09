@@ -8,6 +8,9 @@ export function cacheRequest(first: number, last: number, total: number, source:
   if (!source || !Number.isInteger(first) || !Number.isInteger(last) || first < 1 || last < first || last > total) throw new Error('请选择有效书源和章节范围，起始章不能晚于结束章')
   return { source_id: source, from_chapter: first - 1, to_chapter: last - 1 }
 }
+export function rememberCacheJob(owner: string, bookId: string, job: Model<'Job'>) {
+  return db.jobs.put({ key: bookKey(owner, bookId), owner, bookId, job: toRaw(job) })
+}
 export function useCacheTask(bookId: Ref<string>) {
   const owner = getSession()?.user.id ?? ''
   const job = ref<Model<'Job'>>(), busy = ref(false), error = ref(''), notice = ref(''), missing = ref(false)
@@ -20,7 +23,7 @@ export function useCacheTask(bookId: Ref<string>) {
   watch(bookId, reset, { flush: 'sync' }); onScopeDispose(reset)
   async function remember(token: number) {
     if (!valid(token) || !job.value) return
-    try { await db.jobs.put({ key: bookKey(owner, bookId.value), owner, bookId: bookId.value, job: toRaw(job.value) }) }
+    try { await rememberCacheJob(owner, bookId.value, job.value) }
     catch { if (valid(token)) notice.value = '任务已提交，但本机记录保存失败，请记下任务编号' }
   }
   function schedule() { stop(); if (active.value && !error.value) timer = setTimeout(() => { void refresh() }, 2000) }

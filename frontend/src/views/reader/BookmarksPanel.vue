@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, toRef, watch } from 'vue'
-import type { Model } from '@/api/client'
+import { computed, onScopeDispose, ref, toRef, watch } from 'vue'
+import { getSession, sessionEvents, type Model } from '@/api/client'
 import VirtualList from '@/components/VirtualList.vue'
 import { useBookmarks } from './bookmarks'
 const props = defineProps<{ bookId: string; total: number }>()
@@ -11,12 +11,14 @@ const active = computed(() => items.value.find(b => b.id === selected.value))
 const entries = computed(() => items.value.map(b => ({ id: b.id, label: `第 ${b.chapter_index + 1} 章 · ${b.chapter_title || '未命名章节'} · ${b.note || b.excerpt || `字符 ${b.char_offset}`}`, disabled: busy.value })))
 const invalid = computed(() => !!active.value && active.value.chapter_index >= props.total)
 let lastTrigger: HTMLElement | null = null
+let openedOwner: string | undefined
 function restoreFocus() {
   const target = lastTrigger
   lastTrigger = null
   if (target && target.isConnected && !target.hasAttribute('disabled')) target.focus()
 }
 function clearState() {
+  openedOwner = undefined
   reset()
   position.value = undefined
   note.value = ''
@@ -30,9 +32,19 @@ function onDialogClose() {
 function closeDialog() {
   dialog.value?.close()
 }
+function sessionChanged() {
+  if (openedOwner === getSession()?.user.id) return
+  lastTrigger = null
+  closeDialog()
+  clearState()
+}
+sessionEvents.addEventListener('change', sessionChanged)
+onScopeDispose(() => sessionEvents.removeEventListener('change', sessionChanged))
 watch(selected, () => { deleting.value = false })
 watch(() => props.bookId, () => { lastTrigger = null; dialog.value?.close(); clearState() })
 async function open(at?: Model<'BookmarkCreate'>, trigger?: HTMLElement | null) {
+  openedOwner = getSession()?.user.id
+  if (!openedOwner) return
   const activeElement = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
   lastTrigger = trigger && trigger.isConnected ? trigger : activeElement
   position.value = at ? { ...at } : undefined; note.value = ''; selected.value = ''; deleting.value = false
