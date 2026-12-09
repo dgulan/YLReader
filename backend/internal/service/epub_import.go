@@ -21,9 +21,10 @@ import (
 )
 
 const (
-	epubMaxEntryBytes = 8 << 20   // 单条目解压上限 8 MiB
-	epubMaxTotalBytes = 128 << 20 // 整本解压累计上限 128 MiB
-	epubMaxTOCEntries = 5000      // 最大目录条目数
+	epubMaxEntryBytes         = 8 << 20   // 单条目解压上限 8 MiB
+	epubMaxTotalBytes         = 128 << 20 // 整本解压累计上限 128 MiB
+	epubMaxChapterOutputBytes = 128 << 20 // 非卷名章节正文累计输出上限 128 MiB
+	epubMaxTOCEntries         = 5000      // 最大目录条目数
 )
 
 var errEPUBEntryNotFound = errors.New("epub entry not found")
@@ -367,8 +368,16 @@ func findEPUBNCX(pkg epubPackage, manifest map[string]epubManifestItem) (epubMan
 
 // parseEPUB 解析 EPUB：元数据、封面、目录与正文。
 func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64, fallbackTitle string) (*parsedBook, []string, error) {
+	return s.parseEPUBWithOutputLimit(ctx, file, size, fallbackTitle, epubMaxChapterOutputBytes)
+}
+
+// parseEPUBWithOutputLimit uses the production parser with a limit that can only be lowered.
+func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.File, size int64, fallbackTitle string, outputLimit int64) (*parsedBook, []string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
+	}
+	if outputLimit < 0 || outputLimit > epubMaxChapterOutputBytes {
+		return nil, nil, fmt.Errorf("%w: invalid epub chapter output limit", repository.ErrInvalidArgument)
 	}
 	zr, err := zip.NewReader(file, size)
 	if err != nil {
@@ -528,6 +537,19 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 	}
 
 	var chapters []parsedChapter
+	outputRemaining := outputLimit
+	acceptChapter := func(title, text string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		bodyBytes := int64(len(text))
+		if bodyBytes > outputRemaining {
+			return fmt.Errorf("%w: epub chapter output exceeds limit", repository.ErrInvalidArgument)
+		}
+		outputRemaining -= bodyBytes
+		chapters = append(chapters, parsedChapter{Title: title, Content: text})
+		return nil
+	}
 	used := make(map[string]bool)
 	for _, entry := range toc {
 		if err := ctx.Err(); err != nil {
@@ -549,8 +571,10 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 			}
 			continue
 		}
+		if err := acceptChapter(entry.Title, text); err != nil {
+			return nil, nil, err
+		}
 		used[target] = true
-		chapters = append(chapters, parsedChapter{Title: entry.Title, Content: text})
 	}
 
 	// 目录未覆盖的 spine 文档追加为章节（以文档首个标题或序号命名）。
@@ -571,14 +595,16 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 		if len(chapters) >= epubMaxTOCEntries {
 			return nil, nil, fmt.Errorf("%w: epub chapter count exceeds %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 		}
-		chapters = append(chapters, parsedChapter{
-			Title:   fmt.Sprintf("第 %d 节", len(chapters)+1),
-			Content: text,
-		})
+		if err := acceptChapter(fmt.Sprintf("第 %d 节", len(chapters)+1), text); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	if len(chapters) == 0 {
 		return nil, nil, fmt.Errorf("%w: no readable chapters in epub", repository.ErrInvalidArgument)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	pb.Chapters = chapters
 	return pb, nil, nil
