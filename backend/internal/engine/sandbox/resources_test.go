@@ -205,6 +205,45 @@ func TestResourcePanicAndCanceledAdmission(t *testing.T) {
 		t.Fatal("canceled request admitted", err)
 	}
 }
+
+func TestEvaluationObserver(t *testing.T) {
+	var results []error
+	cfg := Config{OnEvaluation: func(err error) { results = append(results, err) }}
+	sb := New(cfg, panicResourceClient{})
+	ctx := context.Background()
+	if len(results) != 0 {
+		t.Fatal("sandbox construction counted as an evaluation")
+	}
+	if got, err := sb.Eval(ctx, `"ok"`, nil); err != nil || got != "ok" {
+		t.Fatalf("Eval = %q, %v", got, err)
+	}
+	if _, err := sb.EvalValue(ctx, `({ok: true})`, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sb.Eval(ctx, `throw new Error("fixture")`, nil); !errors.Is(err, ErrRuleExecution) {
+		t.Fatalf("rule error = %v", err)
+	}
+	if _, err := sb.Eval(ctx, `java.ajax("https://synthetic.invalid")`, nil); !errors.Is(err, ErrSandboxPanic) {
+		t.Fatalf("bridge error = %v", err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	remote := New(cfg, nil)
+	remote.remote = &remoteExecutor{cfg: normalizeConfig(cfg)}
+	if _, err := remote.EvalValue(canceled, `"ok"`, nil); !errors.Is(err, ErrSandboxTimeout) {
+		t.Fatalf("remote admission error = %v", err)
+	}
+	want := []error{nil, nil, ErrRuleExecution, ErrSandboxPanic, ErrSandboxTimeout}
+	if len(results) != len(want) {
+		t.Fatalf("observed %d evaluations, want %d", len(results), len(want))
+	}
+	for i, err := range want {
+		if !errors.Is(results[i], err) {
+			t.Errorf("event %d = %v, want %v", i, results[i], err)
+		}
+	}
+}
+
 func BenchmarkResourceStructuredExport(b *testing.B) {
 	s := New(Config{}, nil)
 	b.ReportAllocs()

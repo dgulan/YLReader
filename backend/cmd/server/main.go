@@ -151,7 +151,11 @@ func run() error {
 	if redisCache != nil {
 		admission = redisCache
 	}
-	ft := fetcher.New(fetcher.Config{DomainLimiter: fetcher.NewDomainLimiter(admission)})
+	ft := fetcher.New(fetcher.Config{
+		DomainLimiter:    fetcher.NewDomainLimiter(admission),
+		OnBlockedRequest: api.RecordBlockedRequest,
+	})
+	sandboxCfg.OnEvaluation = api.RecordSandboxEvaluation
 	sb := sandbox.New(sandboxCfg, sandboxFetcher{ft: ft})
 	var sandboxPing func(context.Context) error
 	if sockets != "" {

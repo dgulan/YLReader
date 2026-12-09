@@ -1,7 +1,11 @@
 package api
 
 import (
+	"errors"
+
 	"github.com/prometheus/client_golang/prometheus"
+
+	"yreader/backend/internal/engine/sandbox"
 )
 
 // S5-4：architecture §8.2 声明的可观测指标。
@@ -44,6 +48,30 @@ var (
 	sandboxOutcomes = []string{"ok", "timeout", "error", "panic"}
 	ssrfReasons     = []string{"private", "loopback", "mapped", "nat64", "other"}
 )
+
+// RecordSandboxEvaluation counts the outcome reported by the sandbox entry point.
+func RecordSandboxEvaluation(err error) {
+	outcome := "error"
+	switch {
+	case err == nil:
+		outcome = "ok"
+	case errors.Is(err, sandbox.ErrSandboxTimeout):
+		outcome = "timeout"
+	case errors.Is(err, sandbox.ErrSandboxPanic):
+		outcome = "panic"
+	}
+	YreaderSandboxExecutionsTotal.WithLabelValues(outcome).Inc()
+}
+
+// RecordBlockedRequest counts a fetcher policy denial using only fixed labels.
+func RecordBlockedRequest(reason string) {
+	switch reason {
+	case "private", "loopback", "mapped", "nat64":
+	default:
+		reason = "other"
+	}
+	YreaderSSRFBlockedTotal.WithLabelValues(reason).Inc()
+}
 
 // prewarmZeroSeries 让未打点的 CounterVec 在 /metrics 中以 0 值 series 出现。
 func prewarmZeroSeries() {

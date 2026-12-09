@@ -113,12 +113,14 @@ func prepareLabel(s string) string {
 }
 
 func labelKey(s string) string {
-	return strings.Map(func(r rune) rune {
+	key := strings.Map(func(r rune) rune {
 		if isSeparator(r) {
 			return -1
 		}
 		return unicode.ToLower(r)
 	}, s)
+	// 删除分隔字符后，相邻字符可能形成新的规范等价序列。
+	return norm.NFC.String(key)
 }
 
 // stripZeroWidth 移除零宽字符（零宽空格、连接符、方向标记、BOM 等）。

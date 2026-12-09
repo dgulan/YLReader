@@ -44,24 +44,34 @@ const (
 	DefaultRetries               = 2
 )
 
+const (
+	nat64WellKnown = "64:ff9b::/96"
+	nat64LocalUse  = "64:ff9b:1::/48"
+)
+
+var nat64Prefixes = mustPrefixes(nat64WellKnown, nat64LocalUse)
+
 // blockedCIDRs 是 netip 内置判定之外仍需显式阻断的保留/特殊网段。
 var blockedCIDRs = mustPrefixes(
 	"100.64.0.0/10",  // CGNAT
 	"198.18.0.0/15",  // benchmark
 	"169.254.0.0/16", // link-local IPv4（冗余但显式）
 	"240.0.0.0/4",    // reserved / class E
-	"64:ff9b::/96",   // NAT64
-	"64:ff9b:1::/48", // NAT64 local-use
-	"2002::/16",      // 6to4
-	"2001::/32",      // Teredo
-	"2001:db8::/32",  // documentation
+	nat64WellKnown,
+	nat64LocalUse,
+	"2002::/16",     // 6to4
+	"2001::/32",     // Teredo
+	"2001:db8::/32", // documentation
 )
 
 // Config 定义抓取客户端参数。零值字段取默认值。
 type Config struct {
 	// DomainLimiter is shared across all outbound attempts, including redirects.
 	// Production always supplies one; nil is allowed for isolated engine tests.
-	DomainLimiter         *DomainLimiter
+	DomainLimiter *DomainLimiter
+	// OnBlockedRequest observes a request denied by the IP policy. The callback
+	// must be safe to call concurrently.
+	OnBlockedRequest      func(reason string)
 	ConnectTimeout        time.Duration
 	TLSHandshakeTimeout   time.Duration
 	ResponseHeaderTimeout time.Duration
@@ -207,6 +217,12 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 		if err != nil {
 			lastErr = err
 			if !isRetryableErr(err) {
+				if observe := f.cfg.OnBlockedRequest; observe != nil {
+					var blocked *blockedRequestError
+					if errors.As(err, &blocked) {
+						observe(blocked.reason)
+					}
+				}
 				return nil, err
 			}
 			continue
@@ -419,7 +435,10 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 	// 第 1 步：host 已是 IP 字面量时，直接 IsBlockedIP 校验并拨号，无需 DNS 解析。
 	if ip, perr := netip.ParseAddr(host); perr == nil {
 		if IsBlockedIP(ip) {
-			return nil, fmt.Errorf("%w: %s", ErrSSRFBlocked, ip)
+			return nil, &blockedRequestError{
+				error:  fmt.Errorf("%w: %s", ErrSSRFBlocked, ip),
+				reason: ssrfBlockReason(ip),
+			}
 		}
 		return dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
 	}
@@ -440,9 +459,17 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 
 	var errs []error
 	attempted := 0
+	blockReason := ""
 	for _, ip := range ips {
 		if IsBlockedIP(ip) {
 			errs = append(errs, fmt.Errorf("%w: %s", ErrSSRFBlocked, ip))
+			reason := ssrfBlockReason(ip)
+			switch {
+			case blockReason == "":
+				blockReason = reason
+			case blockReason != reason:
+				blockReason = "other"
+			}
 			continue
 		}
 		attempted++
@@ -454,9 +481,28 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 		errs = append(errs, err)
 	}
 	if attempted == 0 {
-		return nil, fmt.Errorf("%w: all resolved addresses for %q are blocked", ErrSSRFBlocked, host)
+		return nil, &blockedRequestError{
+			error:  fmt.Errorf("%w: all resolved addresses for %q are blocked", ErrSSRFBlocked, host),
+			reason: blockReason,
+		}
 	}
 	return nil, fmt.Errorf("fetcher: dial %q: %w", host, errors.Join(errs...))
+}
+
+// ssrfBlockReason labels an already-denied address without changing the policy.
+func ssrfBlockReason(ip netip.Addr) string {
+	switch {
+	case ip.Is4In6():
+		return "mapped"
+	case ip.IsLoopback():
+		return "loopback"
+	case ip.IsPrivate():
+		return "private"
+	case nat64Prefixes[0].Contains(ip) || nat64Prefixes[1].Contains(ip):
+		return "nat64"
+	default:
+		return "other"
+	}
 }
 
 func mustPrefixes(ss ...string) []netip.Prefix {

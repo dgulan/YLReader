@@ -160,6 +160,27 @@ func TestNormalizeChapterDecoratedInput(t *testing.T) {
 	}
 }
 
+func TestNormalizeLabelCombiningCharacters(t *testing.T) {
+	for _, test := range []struct {
+		name, input, want string
+		normalize         func(string) string
+	}{
+		{"author_zero_width", "A\u200b\u030a", "å", NormalizeAuthor},
+		{"author_separator", "Cafe-\u0301", "café", NormalizeAuthor},
+		{"author_control", "作者：天蚕土豆 著", "天蚕土豆", NormalizeAuthor},
+		{"chapter_title", "风・A\u200b\u030a", "风å", NormalizeChapter},
+		{"chapter_numbered", "第十二章 A·\u030a", "n:12:å", NormalizeChapter},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			first := test.normalize(test.input)
+			second := test.normalize(first)
+			if first != test.want || second != first {
+				t.Fatalf("first = %q, second = %q, want both %q", first, second, test.want)
+			}
+		})
+	}
+}
+
 func TestNormalizeChapterChineseNumberVariants(t *testing.T) {
 	cases := []struct {
 		input    string
