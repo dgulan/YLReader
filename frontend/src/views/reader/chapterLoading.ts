@@ -1,5 +1,5 @@
 import type { Model } from '@/api/client'
-import { canReadOffline } from './offline'
+import { canReadOffline, isOnlineSourceDomainError } from './offline'
 
 export interface ChapterRequest {
   readonly owner: string
@@ -29,7 +29,10 @@ export async function loadChapter(request: ChapterRequest, io: ChapterIO) {
       throw new Error('本机章节缓存不可用，请联网后重试')
     })
     signal.throwIfAborted()
-    if (!cached) throw new Error('当前章节未缓存，请联网后重试')
+    if (!cached) {
+      if (isOnlineSourceDomainError(error)) throw error
+      throw new Error('当前章节未缓存，请联网后重试')
+    }
     return { result: cached, cached: true }
   }
   signal.throwIfAborted()

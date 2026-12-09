@@ -1,6 +1,6 @@
 import type { Model } from '@/api/client'
 import type { CachedBook, LocalPosition } from '@/db/chapters'
-import { canReadOffline } from './offline'
+import { canReadOffline, isOnlineSourceDomainError } from './offline'
 
 export interface BootstrapIO {
   fetchBook: (bookId: string, signal: AbortSignal) => Promise<Model<'Book'>>
@@ -38,11 +38,13 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
     io.fetchProgress(bookId, signal),
   ])
   let liveBook: Model<'Book'> | undefined
+  let bookError: unknown
   try {
     liveBook = await bookRequest
   } catch (error) {
     signal.throwIfAborted()
     if (!canReadOffline(error)) throw error
+    bookError = error
   }
   signal.throwIfAborted()
 
@@ -52,7 +54,10 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
       throw new Error('本机目录缓存不可用，请联网后重试')
     })
     signal.throwIfAborted()
-    if (!cached || !local) throw new Error('尚无离线记录，请联网打开这本书')
+    if (!cached || !local) {
+      if (isOnlineSourceDomainError(bookError)) throw bookError
+      throw new Error('尚无离线记录，请联网打开这本书')
+    }
     return {
       book: cached.book,
       toc: cached.toc,
@@ -77,7 +82,10 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
   if (progressResult.status === 'fulfilled') {
     progress = progressResult.value
   } else {
-    if (!local) throw new Error('尚无离线记录，请联网打开这本书')
+    if (!local) {
+      if (isOnlineSourceDomainError(progressResult.reason)) throw progressResult.reason
+      throw new Error('尚无离线记录，请联网打开这本书')
+    }
     progress = local.base
     offline = true
   }
@@ -98,6 +106,7 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
     signal.throwIfAborted()
     if (cached) {
       if (io.chapterContext(liveBook) !== io.chapterContext(cached.book)) {
+        if (isOnlineSourceDomainError(tocResult.reason)) throw tocResult.reason
         throw new Error('书源或书籍已变化，尚无新版本缓存，请联网重试')
       }
       toc = cached.toc
@@ -110,10 +119,10 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
         total: liveBook.total_chapters,
         items: [],
       }
-    } else if (!local) {
-      throw new Error('尚无离线记录，请联网打开这本书')
-    } else {
+    } else if (isOnlineSourceDomainError(tocResult.reason) || local) {
       throw tocResult.reason
+    } else {
+      throw new Error('尚无离线记录，请联网打开这本书')
     }
   }
 

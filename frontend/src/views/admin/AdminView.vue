@@ -20,7 +20,7 @@ const { text, sourceUrl, fileLabel, dryRun, result, busy, error, canPreview, can
     return true
   } catch { return false }
 })
-const creating = ref(false), exporting = ref(false), showCreate = ref(false), manageNotice = ref(''), manageError = ref('')
+const creating = ref(false), exporting = ref(false), showCreate = ref(false), manageNotice = ref(''), manageError = ref(''), listError = ref('')
 const draft = reactive({ url: '', name: '', group: '默认', type: 0, enabled: true, enabledExplore: true, weight: 0, rules: '{}', header: '{}' })
 const filterText = ref(''), filter = ref(''), selecting = ref(false), deleting = ref(false), loading = ref(false)
 const selected = ref<string[]>([]), toggling = reactive(new Set<string>())
@@ -58,6 +58,7 @@ function onSessionChanged() {
   bulkStatus.value = ''
   bulkError.value = ''
   error.value = ''
+  listError.value = ''
   manageError.value = ''
   manageNotice.value = ''
   page.value = 1
@@ -71,6 +72,7 @@ async function load(clearSelection = false) {
   if (disposed) return
   if (!getSession()) {
     sources.value = undefined
+    listError.value = ''
     loadedSessionGen = -1
     loading.value = false
     return
@@ -83,6 +85,7 @@ async function load(clearSelection = false) {
   const startedGen = sessionGeneration
   const version = ++loadVersion
   const requestedPage = page.value
+  listError.value = ''
   loading.value = true
   try {
     const result = await api.sources(requestedPage, filter.value)
@@ -93,12 +96,13 @@ async function load(clearSelection = false) {
       await load(clearSelection)
       return
     }
+    listError.value = ''
     sources.value = result
     loadedSessionGen = startedGen
     const ids = new Set(selectable.value.map(source => source.id))
     selected.value = clearSelection ? [] : selected.value.filter(id => ids.has(id))
   } catch (e) {
-    if (!disposed && version === loadVersion && sessionGeneration === startedGen) error.value = errorText(e)
+    if (!disposed && version === loadVersion && sessionGeneration === startedGen) listError.value = errorText(e)
   } finally {
     if (!disposed && version === loadVersion && sessionGeneration === startedGen) loading.value = false
   }
@@ -238,7 +242,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <main class="page-width admin-page"><div class="page-heading"><div><span class="eyebrow">连接故事的入口</span><h1>我的书源<span class="heading-dot">.</span></h1><p class="muted">导入你信任的 Legado 书源，开启在线阅读。</p></div></div><ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElAlert v-if="manageError" :title="manageError" type="error" :closable="false" /><ElAlert v-if="manageNotice" :title="manageNotice" type="success" closable @close="manageNotice = ''" />
+  <main class="page-width admin-page"><div class="page-heading"><div><span class="eyebrow">连接故事的入口</span><h1>我的书源<span class="heading-dot">.</span></h1><p class="muted">导入你信任的 Legado 书源，开启在线阅读。</p></div></div><ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElAlert v-if="listError" :title="listError" type="error" :closable="false" /><ElAlert v-if="manageError" :title="manageError" type="error" :closable="false" /><ElAlert v-if="manageNotice" :title="manageNotice" type="success" closable @close="manageNotice = ''" />
     <section class="surface"><div class="section-heading"><h2>导入书源</h2><label class="file-button secondary">选择 JSON 文件<input aria-label="选择书源文件" type="file" accept=".json,application/json" :disabled="busy" @change="chooseFile"></label></div>
       <div class="search-row"><ElInput v-model="sourceUrl" :disabled="busy" aria-label="在线书源网址" placeholder="粘贴在线书源网址（http/https），直接抓取导入" clearable /><ElButton :disabled="!canPreviewUrl" :loading="busy" @click="importUrl(true)">网址预检</ElButton><ElButton type="primary" :disabled="!canCommitUrl" :loading="busy" @click="importUrl(false)">导入在线书源</ElButton></div>
       <p v-if="fileLabel" role="status">已加载文件：{{ fileLabel }}，可预检后导入。</p><ElInput v-model="text" :disabled="busy" type="textarea" :rows="5" aria-label="书源 JSON" placeholder="粘贴 Legado 书源 JSON 数组或选择文件" /><div class="button-row"><ElButton :disabled="!canPreview" :loading="busy" @click="importText(true)">预检</ElButton><ElButton type="primary" :disabled="!canCommitText" @click="importText(false)">确认导入</ElButton></div>

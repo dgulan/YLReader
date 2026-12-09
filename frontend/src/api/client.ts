@@ -81,22 +81,91 @@ async function requestResponse(path: string, options: RequestInit, retry: boolea
   }
   return r
 }
+async function parseJsonResponse<T>(response: Response, signal?: AbortSignal): Promise<T> {
+  let data: T
+  try {
+    data = await response.json() as T
+  } catch {
+    signal?.throwIfAborted()
+    throw new ApiError(response.status, 'invalid_json', null)
+  }
+  signal?.throwIfAborted()
+  return data
+}
 export async function request<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
   const r = await requestResponse(path, options, retry)
   if (r.status === 204) return undefined as T
-  const data = await r.json() as T
-  options.signal?.throwIfAborted()
-  return data
+  return parseJsonResponse<T>(r, options.signal ?? undefined)
 }
 type SearchEvent =
   | { type: 'group'; group: Model<'SearchGroup'> }
   | { type: 'probe'; searched: number }
   | { type: 'done'; result: Model<'SearchResponse'> }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isSearchCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isSearchBook(value: unknown): boolean {
+  return isRecord(value)
+    && typeof value.source_id === 'string'
+    && typeof value.book_url === 'string'
+    && typeof value.name === 'string'
+    && (value.author == null || typeof value.author === 'string')
+    && (value.latest_chapter == null || typeof value.latest_chapter === 'string')
+    && (value.toc_url == null || typeof value.toc_url === 'string')
+}
+
+function isSearchGroup(value: unknown): value is Model<'SearchGroup'> {
+  return isRecord(value)
+    && typeof value.source_id === 'string'
+    && typeof value.source_name === 'string'
+    && (value.elapsed_ms === undefined || isSearchCount(value.elapsed_ms))
+    && Array.isArray(value.items)
+    && value.items.every(isSearchBook)
+}
+
+function isSearchFailure(value: unknown): boolean {
+  return isRecord(value)
+    && typeof value.source_id === 'string'
+    && typeof value.code === 'string'
+    && typeof value.message === 'string'
+}
+
+function isSearchResult(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.keyword !== 'string' || !isSearchCount(value.total)) return false
+  if (!Array.isArray(value.groups) || !value.groups.every(isSearchGroup)) return false
+  // Existing search consumers tolerate omitted failures.
+  if (value.failures !== undefined && (!Array.isArray(value.failures) || !value.failures.every(isSearchFailure))) return false
+  return value.total === value.groups.reduce((count, group) => count + group.items.length, 0)
+}
+
+function parseSearchEvent(line: string, status: number): SearchEvent {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(line)
+  } catch {
+    throw new ApiError(status, 'invalid_stream_event', null)
+  }
+  if (isRecord(parsed)) {
+    if (parsed.type === 'group' && isSearchGroup(parsed.group)) return { type: 'group', group: parsed.group }
+    if (parsed.type === 'probe' && isSearchCount(parsed.searched)) return { type: 'probe', searched: parsed.searched }
+    if (parsed.type === 'done' && isSearchResult(parsed.result)) return parsed as SearchEvent
+  }
+  throw new ApiError(status, 'invalid_stream_event', null)
+}
+
 export async function requestSearchStream(path: string, signal: AbortSignal | undefined, onGroup: (group: Model<'SearchGroup'>) => void, onProbe?: (searched: number) => void): Promise<Model<'SearchResponse'>> {
   const response = await requestResponse(path, { signal, headers: { Accept: 'application/x-ndjson' } }, true)
-  if (!response.headers.get('Content-Type')?.startsWith('application/x-ndjson')) {
-    return response.json() as Promise<Model<'SearchResponse'>>
+  const contentType = response.headers.get('Content-Type')?.trim().toLowerCase() ?? ''
+  if (!contentType.startsWith('application/x-ndjson')) {
+    const result = await parseJsonResponse<Model<'SearchResponse'>>(response, signal)
+    if (!isSearchResult(result)) throw new ApiError(response.status, 'invalid_stream_event', null)
+    return result
   }
   if (!response.body) throw new Error('搜索连接已中断')
   const reader = response.body.getReader()
@@ -104,27 +173,55 @@ export async function requestSearchStream(path: string, signal: AbortSignal | un
   signal?.addEventListener('abort', abortRead, { once: true })
   const decoder = new TextDecoder()
   let pending = ''
+  const consumeLine = (rawLine: string): Model<'SearchResponse'> | undefined => {
+    signal?.throwIfAborted()
+    const line = rawLine.trim()
+    if (!line) return undefined
+    const event = parseSearchEvent(line, response.status)
+    if (event.type === 'done') {
+      signal?.throwIfAborted()
+      return event.result
+    }
+    if (event.type === 'group') onGroup(event.group)
+    if (event.type === 'probe') onProbe?.(event.searched)
+    signal?.throwIfAborted()
+    return undefined
+  }
   try {
     while (true) {
       signal?.throwIfAborted()
-      const { value, done } = await reader.read()
+      let readResult: ReadableStreamReadResult<Uint8Array>
+      try {
+        readResult = await reader.read()
+      } catch (readError) {
+        signal?.throwIfAborted()
+        throw readError
+      }
       signal?.throwIfAborted()
-      if (done) throw new Error('搜索连接提前中断，已保留收到的结果')
+      const { value, done } = readResult
+      if (done) {
+        pending += decoder.decode()
+        const tail = pending.trim()
+        if (tail) {
+          const finalResult = consumeLine(tail)
+          if (finalResult) return finalResult
+        }
+        throw new Error('搜索连接提前中断，已保留收到的结果')
+      }
       pending += decoder.decode(value, { stream: true })
       let end = pending.indexOf('\n')
       while (end >= 0) {
-        const event = JSON.parse(pending.slice(0, end)) as SearchEvent
+        const line = pending.slice(0, end)
         pending = pending.slice(end + 1)
-        if (event.type === 'done') return event.result
-        if (event.type === 'group') onGroup(event.group)
-        if (event.type === 'probe') onProbe?.(event.searched)
+        const finalResult = consumeLine(line)
+        if (finalResult) return finalResult
         end = pending.indexOf('\n')
       }
     }
   } finally {
     signal?.removeEventListener('abort', abortRead)
-    await reader.cancel().catch(() => {})
-    reader.releaseLock()
+    try { await reader.cancel().catch(() => {}) }
+    finally { reader.releaseLock() }
   }
 }
 
@@ -139,7 +236,22 @@ export function jsonBody(data: unknown): RequestInit { return { headers: { 'Cont
 export function errorText(error: unknown) {
   if (error instanceof ApiError && error.code === 'session_refresh_uncertain') return '登录续期结果待确认，请重新登录；请勿重复刷新旧令牌'
   if (error instanceof ApiError) {
-    const messages: Record<string, string> = { import_timeout: '导入处理超时，结果尚未确认。请先刷新书架，必要时重新选择同一文件。', unauthorized: '登录已失效，请重新登录', validation_error: '输入格式不正确', progress_conflict: '另一端已更新阅读进度', relocation_failed: '目标源目录为空或无法定位，请先同步目录', blocked_private_address: '书源地址被安全策略阻止', session_refresh_failed: '暂时无法续期，请稍后重试', source_request_failed: '书源请求失败，请稍后重试' }
+    const messages: Record<string, string> = {
+      import_timeout: '导入处理超时，结果尚未确认。请先刷新书架，必要时重新选择同一文件。',
+      unauthorized: '登录已失效，请重新登录',
+      validation_error: '输入格式不正确',
+      progress_conflict: '另一端已更新阅读进度',
+      relocation_failed: '目标源目录为空或无法定位，请先同步目录',
+      blocked_private_address: '书源地址被安全策略阻止',
+      session_refresh_failed: '暂时无法续期，请稍后重试',
+      source_request_failed: '书源请求失败，请稍后重试',
+      source_timeout: '书源请求超时，请稍后重试或切换书源',
+      sandbox_timeout: '书源规则执行超时，请检查规则或切换书源',
+      response_too_large: '书源返回内容过大，无法解析',
+      redirect_limit: '书源重定向次数过多，请检查书源地址',
+      invalid_json: '服务器返回数据格式异常，请稍后重试',
+      invalid_stream_event: '搜索结果流数据异常，已保留收到的结果',
+    }
     return messages[error.code] ?? `请求失败（${error.code}）`
   }
   return error instanceof Error ? error.message : '操作失败，请重试'
