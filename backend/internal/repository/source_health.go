@@ -44,7 +44,7 @@ func (r *SourceHealthRepository) RecordSuccess(ctx context.Context, q Querier, u
 	}
 	_, err := q.Exec(ctx, `
 		UPDATE source_failures
-		   SET resolved_at = now()
+		   SET resolved_at = statement_timestamp()
 		 WHERE user_id = $1 AND source_id = $2 AND resolved_at IS NULL`,
 		userID, sourceID,
 	)

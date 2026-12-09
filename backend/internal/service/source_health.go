@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yreader/backend/internal/engine/fetcher"
@@ -29,11 +30,15 @@ type pgSourceHealthStore struct {
 }
 
 func (s pgSourceHealthStore) RecordSuccess(ctx context.Context, userID, sourceID uuid.UUID, elapsedMs int32) error {
-	return s.repo.RecordSuccess(ctx, s.pool, userID, sourceID, elapsedMs)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return s.repo.RecordSuccess(ctx, tx, userID, sourceID, elapsedMs)
+	})
 }
 
 func (s pgSourceHealthStore) RecordFailure(ctx context.Context, userID, sourceID uuid.UUID, kind, errorCode, message string, ttl time.Duration) error {
-	return s.repo.RecordFailure(ctx, s.pool, userID, sourceID, kind, errorCode, message, ttl)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return s.repo.RecordFailure(ctx, tx, userID, sourceID, kind, errorCode, message, ttl)
+	})
 }
 
 // SourceHealthService 负责记录书源成功耗时与脱敏失败归因。
