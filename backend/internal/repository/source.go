@@ -291,25 +291,26 @@ func (r *SourceRepository) List(ctx context.Context, q Querier, userID uuid.UUID
 	return out, total, nil
 }
 
-// Update 以乐观锁更新书源；version 由数据库触发器维护，SQL 中不显式自增。
+const sourceConfigUpdate = `
+		UPDATE book_sources SET
+			book_source_url = $3, book_source_name = $4, book_source_group = $5,
+			book_source_type = $6, enabled = $7, enabled_explore = $8, weight = $9,
+			charset = $10, concurrent_rate = $11, header = $12,
+			login_url = $13, login_check_js = $14, rules = $15
+		WHERE user_id = $1 AND id = $2 AND version = $16`
+
+// Update 以乐观锁更新书源配置，健康遥测由独立写入路径维护。
+// version 由数据库触发器维护，Update 不修改 s。
 // 版本不匹配（或记录不存在）时返回 ErrVersionConflict。
 func (r *SourceRepository) Update(ctx context.Context, q Querier, s *BookSource, expectedVersion int64) error {
 	header, err := sealSourceHeaderValue(s)
 	if err != nil {
 		return err
 	}
-	tag, err := q.Exec(ctx, `
-		UPDATE book_sources SET
-			book_source_url = $3, book_source_name = $4, book_source_group = $5,
-			book_source_type = $6, enabled = $7, enabled_explore = $8, weight = $9,
-			respond_time = $10, charset = $11, concurrent_rate = $12, header = $13,
-			login_url = $14, login_check_js = $15, rules = $16, failure_count = $17,
-			last_checked_at = $18, last_success_at = $19
-		WHERE user_id = $1 AND id = $2 AND version = $20`,
+	tag, err := q.Exec(ctx, sourceConfigUpdate,
 		s.UserID, s.ID, s.BookSourceURL, s.BookSourceName, s.BookSourceGroup,
-		s.BookSourceType, s.Enabled, s.EnabledExplore, s.Weight, s.RespondTime,
-		s.Charset, s.ConcurrentRate, header, s.LoginURL, s.LoginCheckJS, defaultJSON(s.Rules),
-		s.FailureCount, s.LastCheckedAt, s.LastSuccessAt, expectedVersion)
+		s.BookSourceType, s.Enabled, s.EnabledExplore, s.Weight,
+		s.Charset, s.ConcurrentRate, header, s.LoginURL, s.LoginCheckJS, defaultJSON(s.Rules), expectedVersion)
 	if err != nil {
 		return err
 	}
@@ -319,26 +320,18 @@ func (r *SourceRepository) Update(ctx context.Context, q Querier, s *BookSource,
 	return nil
 }
 
-// UpdateVersioned 是 Update 的便捷变体：更新成功后把触发器自增后的版本回读进 s。
+// UpdateVersioned 更新成功后将数据库版本、更新时间和当前健康遥测回读进 s。
 func (r *SourceRepository) UpdateVersioned(ctx context.Context, q Querier, s *BookSource, expectedVersion int64) error {
 	header, err := sealSourceHeaderValue(s)
 	if err != nil {
 		return err
 	}
-	err = q.QueryRow(ctx, `
-		UPDATE book_sources SET
-			book_source_url = $3, book_source_name = $4, book_source_group = $5,
-			book_source_type = $6, enabled = $7, enabled_explore = $8, weight = $9,
-			respond_time = $10, charset = $11, concurrent_rate = $12, header = $13,
-			login_url = $14, login_check_js = $15, rules = $16, failure_count = $17,
-			last_checked_at = $18, last_success_at = $19
-		WHERE user_id = $1 AND id = $2 AND version = $20
-		RETURNING version, updated_at`,
+	err = q.QueryRow(ctx, sourceConfigUpdate+`
+		RETURNING version, updated_at, respond_time, failure_count, last_checked_at, last_success_at`,
 		s.UserID, s.ID, s.BookSourceURL, s.BookSourceName, s.BookSourceGroup,
-		s.BookSourceType, s.Enabled, s.EnabledExplore, s.Weight, s.RespondTime,
-		s.Charset, s.ConcurrentRate, header, s.LoginURL, s.LoginCheckJS, defaultJSON(s.Rules),
-		s.FailureCount, s.LastCheckedAt, s.LastSuccessAt, expectedVersion,
-	).Scan(&s.Version, &s.UpdatedAt)
+		s.BookSourceType, s.Enabled, s.EnabledExplore, s.Weight,
+		s.Charset, s.ConcurrentRate, header, s.LoginURL, s.LoginCheckJS, defaultJSON(s.Rules), expectedVersion,
+	).Scan(&s.Version, &s.UpdatedAt, &s.RespondTime, &s.FailureCount, &s.LastCheckedAt, &s.LastSuccessAt)
 	if err == pgx.ErrNoRows {
 		return ErrVersionConflict
 	}

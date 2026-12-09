@@ -17,7 +17,7 @@ import (
 	"yreader/backend/internal/repository/testutil"
 )
 
-// installTestKeyring 装配进程级测试密钥环，并在测试结束后清空。
+// installTestKeyring 装配进程级测试密钥环，并在测试结束后恢复原值。调用方和自身均不得并行。
 func installTestKeyring(t *testing.T, kids ...string) *crypto.Keyring {
 	t.Helper()
 	keys := make(map[string][]byte, len(kids))
@@ -29,8 +29,9 @@ func installTestKeyring(t *testing.T, kids ...string) *crypto.Keyring {
 	if err != nil {
 		t.Fatalf("NewKeyring: %v", err)
 	}
+	previous := crypto.DefaultKeyring()
 	crypto.SetDefaultKeyring(ring)
-	t.Cleanup(func() { crypto.SetDefaultKeyring(nil) })
+	t.Cleanup(func() { crypto.SetDefaultKeyring(previous) })
 	return ring
 }
 
@@ -260,6 +261,13 @@ func TestMigrateSourceHeadersDryRunAndResume(t *testing.T) {
 	ring := installTestKeyring(t, "k1")
 	ctx := context.Background()
 
+	peer := seedCommittedUser(t, pool)
+	peerID := seedPlainHeaderSource(t, pool, peer, "https://header.example/peer", `{"Authorization":"Bearer peer"}`)
+	before, err := MigrateSourceHeaders(ctx, pool, ring, 1000, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	ids := make([]uuid.UUID, 0, 4)
 	for i := 0; i < 4; i++ {
 		ids = append(ids, seedPlainHeaderSource(t, pool, userID,
@@ -271,8 +279,15 @@ func TestMigrateSourceHeadersDryRunAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dry-run: %v", err)
 	}
-	if dry != 4 {
-		t.Fatalf("dry-run = %d, want 4", dry)
+	if dry-before != len(ids) {
+		t.Fatalf("dry-run baseline=%d total=%d, want delta %d", before, dry, len(ids))
+	}
+	if _, encrypted, _ := rawHeader(t, pool, peerID); encrypted {
+		t.Fatal("dry-run wrote another user's synthetic header")
+	}
+	t.Logf("dry-run baseline=%d total=%d fixture delta=%d (old fixed total=4 rejects this fixture)", before, dry, dry-before)
+	if _, err := pool.Exec(ctx, "DELETE FROM book_sources WHERE id=$1 AND user_id=$2", peerID, peer); err != nil {
+		t.Fatal(err)
 	}
 	for _, id := range ids {
 		if _, hasEnvelope, _ := rawHeader(t, pool, id); hasEnvelope {

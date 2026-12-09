@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -156,9 +157,19 @@ func TestTOCFetchCacheRefreshAndVolumeNull(t *testing.T) {
 		t.Fatalf("fetch count = %d, want 1", fetches)
 	}
 
-	// 二次点查应命中 DB 缓存，不再抓取。
-	if status, _ := getChapters(t, base, token, book.ID.String(), ""); status != http.StatusOK {
-		t.Fatalf("second get status %d", status)
+	// Start from a known timestamp in the mapping and verify that a cache
+	// read preserves it. The production refresh uses TOCService's wall clock.
+	fixed := time.Date(2000, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := pool.Exec(t.Context(), "UPDATE book_source_mappings SET last_synced_at=$1 WHERE book_id=$2 AND source_id=$3", fixed, book.ID, src); err != nil {
+		t.Fatal(err)
+	}
+	status, cached := getChapters(t, base, token, book.ID.String(), "")
+	if status != http.StatusOK || cached.RefreshedAt == nil {
+		t.Fatalf("cached directory status=%d refreshed_at=%v", status, cached.RefreshedAt)
+	}
+	before, err := time.Parse(time.RFC3339Nano, *cached.RefreshedAt)
+	if err != nil || !before.Equal(fixed) {
+		t.Fatalf("cache read changed refreshed_at: %s (%v)", before, err)
 	}
 	if got := mock.Count(); got != fetches {
 		t.Fatalf("cache miss: fetch count %d -> %d", fetches, got)
@@ -172,9 +183,24 @@ func TestTOCFetchCacheRefreshAndVolumeNull(t *testing.T) {
 	if got := mock.Count(); got != fetches+1 {
 		t.Fatalf("refresh fetch count = %d, want %d", got, fetches+1)
 	}
-	if refreshed.RefreshedAt == nil {
-		t.Fatal("refreshed_at should be set after refresh")
+	if err := checkTOCRefreshTime(before, refreshed.RefreshedAt); err != nil {
+		t.Fatal(err)
 	}
+	if err := checkTOCRefreshTime(before, cached.RefreshedAt); err == nil {
+		t.Fatal("unchanged non-null refreshed_at escaped the strengthened assertion")
+	}
+	t.Logf("cached refreshed_at=%s, refreshed_at=%s; old non-null check accepts the unchanged value, new check rejects it", before, *refreshed.RefreshedAt)
+}
+
+func checkTOCRefreshTime(before time.Time, raw *string) error {
+	if raw == nil {
+		return fmt.Errorf("refreshed_at is missing")
+	}
+	after, err := time.Parse(time.RFC3339Nano, *raw)
+	if err != nil || !after.After(before) {
+		return fmt.Errorf("refreshed_at %q did not advance from %s", *raw, before)
+	}
+	return nil
 }
 
 // TestTOCPaginationCompleteAndSleep covers ordered merging and page pacing with a normal end.
@@ -184,11 +210,16 @@ func TestTOCPaginationCompleteAndSleep(t *testing.T) {
 		p2 = "https://toc2.example.com/book/1?page=2"
 		p3 = "https://toc2.example.com/book/1?page=3"
 	)
-	mock := newTOCMock(map[string]string{
-		p1: tocPage(false, []string{"/c/1", "/c/2"}, p2),
-		p2: tocPage(false, []string{"/c/3", "/c/4"}, p3),
-		p3: tocPage(false, []string{"/c/5", "/c/6"}, ""),
-	})
+	const host = "https://toc2.example.com"
+	page := func(first int, next string) string {
+		html := fmt.Sprintf(`<ul class="list"><li><a href="/c/%d">Title %d</a></li><li><a href="/c/%d">Title %d</a></li></ul>`,
+			first, first, first+1, first+1)
+		if next != "" {
+			html += fmt.Sprintf(`<a class="next" href="%s">Next</a>`, next)
+		}
+		return html
+	}
+	mock := newTOCMock(map[string]string{p1: page(1, p2), p2: page(3, p3), p3: page(5, "")})
 	var sleepCount int
 	var mu sync.Mutex
 	ts, pool := newTestServerOpt(t, mock, func(deps *api.Deps) {
@@ -219,6 +250,33 @@ func TestTOCPaginationCompleteAndSleep(t *testing.T) {
 		if it.SortOrder != i {
 			t.Fatalf("item %d sort_order = %d, want %d", i, it.SortOrder, i)
 		}
+	}
+	checkOrder := func(items []chapterItem) error {
+		for i, item := range items {
+			title, url := fmt.Sprintf("Title %d", i+1), fmt.Sprintf("%s/c/%d", host, i+1)
+			if item.Title != title || item.Url != url {
+				return fmt.Errorf("ordered chapter %d = %q %q, want %q %q", i, item.Title, item.Url, title, url)
+			}
+		}
+		return nil
+	}
+	if err := checkOrder(list.Items); err != nil {
+		t.Fatal(err)
+	}
+	swapped := slices.Clone(list.Items)
+	for i := 2; i < 4; i++ {
+		swapped[i].Title, swapped[i+2].Title = swapped[i+2].Title, swapped[i].Title
+		swapped[i].Url, swapped[i+2].Url = swapped[i+2].Url, swapped[i].Url
+	}
+	for i, item := range swapped {
+		if item.ChapterIndex == nil || *item.ChapterIndex != i || item.SortOrder != i {
+			t.Fatalf("fault fixture changed the old index assertion at slot %d", i)
+		}
+	}
+	if err := checkOrder(swapped); err == nil {
+		t.Fatal("swapped page content escaped order assertion")
+	} else {
+		t.Logf("old index checks pass after swapping pages 2 and 3; %v", err)
 	}
 	mu.Lock()
 	got := sleepCount
@@ -298,6 +356,10 @@ func TestTOCOverrideAssociationAndStale(t *testing.T) {
 	token := login(t, base, username, password)
 	s1 := seedSource(t, pool, userID, "https://toc4-s1.example.com", tocRulesJSON("ul.list li", "a@text", "a@href", "", ""))
 	s2 := seedSource(t, pool, userID, "https://toc4-s2.example.com", contentRulesJSON("ul.list li", "a@text", "a@href", "", "", "div#content@text", ""))
+	const overrideSourceName = "Wave 13 alternate source"
+	if _, err := pool.Exec(t.Context(), "UPDATE book_sources SET book_source_name=$1 WHERE user_id=$2 AND id=$3", overrideSourceName, userID, s2); err != nil {
+		t.Fatal(err)
+	}
 	_, book := createBook(t, base, token, "覆盖标记书", s1, urlS1)
 	if _, err := pool.Exec(context.Background(), `
 		INSERT INTO book_source_mappings (book_id, source_id, book_url, sync_status)
@@ -334,9 +396,11 @@ func TestTOCOverrideAssociationAndStale(t *testing.T) {
 	if ch8.OverrideStatus == nil || *ch8.OverrideStatus != "active" {
 		t.Fatalf("chapter 8 override_status = %v, want active", ch8.OverrideStatus)
 	}
-	if ch8.OverrideSourceName == nil || *ch8.OverrideSourceName != "src_https://toc4-s2.example.com" {
+	if ch8.OverrideSourceName == nil || *ch8.OverrideSourceName != overrideSourceName {
 		t.Fatalf("chapter 8 override_source_name = %v", ch8.OverrideSourceName)
 	}
+
+	t.Logf("override source name=%q, explicit fixture name differs from the original seed prefix", *ch8.OverrideSourceName)
 
 	// 预览刷新 S2（5 章）绝不应把第 8 章覆盖标记为 stale。
 	if st, _ := getChapters(t, base, token, book.ID.String(), "?source_id="+s2.String()+"&refresh=true"); st != http.StatusOK {

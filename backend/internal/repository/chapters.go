@@ -173,7 +173,7 @@ type TOCChapter struct {
 
 // ListWithOverrides 读取某源完整目录（按 sort_order 升序）并 LEFT JOIN
 // chapter_source_overrides 与 book_sources，供 ChapterList 组装覆盖字段。
-// 覆盖按 (book_id, chapter_index) 关联；卷名行 chapter_index 为 NULL 不参与关联。
+// 仅活跃源目录按 (book_id, chapter_index) 关联覆盖；卷名行 chapter_index 为 NULL 不参与关联。
 func (r *ChapterRepository) ListWithOverrides(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) ([]*TOCChapter, error) {
 	rows, err := q.Query(ctx, `SELECT `+chapterColumns+`,
 			(o.id IS NOT NULL) AS is_overridden,
@@ -185,6 +185,7 @@ func (r *ChapterRepository) ListWithOverrides(ctx context.Context, q Querier, us
 		JOIN books b ON b.id = c.book_id AND b.user_id = $1
 		LEFT JOIN chapter_source_overrides o
 			ON o.book_id = c.book_id AND o.chapter_index = c.chapter_index AND o.user_id = $1
+			AND c.source_id = b.active_source_id
 		LEFT JOIN book_sources s ON s.id = o.source_id AND s.user_id = $1
 		WHERE c.book_id = $2 AND c.source_id = $3
 		ORDER BY c.sort_order`, userID, bookID, sourceID)
