@@ -54,6 +54,7 @@ type legacyMatchTx struct {
 	progress       repository.ReadingProgress
 	windows, exact int
 	writeCalls     int
+	commitCalls    int
 }
 
 func (tx *legacyMatchTx) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -73,6 +74,8 @@ func (tx *legacyMatchTx) Query(_ context.Context, sql string, args ...any) (pgx.
 
 func (tx *legacyMatchTx) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	switch {
+	case strings.HasPrefix(sql, "SELECT active_source_id FROM books"):
+		return legacyMatchRow(func(dest ...any) error { *dest[0].(**uuid.UUID) = &tx.active; return nil })
 	case strings.Contains(sql, "FOR UPDATE"):
 		return legacyMatchRow(func(dest ...any) error { *dest[0].(*uuid.UUID) = tx.book; return nil })
 	case strings.Contains(sql, "FROM book_sources WHERE"):
@@ -136,7 +139,7 @@ func (tx *legacyMatchTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.C
 }
 
 func (tx *legacyMatchTx) Commit(context.Context) error {
-	tx.writeCalls++
+	tx.commitCalls++
 	return errors.New("unexpected commit")
 }
 
@@ -163,6 +166,7 @@ func TestLegacyChapterRelocation(t *testing.T) {
 	}{
 		{"polluted_progress", title, "n:8", title, "n:108", []legacyMatchChapter{bad, fresh}, 11, true},
 		{"polluted_source_directory", "", "", title, "n:8", []legacyMatchChapter{bad, fresh}, 11, true},
+		{"missing_progress_title_current_directory_key", "", "", title, "n:108", []legacyMatchChapter{bad, fresh}, 11, false},
 		{"correct_key", title, "n:108", title, "n:108", []legacyMatchChapter{bad, fresh}, 11, false},
 		{"old_and_new_target_keys", title, "n:8", title, "n:8", []legacyMatchChapter{bad, old}, 11, true},
 		{"ambiguous_current_title", title, "n:8", title, "n:8", []legacyMatchChapter{bad, fresh, duplicate}, -1, true},
@@ -244,24 +248,37 @@ func TestSwitchLegacyAmbiguityDoesNotWrite(t *testing.T) {
 		service := NewMappingService(nil)
 		target := "https://fixture.invalid/book"
 		result, err := service.switchInTx(context.Background(), tx, tx.user, tx.book, tx.target, &target, false)
-		if !errors.Is(err, ErrRelocationFailed) || result != nil || tx.writeCalls != 0 || tx.windows != 1 || tx.exact != 0 {
-			t.Fatalf("result=%+v err=%v writes=%d window queries=%d exact=%d", result, err, tx.writeCalls, tx.windows, tx.exact)
+		if !errors.Is(err, ErrRelocationFailed) || result != nil || tx.writeCalls != 0 || tx.commitCalls != 0 || tx.windows != 1 || tx.exact != 0 {
+			t.Fatalf("result=%+v err=%v writes=%d commits=%d window queries=%d exact=%d", result, err, tx.writeCalls, tx.commitCalls, tx.windows, tx.exact)
 		}
 	}
 }
 
 func TestSwitchLegacySourceKeyDoesNotOverrideProgressTitle(t *testing.T) {
 	rows := []legacyMatchChapter{{10, "第八章", "n:8"}, {11, "第108章", "n:108"}}
-	tx := newLegacyMatchTx(t, "第八章", "", "第一〇八章", "n:8", rows)
 	service := NewMappingService(nil)
 	target := "https://fixture.invalid/book"
-	// A preview exposes any incorrect selection without taking the write path.
-	result, err := service.switchInTx(context.Background(), tx, tx.user, tx.book, tx.target, &target, true)
-	if !errors.Is(err, ErrRelocationFailed) || result != nil {
-		t.Fatalf("preview chose %+v with error %v despite conflicting titles", result, err)
-	}
-	result, err = service.switchInTx(context.Background(), tx, tx.user, tx.book, tx.target, &target, false)
-	if !errors.Is(err, ErrRelocationFailed) || result != nil || tx.writeCalls != 0 {
-		t.Fatalf("result=%+v err=%v writes=%d, want relocation failure before any write", result, err, tx.writeCalls)
+	for _, directory := range []struct{ name, key string }{
+		{"polluted_directory_key", "n:8"},
+		{"current_directory_key", "n:108"},
+	} {
+		t.Run(directory.name, func(t *testing.T) {
+			for _, mode := range []struct {
+				name   string
+				dryRun bool
+			}{
+				{"preview", true},
+				{"commit", false},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					tx := newLegacyMatchTx(t, "第八章", "", "第一〇八章", directory.key, rows)
+					result, err := service.switchInTx(t.Context(), tx, tx.user, tx.book, tx.target, &target, mode.dryRun)
+					if !errors.Is(err, ErrRelocationFailed) || result != nil || tx.writeCalls != 0 || tx.commitCalls != 0 {
+						t.Fatalf("result=%+v err=%v writes=%d commits=%d, want relocation failure before any write", result, err, tx.writeCalls, tx.commitCalls)
+					}
+					t.Logf("relocation refused before mutation: writes=%d commits=%d", tx.writeCalls, tx.commitCalls)
+				})
+			}
+		})
 	}
 }

@@ -50,10 +50,17 @@ func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *reposi
 		if key == "" || (strings.HasPrefix(key, "n:") && strings.TrimSpace(title) == "") {
 			old, e = chapters.GetByIndex(ctx, tx, uid, book.ID, *book.ActiveSourceID, p.ChapterIndex)
 			if e == nil {
-				title = old.Title
 				if key == "" {
+					// 补取目录键前，独立核对两个原始标题的章节号。
+					if progressNumber, ok := relocationKeyNumber(textnorm.NormalizeChapter(title)); ok {
+						directoryNumber, reliable := relocationKeyNumber(textnorm.NormalizeChapter(old.Title))
+						if reliable && progressNumber != directoryNumber {
+							return nil, "", 0, 0, ErrRelocationFailed
+						}
+					}
 					key = old.NormalizedTitle
 				}
+				title = old.Title
 			} else if !errors.Is(e, repository.ErrNotFound) {
 				return nil, "", 0, 0, e
 			}
@@ -68,13 +75,6 @@ func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *reposi
 			return nil, "", 0, 0, ErrRelocationFailed
 		}
 		if storedNumber != currentNumber {
-			// 补取的旧目录键不可靠时，仍须保留进度原始标题作为独立证据。
-			if p.NormalizedTitle == "" {
-				progressNumber, ok := relocationKeyNumber(textnorm.NormalizeChapter(p.ChapterTitle))
-				if ok && progressNumber != currentNumber {
-					return nil, "", 0, 0, ErrRelocationFailed
-				}
-			}
 			if old == nil && book.ActiveSourceID != nil {
 				old, err = chapters.GetByIndex(ctx, tx, uid, book.ID, *book.ActiveSourceID, p.ChapterIndex)
 				if err != nil && !errors.Is(err, repository.ErrNotFound) {
