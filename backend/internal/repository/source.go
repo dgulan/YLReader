@@ -310,7 +310,7 @@ func sourceEditError(err error) error {
 	return err
 }
 
-// Update 以乐观锁更新书源配置，健康遥测由独立写入路径维护。
+// Update 以乐观锁更新公开可编辑的在线书源配置，健康遥测由独立写入路径维护。
 // version 由数据库触发器维护，Update 不修改 s。
 // 版本不匹配（或记录不存在）时返回 ErrVersionConflict。
 func (r *SourceRepository) Update(ctx context.Context, q Querier, s *BookSource, expectedVersion int64) error {
@@ -318,7 +318,7 @@ func (r *SourceRepository) Update(ctx context.Context, q Querier, s *BookSource,
 	if err != nil {
 		return err
 	}
-	tag, err := q.Exec(ctx, sourceConfigUpdate,
+	tag, err := q.Exec(ctx, sourceConfigUpdate+` AND book_source_type <> 3`,
 		s.UserID, s.ID, s.BookSourceURL, s.BookSourceName, s.BookSourceGroup,
 		s.BookSourceType, s.Enabled, s.EnabledExplore, s.Weight,
 		s.Charset, s.ConcurrentRate, header, s.LoginURL, s.LoginCheckJS, defaultJSON(s.Rules), expectedVersion)
@@ -360,8 +360,11 @@ func (r *SourceRepository) DetachOnlineBooksForDelete(ctx context.Context, tx pg
 	if err == pgx.ErrNoRows {
 		return ErrNotFound
 	}
-	if err != nil || virtual {
+	if err != nil {
 		return sourceDeleteLockError(err)
+	}
+	if virtual {
+		return ErrNotFound
 	}
 
 	// TOC publication also locks the source before the book. If a concurrent

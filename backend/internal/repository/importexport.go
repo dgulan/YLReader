@@ -307,9 +307,9 @@ func (r *ImportExportRepository) updateSource(ctx context.Context, q Querier, id
 }
 
 // Export 导出书源：以 rules 原始 JSON 为基底，把数据库关系列按 Legado 3.0
-// camelCase 字段名回写（关系列权威），未知键原样保留。ids 为空导出全部。
+// camelCase 字段名回写（关系列权威），未知键原样保留。ids 为空导出全部在线源。
 func (r *ImportExportRepository) Export(ctx context.Context, q Querier, userID uuid.UUID, ids []uuid.UUID) ([]json.RawMessage, error) {
-	where := "user_id = $1"
+	where := "user_id = $1 AND book_source_type <> 3"
 	args := []any{userID}
 	if len(ids) > 0 {
 		where += " AND id = ANY($2)"

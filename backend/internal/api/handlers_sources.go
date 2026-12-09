@@ -75,6 +75,10 @@ func (s *Server) CreateSource(w http.ResponseWriter, r *http.Request, _ CreateSo
 		writeError(w, r, err)
 		return
 	}
+	if invalidPublicSourceType(req.BookSourceType) {
+		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+		return
+	}
 	src := &repository.BookSource{
 		UserID:          uid,
 		BookSourceURL:   strings.TrimSpace(req.BookSourceUrl),
@@ -131,6 +135,18 @@ func (s *Server) UpdateSource(w http.ResponseWriter, r *http.Request, sourceId S
 			writeError(w, r, err)
 			return
 		}
+	}
+	if cur.BookSourceType == 3 {
+		writeError(w, r, repository.ErrNotFound)
+		return
+	}
+	if invalidPublicSourceType(req.BookSourceType) {
+		if int64(req.Version) != cur.Version {
+			writeError(w, r, repository.ErrVersionConflict)
+			return
+		}
+		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+		return
 	}
 	applySourceUpdate(cur, req)
 
@@ -352,6 +368,10 @@ func (s *Server) ExportSources(w http.ResponseWriter, r *http.Request, params Ex
 func validateSourceURL(raw string) error {
 	// 与调试接口 resolveInput 共用同一套预检，避免两条入口规则漂移。
 	return service.ValidateSourceURL(raw)
+}
+
+func invalidPublicSourceType(value *int) bool {
+	return value != nil && (*value < 0 || *value > 2)
 }
 
 func applySourceCreate(dst *repository.BookSource, req SourceCreate) {
