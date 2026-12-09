@@ -132,21 +132,17 @@ func (s *ReplaceRuleService) Update(ctx context.Context, userID, ruleID uuid.UUI
 	if err := validateReplaceRuleInput(&in); err != nil {
 		return nil, err
 	}
-	rule, err := s.repo.Get(ctx, s.pool, userID, ruleID)
-	if err != nil {
-		return nil, err
+	rule := &repository.ReplaceRule{
+		ID:          ruleID,
+		UserID:      userID,
+		Name:        in.Name,
+		GroupName:   in.GroupName,
+		Pattern:     in.Pattern,
+		Replacement: in.Replacement,
+		Scope:       in.Scope,
+		IsEnabled:   in.IsEnabled,
+		OrderIndex:  in.OrderIndex,
 	}
-	rule.Name = in.Name
-	rule.Pattern = in.Pattern
-	if in.GroupName != "" {
-		rule.GroupName = in.GroupName
-	}
-	rule.Replacement = in.Replacement
-	if in.Scope != "" {
-		rule.Scope = in.Scope
-	}
-	rule.IsEnabled = in.IsEnabled
-	rule.OrderIndex = in.OrderIndex
 	if err := s.repo.Update(ctx, s.pool, rule); err != nil {
 		return nil, err
 	}

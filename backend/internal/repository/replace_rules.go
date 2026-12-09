@@ -121,17 +121,18 @@ func (r *ReplaceRuleRepository) Get(ctx context.Context, q Querier, userID, rule
 	return item, nil
 }
 
-// Update 整体更新规则（限本用户）；未命中返回 ErrNotFound。
+// Update 更新当前用户的规则。空 GroupName 和 Scope 原子保留数据库当前值。
 func (r *ReplaceRuleRepository) Update(ctx context.Context, q Querier, rule *ReplaceRule) error {
 	row := q.QueryRow(ctx,
 		`UPDATE replace_rules
-		    SET name = $3, group_name = $4, pattern = $5, replacement = $6,
-		        scope = $7, is_enabled = $8, order_index = $9
+		    SET name = $3, group_name = COALESCE(NULLIF($4::text, ''), group_name),
+		        pattern = $5, replacement = $6,
+		        scope = COALESCE(NULLIF($7::text, ''), scope), is_enabled = $8, order_index = $9
 		  WHERE user_id = $1 AND id = $2
-		  RETURNING created_at, updated_at`,
+		  RETURNING group_name, scope, created_at, updated_at`,
 		rule.UserID, rule.ID, rule.Name, rule.GroupName, rule.Pattern, rule.Replacement,
 		rule.Scope, rule.IsEnabled, rule.OrderIndex)
-	if err := row.Scan(&rule.CreatedAt, &rule.UpdatedAt); err != nil {
+	if err := row.Scan(&rule.GroupName, &rule.Scope, &rule.CreatedAt, &rule.UpdatedAt); err != nil {
 		if isNoRows(err) {
 			return ErrNotFound
 		}
