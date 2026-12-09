@@ -86,11 +86,7 @@ func (e *Engine) evalJSBody(ctx context.Context, script, content string) (string
 	if e.sb == nil {
 		return "", sandbox.ErrRuleExecution
 	}
-	vars := map[string]any{"result": content}
-	for k, v := range e.vars {
-		vars[k] = v
-	}
-	return e.sb.Eval(ctx, script, vars)
+	return e.sb.Eval(ctx, script, e.stepVariables(content))
 }
 
 // evalJSValue 执行 JS 并返回导出后的 Go 值（用于数组/对象切分）。
@@ -98,11 +94,7 @@ func (e *Engine) evalJSValue(ctx context.Context, script, content string) (any, 
 	if e.sb == nil {
 		return nil, sandbox.ErrRuleExecution
 	}
-	vars := map[string]any{"result": content}
-	for k, v := range e.vars {
-		vars[k] = v
-	}
-	return e.sb.EvalValue(ctx, script, vars)
+	return e.sb.EvalValue(ctx, script, e.stepVariables(content))
 }
 
 // nodesFromJSValue 把 JS 导出值包装为节点列表：数组逐项，对象→NodeJSON，
@@ -345,11 +337,13 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 		mode, _ = detectMode(rule)
 	}
 
-	// NodeJSON 的纯 @js: 规则：把解析后的对象注入 result，字段可直接
-	// result.fieldName；混合规则（.x@js:...）走标准管线。
+	// A NodeJSON field starting with JS receives the decoded node in its
+	// first step. Keep the existing temporary @get binding scoped to the field.
+	var initialJSResult *any
 	if node.Kind == NodeJSON && mode == ModeJS {
 		var val any
 		if err := json.Unmarshal(node.raw, &val); err == nil {
+			initialJSResult = &val
 			prev, had := e.vars["result"]
 			e.vars["result"] = val
 			defer func() {
@@ -395,7 +389,7 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 	}
 
 	// （4）标准管线。
-	list, err := e.evalList(ctx, rule, node.Raw(), nil, htmlContent)
+	list, err := e.evalList(ctx, rule, node.Raw(), nil, htmlContent, initialJSResult)
 	if err != nil {
 		return "", err
 	}

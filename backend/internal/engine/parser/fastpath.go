@@ -17,7 +17,8 @@ import (
 // ok=false，由调用方回落 sandbox。算术语义对齐 JS Number（/ 为浮点除，% 为
 // 截断取余，+ 仅数字相加）。
 func fastPath(expr string, vars map[string]any) (string, bool) {
-	p := &fpParser{src: []rune(strings.TrimSpace(expr)), vars: vars}
+	expr = strings.TrimSpace(expr)
+	p := &fpParser{src: []rune(expr), vars: vars}
 	v, ok := p.parseExpr()
 	if !ok {
 		return "", false
@@ -25,6 +26,12 @@ func fastPath(expr string, vars map[string]any) (string, bool) {
 	p.skipSpace()
 	if p.pos != len(p.src) {
 		return "", false
+	}
+	// Only a bare string identifier that reached the numeric fast path loses
+	// its spelling. Arithmetic and rejected expressions keep their paths.
+	if value, ok := vars[expr].(string); ok && len(p.src) > 0 && isIdentStart(p.src[0]) &&
+		strings.IndexFunc(expr, func(c rune) bool { return !isIdentPart(c) }) < 0 {
+		return value, true
 	}
 	return formatNumber(v), true
 }
