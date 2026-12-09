@@ -114,6 +114,79 @@ func TestNormalizeChapterTitle(t *testing.T) {
 	}
 }
 
+func TestNormalizeAuthorDecoratedInput(t *testing.T) {
+	cases := []struct {
+		input string
+		want  string
+	}{
+		{" \ufeff作者：天蚕土豆\u200b（著） ", "天蚕土豆"},
+		{"作\u200b者：村上・春樹\x00", "村上春樹"},
+		{" 著\u00a0ＡＢＣ　著\u200b", "abc"},
+		{"〔安–徒•生〕", "安徒生"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.input, func(t *testing.T) {
+			got := NormalizeAuthor(tc.input)
+			if got != tc.want {
+				t.Errorf("NormalizeAuthor(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+			if again := NormalizeAuthor(got); again != got {
+				t.Errorf("NormalizeAuthor(%q) = %q, want stable key %q", got, again, got)
+			}
+		})
+	}
+}
+
+func TestNormalizeChapterDecoratedInput(t *testing.T) {
+	cases := []struct {
+		input string
+		clean string
+		want  string
+	}{
+		{"\ufeff第\u200b十二章　风・起\x00", "第12章 风起", "n:12:风起"},
+		{"第１２\u200b章 风起", "第十二章 风起", "n:12:风起"},
+		{"十二・风起", "第12章 风起", "n:12:风起"},
+		{"〔风–起〕", "风起", "风起"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.input, func(t *testing.T) {
+			if got := NormalizeChapter(tc.input); got != tc.want {
+				t.Errorf("NormalizeChapter(%q) = %q, want %q", tc.input, got, tc.want)
+			}
+			if got := NormalizeChapter(tc.clean); got != tc.want {
+				t.Errorf("NormalizeChapter(%q) = %q, want the same key %q", tc.clean, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeChapterChineseNumberVariants(t *testing.T) {
+	cases := []struct {
+		input    string
+		number   string
+		distinct string
+	}{
+		{"第一〇八章", "108", "8"},
+		{"第一二三章", "123", "3"},
+		{"第二零二四章", "2024", "4"},
+		{"第一百二章", "120", "102"},
+		{"第一百零二章", "102", "120"},
+		{"第一千五章", "1500", "1005"},
+		{"第一千零五章", "1005", "1500"},
+		{"第一千零二十五章", "1025", "1050"},
+		{"第九九九九章", "9999", "9"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.input, func(t *testing.T) {
+			got := NormalizeChapter(tc.input)
+			want := NormalizeChapter("第" + tc.number + "章")
+			if got != want || got == NormalizeChapter("第"+tc.distinct+"章") {
+				t.Errorf("NormalizeChapter(%q) = %q, want %q and distinct from chapter %s", tc.input, got, want, tc.distinct)
+			}
+		})
+	}
+}
+
 // TestParseChineseNumeral 直接覆盖中文数字解析边界。
 func TestParseChineseNumeral(t *testing.T) {
 	cases := []struct {
@@ -132,7 +205,8 @@ func TestParseChineseNumeral(t *testing.T) {
 		{"九千九百九十九", 9999, true},
 		{"零", 0, true},
 		{"两百", 200, true},
-		{"一万", 0, false}, // 超出上限
+		{"一〇〇〇〇", 0, false}, // 按位数字同样受上限约束
+		{"一万", 0, false},    // 超出上限
 	}
 	for _, c := range cases {
 		got, ok := parseChineseNumeral(c.in)

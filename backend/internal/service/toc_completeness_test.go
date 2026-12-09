@@ -31,6 +31,31 @@ func tocCompletePage(name, next string) string {
 func tocCompleteRules() tocRules {
 	return tocRules{ChapterList: "li", ChapterName: "a@text", ChapterUrl: "a@href", NextTocURL: "a.next@href"}
 }
+
+func TestTOCNormalizationKeepsChapterKeysDistinct(t *testing.T) {
+	const firstTitle = "第\u200b一〇八章"
+	const secondTitle = "第八章"
+	ft := &tocCompleteFetcher{page: func(_ context.Context, target string) (*fetcher.Response, error) {
+		body := tocCompletePage(firstTitle, "") + tocCompletePage(secondTitle, "")
+		return &fetcher.Response{StatusCode: 200, FinalURL: target, Body: []byte(body)}, nil
+	}}
+	s := &TOCService{ft: ft}
+	chapters, err := s.fetchTOC(context.Background(), tocCompleteRules(), "https://example.com/book")
+	if err != nil || len(chapters) != 2 || ft.calls != 1 {
+		t.Fatalf("chapters=%d requests=%d error=%v, want two chapters from one response", len(chapters), ft.calls, err)
+	}
+	for i, want := range []struct{ title, key string }{
+		{firstTitle, "n:108"},
+		{secondTitle, "n:8"},
+	} {
+		got := chapters[i]
+		if got.Title != want.title || got.NormalizedTitle != want.key || got.ChapterIndex == nil || *got.ChapterIndex != int32(i) {
+			t.Errorf("chapter %d: title=%q key=%q index=%v, want title=%q key=%q index=%d",
+				i, got.Title, got.NormalizedTitle, got.ChapterIndex, want.title, want.key, i)
+		}
+	}
+}
+
 func TestTOCIncompleteNeverReturnsPartialRows(t *testing.T) {
 	for _, kind := range []string{"network", "http", "empty", "bad chapter", "bad next", "cycle", "self fragment", "redirect cycle", "wait timeout", "canceled", "next rule"} {
 		t.Run(kind, func(t *testing.T) {
