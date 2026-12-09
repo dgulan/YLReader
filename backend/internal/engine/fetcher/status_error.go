@@ -2,7 +2,7 @@ package fetcher
 
 import "fmt"
 
-// HTTPStatusError preserves a final 5xx status without embedding target URLs,
+// HTTPStatusError preserves an upstream failure status without embedding target URLs,
 // headers or response bodies. The frozen upstream error mapping is unchanged.
 type HTTPStatusError struct{ StatusCode int }
 

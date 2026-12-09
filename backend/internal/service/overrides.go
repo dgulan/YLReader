@@ -18,7 +18,7 @@ var ErrNoMatchingSource = errors.New("service: no matching source")
 
 // OverrideService 编排单章源覆盖（Upsert / 幂等删除）。
 type OverrideService struct {
-	pool      *pgxpool.Pool
+	pool      transactionPool
 	books     *repository.BookRepository
 	sources   *repository.SourceRepository
 	overrides *repository.OverrideRepository
@@ -105,11 +105,26 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := repository.NewChapterRepository().LockTOCSource(ctx, tx, userID, src.ID, src.Version); err != nil {
+	chapters := repository.NewChapterRepository()
+	if err := chapters.LockTOCSource(ctx, tx, userID, src.ID, src.Version); err != nil {
 		return nil, nil, "", err
 	}
 	if err := s.books.Lock(ctx, tx, userID, bookID); err != nil {
 		return nil, nil, "", err
+	}
+	current, err := s.books.Get(ctx, tx, userID, bookID)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if current.ActiveSourceID == nil {
+		return nil, nil, "", fmt.Errorf("%w: book has no active catalogue", repository.ErrInvalidArgument)
+	}
+	chapter, err := chapters.GetByIndex(ctx, tx, userID, bookID, *current.ActiveSourceID, chapterIndex)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return nil, nil, "", err
+	}
+	if chapter == nil || chapter.IsVolume {
+		return nil, nil, "", fmt.Errorf("%w: chapter_index is outside the active catalogue", repository.ErrInvalidArgument)
 	}
 	ov := &repository.ChapterSourceOverride{
 		UserID:       userID,

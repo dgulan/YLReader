@@ -39,7 +39,7 @@ type ChapterListView struct {
 
 // TOCService 编排目录的抓取、差异入库与读取。
 type TOCService struct {
-	pool      *pgxpool.Pool
+	pool      transactionPool
 	books     *repository.BookRepository
 	mappings  *repository.MappingRepository
 	chapters  *repository.ChapterRepository
@@ -108,7 +108,7 @@ func (s *TOCService) GetChapters(ctx context.Context, userID, bookID uuid.UUID, 
 	if err != nil {
 		return nil, err
 	}
-	if refresh || localCount == 0 {
+	if book.BookType != repository.BookTypeLocal && (refresh || localCount == 0) {
 		if err := s.refresh(ctx, userID, book, src); err != nil {
 			return nil, err
 		}
@@ -172,6 +172,7 @@ func (s *TOCService) resolveSource(ctx context.Context, userID uuid.UUID, book *
 // refresh 抓取目标源目录并在单事务内落库。
 func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *repository.Book, src *repository.BookSource) error {
 	ctx = sourceFetchContext(ctx, src)
+	ctx = fetcher.WithResponseCharset(ctx, derefString(src.Charset))
 	bookURL, tocURL := bookURLForSource(book, src.ID, func() (*repository.BookSourceMapping, error) {
 		return s.mappings.GetBySourceID(ctx, s.pool, userID, book.ID, src.ID)
 	})
@@ -379,7 +380,7 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 			return nil, err
 		}
 		if resp.StatusCode >= 400 {
-			return nil, fmt.Errorf("%w: upstream status %d", fetcher.ErrUpstreamError, resp.StatusCode)
+			return nil, &fetcher.HTTPStatusError{StatusCode: resp.StatusCode}
 		}
 
 		base := strings.TrimSpace(resp.FinalURL)

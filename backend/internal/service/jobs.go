@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"yreader/backend/internal/engine/fetcher"
 	"yreader/backend/internal/repository"
 )
 
@@ -40,7 +41,7 @@ type CacheBookInput struct {
 
 // JobService 负责后台异步任务的创建、查询、取消与执行（full_cache / toc_refresh / chapter_prefetch / source_health）。
 type JobService struct {
-	pool     *pgxpool.Pool
+	pool     transactionPool
 	jobs     *repository.JobRepository
 	books    *repository.BookRepository
 	sources  *repository.SourceRepository
@@ -522,7 +523,7 @@ func (s *JobService) executeSourceHealth(ctx context.Context, job *repository.Jo
 	ok := ferr == nil && resp != nil && resp.StatusCode < 400
 	if !ok {
 		if ferr == nil && resp != nil {
-			ferr = fmt.Errorf("upstream status %d", resp.StatusCode)
+			ferr = &fetcher.HTTPStatusError{StatusCode: resp.StatusCode}
 		}
 		s.health.RecordFailure(job.UserID, src.ID, ferr)
 	} else {

@@ -85,7 +85,7 @@ func (r *ReplaceRuleRepository) List(ctx context.Context, q Querier, userID uuid
 		`SELECT `+replaceRuleColumns+`
 		   FROM replace_rules
 		  WHERE user_id = $1 AND ($2::boolean IS NULL OR is_enabled = $2)
-		  ORDER BY order_index ASC, created_at DESC`,
+		  ORDER BY order_index ASC, id ASC`,
 		userID, enabled)
 	if err != nil {
 		return nil, err

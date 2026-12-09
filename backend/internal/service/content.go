@@ -65,7 +65,7 @@ type cachedPayload struct {
 
 // ContentService 编排正文读取：覆盖路由 → 缓存 → 抓取 → 净化 → 前后章。
 type ContentService struct {
-	pool      *pgxpool.Pool
+	pool      transactionPool
 	books     *repository.BookRepository
 	chapters  *repository.ChapterRepository
 	sources   *repository.SourceRepository
@@ -422,8 +422,7 @@ func (s *ContentService) fetchContentWithHeaders(ctx context.Context, rules cont
 			return "", err
 		}
 		if resp.StatusCode >= 400 {
-			upstreamErr := fmt.Errorf("%w: upstream status %d", fetcher.ErrUpstreamError, resp.StatusCode)
-			return "", upstreamErr
+			return "", &fetcher.HTTPStatusError{StatusCode: resp.StatusCode}
 		}
 		base := contentPageURL(resp.FinalURL)
 		if base == "" {
