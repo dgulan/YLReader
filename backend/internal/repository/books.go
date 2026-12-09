@@ -89,22 +89,23 @@ func (r *BookRepository) FindByNormalized(ctx context.Context, q Querier, userID
 		userID, normalizedName, normalizedAuthor))
 }
 
-// UpdateActiveSource 在调用方事务内完成换源的四步流转：
+// UpdateActiveSource 在调用方事务内完成换源的原子流转：
 //
-//  1. 更新 books.active_source_id + active_book_url；
-//  2. 目标源 B 的 mapping 置为 active（不存在则新建）；
-//  3. 原源 A 的 active mapping 置为 stale（保留 URL/目录信息）；
-//  4. 其他备用源 mapping 保持不变。
+//  1. 按 (user_id, book_id) 行锁校验逻辑书归属，更新 books.active_source_id + active_book_url；
+//  2. 先将该书除目标 (newSourceID, newBookURL) 外的所有 active mapping 置为 stale
+//     （涵盖原源、同源换 URL 及历史残留 active，避免激活目标时触发 uq_mappings_one_active）；
+//  3. 将目标 (book_id, newSourceID, newBookURL) 置为 active（复用历史映射，不存在则新建）；
+//  4. 其他非 active 备用源 mapping 保持不变。
 //
-// 重要：本方法要求 q 为 pgx.Tx；传 *pgxpool.Pool 会导致四步非原子。
+// 重要：本方法要求 q 为 pgx.Tx；传 *pgxpool.Pool 会导致步骤非原子。
 // 另外，v1.1 契约 §4.6.4 规定「整本书换源需在同一事务内清空
 // chapter_source_overrides」；调用方应在同一 tx 中额外调用
 // OverrideRepository.DeleteBookOverrides。
 func (r *BookRepository) UpdateActiveSource(ctx context.Context, q Querier, userID, bookID, newSourceID uuid.UUID, newBookURL string) error {
-	// 0. 锁定并读取当前 active source，作为「原源 A」。
-	var oldSourceID *uuid.UUID
-	err := q.QueryRow(ctx, `SELECT active_source_id FROM books WHERE user_id = $1 AND id = $2 FOR UPDATE`,
-		userID, bookID).Scan(&oldSourceID)
+	// 0. 锁定并校验逻辑书归属。
+	var lockedID uuid.UUID
+	err := q.QueryRow(ctx, `SELECT id FROM books WHERE user_id = $1 AND id = $2 FOR UPDATE`,
+		userID, bookID).Scan(&lockedID)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return ErrNotFound
@@ -112,7 +113,7 @@ func (r *BookRepository) UpdateActiveSource(ctx context.Context, q Querier, user
 		return err
 	}
 
-	// 1. 更新逻辑书的活动源。
+	// 1. 更新逻辑书的活动源（保持既有 version / updated_at 触发器合同）。
 	tag, err := q.Exec(ctx, `UPDATE books SET active_source_id = $3, active_book_url = $4
 		WHERE user_id = $1 AND id = $2`, userID, bookID, newSourceID, newBookURL)
 	if err != nil {
@@ -122,7 +123,16 @@ func (r *BookRepository) UpdateActiveSource(ctx context.Context, q Querier, user
 		return ErrNotFound
 	}
 
-	// 2. 目标源 B 的 mapping 置 active（按 (book_id, source_id, book_url) 定位，不存在则新建）。
+	// 2. 先将该书所有非目标 active mapping 降级为 stale（含同源不同 URL、目标源旧 active 及残留第三源 active）；
+	//    目标 (book_id, newSourceID, newBookURL) 若已是 active 则保持不变，不误删历史映射。
+	if _, err := q.Exec(ctx, `UPDATE book_source_mappings SET sync_status = 'stale'
+		WHERE book_id = $1 AND sync_status = 'active'
+		  AND NOT (source_id = $2 AND book_url = $3)`,
+		bookID, newSourceID, newBookURL); err != nil {
+		return err
+	}
+
+	// 3. 目标映射置 active（按 (book_id, source_id, book_url) 复用历史映射，不存在则新建）。
 	tag, err = q.Exec(ctx, `UPDATE book_source_mappings SET sync_status = 'active'
 		WHERE book_id = $1 AND source_id = $2 AND book_url = $3`, bookID, newSourceID, newBookURL)
 	if err != nil {
@@ -131,15 +141,6 @@ func (r *BookRepository) UpdateActiveSource(ctx context.Context, q Querier, user
 	if tag.RowsAffected() == 0 {
 		if _, err := q.Exec(ctx, `INSERT INTO book_source_mappings (book_id, source_id, book_url, sync_status)
 			VALUES ($1, $2, $3, 'active')`, bookID, newSourceID, newBookURL); err != nil {
-			return err
-		}
-	}
-
-	// 3. 原源 A 的 active mapping 置 stale。
-	if oldSourceID != nil && *oldSourceID != newSourceID {
-		if _, err := q.Exec(ctx, `UPDATE book_source_mappings SET sync_status = 'stale'
-			WHERE book_id = $1 AND source_id = $2 AND sync_status = 'active'`,
-			bookID, *oldSourceID); err != nil {
 			return err
 		}
 	}
