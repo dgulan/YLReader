@@ -274,7 +274,7 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 			end = locs[i+1][0]
 		}
 		content := normalizeText(text[start:end])
-		if err := appendChapter(title, content, re == reVolume); err != nil {
+		if err := appendChapter(title, content, re == reVolume && content == ""); err != nil {
 			return nil, nil, err
 		}
 	}

@@ -563,7 +563,7 @@ type ImportRequest struct {
 	// ConflictMode 默认 skip。显式指定时优先于旧 overwrite 字段。
 	ConflictMode *ImportRequestConflictMode `json:"conflict_mode,omitempty"`
 
-	// Data JSON 文本（对象数组或单对象）；上限 32 MiB / 5000 条
+	// Data JSON 文本（对象数组或兼容单对象）；上限 32 MiB / 5000 条。 有效空数组 []（含 JSON 空白）作为 200 零写入空操作； 内层有效 JSON 值 null（含合法 JSON 首尾空白）、空字符串或非法 JSON 返回 400 validation_error。
 	Data   string `json:"data"`
 	DryRun *bool  `json:"dry_run,omitempty"`
 
@@ -726,11 +726,15 @@ type ReplaceRuleScope string
 
 // ReplaceRuleCreate defines model for ReplaceRuleCreate.
 type ReplaceRuleCreate struct {
-	GroupName   *string                 `json:"group_name,omitempty"`
-	IsEnabled   *bool                   `json:"is_enabled,omitempty"`
-	Name        string                  `json:"name"`
-	OrderIndex  *int                    `json:"order_index,omitempty"`
-	Pattern     string                  `json:"pattern"`
+	GroupName  *string `json:"group_name,omitempty"`
+	IsEnabled  *bool   `json:"is_enabled,omitempty"`
+	Name       string  `json:"name"`
+	OrderIndex *int    `json:"order_index,omitempty"`
+
+	// Pattern 正则匹配表达式（不可为空）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
+	Pattern string `json:"pattern"`
+
+	// Replacement 替换文本（允许空字符串，表示删除匹配内容）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
 	Replacement *string                 `json:"replacement,omitempty"`
 	Scope       *ReplaceRuleCreateScope `json:"scope,omitempty"`
 }
@@ -740,11 +744,15 @@ type ReplaceRuleCreateScope string
 
 // ReplaceRuleUpdate defines model for ReplaceRuleUpdate.
 type ReplaceRuleUpdate struct {
-	GroupName   *string                 `json:"group_name,omitempty"`
-	IsEnabled   *bool                   `json:"is_enabled,omitempty"`
-	Name        string                  `json:"name"`
-	OrderIndex  *int                    `json:"order_index,omitempty"`
-	Pattern     string                  `json:"pattern"`
+	GroupName  *string `json:"group_name,omitempty"`
+	IsEnabled  *bool   `json:"is_enabled,omitempty"`
+	Name       string  `json:"name"`
+	OrderIndex *int    `json:"order_index,omitempty"`
+
+	// Pattern 正则匹配表达式（不可为空）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
+	Pattern string `json:"pattern"`
+
+	// Replacement 替换文本（允许空字符串，表示删除匹配内容）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
 	Replacement *string                 `json:"replacement,omitempty"`
 	Scope       *ReplaceRuleUpdateScope `json:"scope,omitempty"`
 }

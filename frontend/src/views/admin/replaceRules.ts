@@ -4,10 +4,13 @@ import { ApiError, errorText, getSession, type Model } from '@/api/client'
 import { db } from '@/db/chapters'
 export type RuleDraft = Model<'ReplaceRuleCreate'>
 export const emptyRule = (): RuleDraft => ({ name: '', group_name: '默认', pattern: '', replacement: '', scope: 'content', is_enabled: true, order_index: 0 })
+const utf8Encoder = new TextEncoder()
+const utf8ByteLength = (text: string) => utf8Encoder.encode(text).length
 export function ruleInput(draft: RuleDraft): RuleDraft {
   const value = { ...draft, name: draft.name.trim(), group_name: draft.group_name.trim() || '默认' }
   if (!value.name || !value.pattern) throw new Error('规则名称和表达式不能为空')
-  for (const [text, limit] of [[value.name, 128], [value.group_name, 64], [value.pattern, 4096], [value.replacement, 4096]] as const) if (Array.from(text).length > limit) throw new Error('规则字段超过长度限制')
+  for (const [text, limit] of [[value.name, 128], [value.group_name, 64]] as const) if (Array.from(text).length > limit) throw new Error('规则字段超过长度限制')
+  if (utf8ByteLength(value.pattern) > 1024 || utf8ByteLength(value.replacement) > 1024) throw new Error('表达式和替换文本各自不能超过 1024 UTF-8 字节')
   if (!Number.isInteger(value.order_index) || value.order_index < -2147483648 || value.order_index > 2147483647) throw new Error('顺序必须是32位整数')
   return value
 }

@@ -217,7 +217,10 @@ paths:
       tags: [sources]
       operationId: importSources
       summary: 导入 Legado 书源 JSON（不执行任何规则）
-      description: 解析并导入 Legado 书源数组，按 dry_run 参数决定是否落库；不执行导入规则。
+      description: >-
+        解析并导入 Legado 书源 JSON，按 dry_run 参数决定是否落库；不执行导入规则。
+        内层 data 为合法空数组 []（含 JSON 空白）时返回 200 且各计数为零、零书源写入；
+        内层 data 为 JSON null（含 JSON 空白）、空字符串或非法 JSON 时返回 400 validation_error。
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -228,7 +231,7 @@ paths:
               $ref: '#/components/schemas/ImportRequest'
       responses:
         '200':
-          description: 导入结果（dry_run 时仅报告）
+          description: 导入结果（dry_run 时仅报告；data 为有效空数组 [] 时返回各计数为零的成功响应且零书源写入）
           content:
             application/json:
               schema:
@@ -902,7 +905,9 @@ paths:
       tags: [bookmarks]
       operationId: createBookmark
       summary: 新建书签
-      description: 为当前用户书籍保存指定章节及字符位置的书签。
+      description: >-
+        为当前用户书籍保存指定章节及字符位置的书签。
+        当目标书籍不存在或对当前调用者不可见时统一返回 400 validation_error（同类公开错误，不暴露他人书籍是否存在，零写入）。
       requestBody:
         required: true
         content:
@@ -916,6 +921,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Bookmark'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '409':
           $ref: '#/components/responses/Conflict'
 
@@ -1567,7 +1574,10 @@ components:
         data:
           type: string
           maxLength: 33554432
-          description: JSON 文本（对象数组或单对象）；上限 32 MiB / 5000 条
+          description: >-
+            JSON 文本（对象数组或兼容单对象）；上限 32 MiB / 5000 条。
+            有效空数组 []（含 JSON 空白）作为 200 零写入空操作；
+            内层有效 JSON 值 null（含合法 JSON 首尾空白）、空字符串或非法 JSON 返回 400 validation_error。
         dry_run:
           type: boolean
           default: false
@@ -2084,8 +2094,19 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 128 }
         group_name: { type: string, maxLength: 64, default: 默认 }
-        pattern: { type: string, maxLength: 4096 }
-        replacement: { type: string, maxLength: 4096, default: '' }
+        pattern:
+          type: string
+          maxLength: 1024
+          description: >-
+            正则匹配表达式（不可为空）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度），
+            由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
+        replacement:
+          type: string
+          maxLength: 1024
+          default: ''
+          description: >-
+            替换文本（允许空字符串，表示删除匹配内容）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度），
+            由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
         scope: { type: string, enum: [content, title, all], default: content }
         is_enabled: { type: boolean, default: true }
         order_index: { type: integer, default: 0 }

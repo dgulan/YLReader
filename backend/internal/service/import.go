@@ -162,7 +162,16 @@ func (s *ImportService) ImportBook(
 	originalName := name
 	explicitTitle := title != nil && strings.TrimSpace(*title) != ""
 	normName, normAuthor := textnorm.NormalizeBook(name), textnorm.NormalizeAuthor(authorName)
-	if _, ferr := s.books.FindByNormalized(ctx, s.pool, userID, normName, normAuthor); ferr == nil {
+	if found, ferr := s.books.FindByNormalized(ctx, s.pool, userID, normName, normAuthor); ferr == nil {
+		if found.FileHash != nil && *found.FileHash == fileHash {
+			return &ImportBookResult{
+				Book:         found,
+				ChapterCount: int(found.TotalChapters),
+				FileType:     fileType,
+				FileHash:     fileHash,
+				Created:      false,
+			}, nil
+		}
 		if explicitTitle {
 			return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
 		}
@@ -245,23 +254,11 @@ func (s *ImportService) ImportBook(
 			return nil, err
 		}
 
-		// 显式标题冲突 → 直接 409，不进重试。
-		if explicitTitle && errors.Is(err, repository.ErrDuplicate) {
-			s.cleanupBook(bookID)
-			return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
-		}
-
-		// ② 非显式标题的 name_author 冲突 → 重试。
+		// ② 同一文件并发双击（文件哈希唯一键优先于显式标题冲突）→ 幂等命中（200）。
 		var pgErr *pgconn.PgError
 		if errors.Is(err, repository.ErrDuplicate) && errors.As(err, &pgErr) &&
-			pgErr.Code == "23505" && pgErr.ConstraintName == "uq_books_user_name_author" {
-			continue
-		}
-
-		// ③ 同一文件并发双击 → 幂等命中（200）。
-		if errors.Is(err, repository.ErrDuplicate) && errors.As(err, &pgErr) &&
 			pgErr.Code == "23505" && pgErr.ConstraintName == "uq_books_user_file_hash" {
-			existing, _ := s.waitFileHash(ctx, userID, fileHash, 40)
+			existing, waitErr := s.waitFileHash(ctx, userID, fileHash, 40)
 			if existing != nil {
 				s.cleanupBook(bookID)
 				return &ImportBookResult{
@@ -273,7 +270,42 @@ func (s *ImportService) ImportBook(
 				}, nil
 			}
 			s.cleanupBook(bookID)
+			if waitErr != nil {
+				return nil, waitErr
+			}
 			return nil, err
+		}
+
+		// ③ name_author 唯一键冲突：显式标题时先核对同文件哈希（并发同文件同标题可能先命中该约束）；
+		// 非显式标题继续既有自动重命名重试路径。
+		if errors.Is(err, repository.ErrDuplicate) && errors.As(err, &pgErr) &&
+			pgErr.Code == "23505" && pgErr.ConstraintName == "uq_books_user_name_author" {
+			if explicitTitle {
+				existing, hashErr := s.books.GetByFileHash(ctx, s.pool, userID, fileHash)
+				if hashErr == nil && existing != nil {
+					s.cleanupBook(bookID)
+					return &ImportBookResult{
+						Book:         existing,
+						ChapterCount: int(existing.TotalChapters),
+						FileType:     fileType,
+						FileHash:     fileHash,
+						Created:      false,
+					}, nil
+				}
+				if hashErr != nil && !errors.Is(hashErr, repository.ErrNotFound) {
+					s.cleanupBook(bookID)
+					return nil, fmt.Errorf("check file hash after conflict: %w", hashErr)
+				}
+				s.cleanupBook(bookID)
+				return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
+			}
+			continue
+		}
+
+		// 显式标题的其他重复冲突 → 直接 409，不进重试。
+		if explicitTitle && errors.Is(err, repository.ErrDuplicate) {
+			s.cleanupBook(bookID)
+			return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
 		}
 
 		// ④ 其他错误（事务异常等）：清理后原样返回。

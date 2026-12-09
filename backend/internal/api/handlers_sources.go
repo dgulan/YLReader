@@ -195,7 +195,7 @@ func (s *Server) ImportSources(w http.ResponseWriter, r *http.Request, _ ImportS
 	}
 
 	sources, err := parseImportPayload(req.Data)
-	if err != nil {
+	if err != nil || sources == nil {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
