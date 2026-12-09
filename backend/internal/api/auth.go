@@ -81,11 +81,12 @@ func (s *Server) AuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		header := r.Header.Get("Authorization")
-		if !strings.HasPrefix(header, "Bearer ") {
+		scheme, credential, hasSpace := strings.Cut(header, " ")
+		if !hasSpace || !strings.EqualFold(scheme, "Bearer") {
 			writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		uid, tv, err := s.Auth.Authenticate(r.Context(), strings.TrimPrefix(header, "Bearer "))
+		uid, tv, err := s.Auth.Authenticate(r.Context(), strings.TrimLeft(credential, " "))
 		if err != nil {
 			writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
 			return

@@ -929,7 +929,10 @@ export interface components {
             items: components["schemas"]["Source"][];
         };
         ImportRequest: {
-            /** @enum {string} */
+            /**
+             * @description legado_json 和兼容别名 yreader_export 使用相同的书源 JSON 输入与解析规则。
+             * @enum {string}
+             */
             format: "legado_json" | "yreader_export";
             /** @description JSON 文本（对象数组或单对象）；上限 32 MiB / 5000 条 */
             data: string;
@@ -1084,12 +1087,13 @@ export interface components {
             latest_chapter_at?: string | null;
             /** Format: date-time */
             last_read_at?: string | null;
-            /** @description active_source_id 为空（书源被删）时为 true，前端提示换源 */
+            /** @description 书架列表派生字段。在线书缺少活跃书源时为 true，详情可省略。 */
             needs_source?: boolean;
-            /** @description 当前生效(status=active)的章节级源覆盖数量 */
+            /** @description 书架列表派生的当前生效章节覆盖数量，详情可省略。 */
             override_count?: number;
+            /** @description 无持久阅读进度时，书架列表返回 null，详情返回初始进度对象。 */
             progress?: components["schemas"]["Progress"] | null;
-            /** @description 本地书籍文件 SHA-256（十六进制，在线书为 null） */
+            /** @description 本地书详情返回持久文件的十六进制 SHA-256。本地书架项可为 null，在线书为 null。 */
             file_hash?: string | null;
             version: number;
             /** Format: date-time */
@@ -1626,7 +1630,7 @@ export interface operations {
             query?: {
                 page?: components["parameters"]["Page"];
                 page_size?: components["parameters"]["PageSize"];
-                /** @description 名称/URL 模糊搜索（走 trigram，禁止匹配 rules JSON 内部） */
+                /** @description 名称按不区分大小写的 SQL 模式做包含匹配。百分号和下划线为通配符，反斜杠参与模式转义，具体效果由后续字符和拼接后的模式决定。 以小写 http:// 或 https:// 开头的查询也执行区分大小写的 URL 前缀模式匹配。匹配限书源名称和 URL。 */
                 q?: string;
                 group?: string;
                 enabled?: boolean;

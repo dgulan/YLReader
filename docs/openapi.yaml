@@ -160,7 +160,9 @@ paths:
         - $ref: '#/components/parameters/PageSize'
         - name: q
           in: query
-          description: 名称/URL 模糊搜索（走 trigram，禁止匹配 rules JSON 内部）
+          description: >-
+            名称按不区分大小写的 SQL 模式做包含匹配。百分号和下划线为通配符，反斜杠参与模式转义，具体效果由后续字符和拼接后的模式决定。
+            以小写 http:// 或 https:// 开头的查询也执行区分大小写的 URL 前缀模式匹配。匹配限书源名称和 URL。
           schema: { type: string, maxLength: 100 }
         - name: group
           in: query
@@ -1561,6 +1563,7 @@ components:
         format:
           type: string
           enum: [legado_json, yreader_export]
+          description: legado_json 和兼容别名 yreader_export 使用相同的书源 JSON 输入与解析规则。
         data:
           type: string
           maxLength: 33554432
@@ -1773,19 +1776,20 @@ components:
         last_read_at: { type: string, format: date-time, nullable: true }
         needs_source:
           type: boolean
-          description: active_source_id 为空（书源被删）时为 true，前端提示换源
+          description: 书架列表派生字段。在线书缺少活跃书源时为 true，详情可省略。
         override_count:
           type: integer
           minimum: 0
-          description: 当前生效(status=active)的章节级源覆盖数量
+          description: 书架列表派生的当前生效章节覆盖数量，详情可省略。
         progress:
           allOf:
             - $ref: '#/components/schemas/Progress'
           nullable: true
+          description: 无持久阅读进度时，书架列表返回 null，详情返回初始进度对象。
         file_hash:
           type: string
           nullable: true
-          description: 本地书籍文件 SHA-256（十六进制，在线书为 null）
+          description: 本地书详情返回持久文件的十六进制 SHA-256。本地书架项可为 null，在线书为 null。
         version: { type: integer, minimum: 1 }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }

@@ -270,7 +270,7 @@ type Book struct {
 	CreatedAt      time.Time           `json:"created_at"`
 	CustomCoverUrl *string             `json:"custom_cover_url"`
 
-	// FileHash 本地书籍文件 SHA-256（十六进制，在线书为 null）
+	// FileHash 本地书详情返回持久文件的十六进制 SHA-256。本地书架项可为 null，在线书为 null。
 	FileHash           *string            `json:"file_hash"`
 	Id                 openapi_types.UUID `json:"id"`
 	Intro              *string            `json:"intro"`
@@ -280,13 +280,15 @@ type Book struct {
 	LatestChapterTitle *string            `json:"latest_chapter_title"`
 	Name               string             `json:"name"`
 
-	// NeedsSource active_source_id 为空（书源被删）时为 true，前端提示换源
+	// NeedsSource 书架列表派生字段。在线书缺少活跃书源时为 true，详情可省略。
 	NeedsSource      *bool   `json:"needs_source,omitempty"`
 	NormalizedAuthor *string `json:"normalized_author,omitempty"`
 	NormalizedName   *string `json:"normalized_name,omitempty"`
 
-	// OverrideCount 当前生效(status=active)的章节级源覆盖数量
-	OverrideCount *int       `json:"override_count,omitempty"`
+	// OverrideCount 书架列表派生的当前生效章节覆盖数量，详情可省略。
+	OverrideCount *int `json:"override_count,omitempty"`
+
+	// Progress 无持久阅读进度时，书架列表返回 null，详情返回初始进度对象。
 	Progress      *Progress  `json:"progress"`
 	Status        BookStatus `json:"status"`
 	TotalChapters int        `json:"total_chapters"`
@@ -562,8 +564,10 @@ type ImportRequest struct {
 	ConflictMode *ImportRequestConflictMode `json:"conflict_mode,omitempty"`
 
 	// Data JSON 文本（对象数组或单对象）；上限 32 MiB / 5000 条
-	Data      string                  `json:"data"`
-	DryRun    *bool                   `json:"dry_run,omitempty"`
+	Data   string `json:"data"`
+	DryRun *bool  `json:"dry_run,omitempty"`
+
+	// Format legado_json 和兼容别名 yreader_export 使用相同的书源 JSON 输入与解析规则。
 	Format    ImportRequestFormat     `json:"format"`
 	Overwrite *ImportRequestOverwrite `json:"overwrite,omitempty"`
 }
@@ -571,7 +575,7 @@ type ImportRequest struct {
 // ImportRequestConflictMode 默认 skip。显式指定时优先于旧 overwrite 字段。
 type ImportRequestConflictMode string
 
-// ImportRequestFormat defines model for ImportRequest.Format.
+// ImportRequestFormat legado_json 和兼容别名 yreader_export 使用相同的书源 JSON 输入与解析规则。
 type ImportRequestFormat string
 
 // ImportRequestOverwrite defines model for ImportRequest.Overwrite.
@@ -1155,7 +1159,7 @@ type ListSourcesParams struct {
 	Page     *Page     `form:"page,omitempty" json:"page,omitempty"`
 	PageSize *PageSize `form:"page_size,omitempty" json:"page_size,omitempty"`
 
-	// Q 名称/URL 模糊搜索（走 trigram，禁止匹配 rules JSON 内部）
+	// Q 名称按不区分大小写的 SQL 模式做包含匹配。百分号和下划线为通配符，反斜杠参与模式转义，具体效果由后续字符和拼接后的模式决定。 以小写 http:// 或 https:// 开头的查询也执行区分大小写的 URL 前缀模式匹配。匹配限书源名称和 URL。
 	Q       *string                `form:"q,omitempty" json:"q,omitempty"`
 	Group   *string                `form:"group,omitempty" json:"group,omitempty"`
 	Enabled *bool                  `form:"enabled,omitempty" json:"enabled,omitempty"`
