@@ -12,15 +12,16 @@ export const useUser = defineStore('user', () => {
   const signedIn = computed(() => user.value !== null)
   async function login(username: string, password: string) {
     const intent = ++loginIntent
+    let session: Awaited<ReturnType<typeof api.login>>
     try {
-      const session = await api.login(username, password)
-      if (intent !== loginIntent) return false
-      setSession(session)
-      return true
+      session = await api.login(username, password)
     } catch (error) {
       if (intent !== loginIntent) return false
       throw error
     }
+    if (intent !== loginIntent) return false
+    setSession(session)
+    return true
   }
   async function logout() {
     const prior = getSession()

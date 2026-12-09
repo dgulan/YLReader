@@ -1,4 +1,5 @@
 import type { Model } from '@/api/client'
+import { readingCacheValidity } from '@/db/chapters'
 import { canReadOffline, isOnlineSourceDomainError } from './offline'
 
 export interface ChapterRequest {
@@ -18,27 +19,28 @@ interface ChapterIO {
 export async function loadChapter(request: ChapterRequest, io: ChapterIO) {
   // Destructure before awaiting even if a caller passes a reactive object.
   const { owner, bookId, context, index, signal, refresh } = request
-  signal.throwIfAborted()
+  const check = readingCacheValidity(owner, bookId, signal)
+  check()
   let result: Model<'ChapterContent'>
   try { result = await io.fetch(bookId, index, signal, refresh) }
   catch (error) {
-    signal.throwIfAborted()
+    check()
     if (refresh || !canReadOffline(error)) throw error
     const cached = await io.read(owner, bookId, index, context).catch(() => {
-      signal.throwIfAborted()
+      check()
       throw new Error('本机章节缓存不可用，请联网后重试')
     })
-    signal.throwIfAborted()
+    check()
     if (!cached) {
       if (isOnlineSourceDomainError(error)) throw error
       throw new Error('当前章节未缓存，请联网后重试')
     }
     return { result: cached, cached: true }
   }
-  signal.throwIfAborted()
+  check()
   try { await io.write(owner, bookId, index, context, result) }
-  catch { signal.throwIfAborted(); io.cacheError() }
-  signal.throwIfAborted()
+  catch { check(); io.cacheError() }
+  check()
   return { result, cached: false }
 }
 

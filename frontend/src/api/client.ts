@@ -5,35 +5,54 @@ type Session = Model<'TokensResponse'>
 const sessionKey = 'yreader-session'
 const uncertainOwnerKey = 'yreader-refresh-uncertain-owner'
 export const sessionEvents = new EventTarget()
+let sessionGeneration = 0
+let sessionStorageInvalidated = false
+
+export function getSessionGeneration() { return sessionGeneration }
+
 export function getSession(): Session | null {
+  if (sessionStorageInvalidated) return null
   try { const value = sessionStorage.getItem(sessionKey); const parsed = value ? JSON.parse(value) as Partial<Session> : null; return parsed && typeof parsed.access_token === 'string' && typeof parsed.refresh_token === 'string' && typeof parsed.user?.id === 'string' ? parsed as Session : null } catch { return null }
 }
 export function setSession(value: Session | null) {
-  if (value) sessionStorage.setItem(sessionKey, JSON.stringify(value)); else sessionStorage.removeItem(sessionKey)
-  sessionStorage.removeItem(uncertainOwnerKey)
-  uncertainRefresh = undefined
-  sessionEvents.dispatchEvent(new Event('change'))
+  const previousOwner = getSession()?.user.id
+  try {
+    if (value) sessionStorage.setItem(sessionKey, JSON.stringify(value))
+    else sessionStorage.removeItem(sessionKey)
+    sessionStorage.removeItem(uncertainOwnerKey)
+    sessionStorageInvalidated = false
+  } catch {
+    // Storage may still contain credentials. Keep them invalid for this page.
+    sessionStorageInvalidated = true
+    if (value) throw new Error('无法保存登录状态，请重试')
+  } finally {
+    if (sessionStorageInvalidated || previousOwner !== value?.user.id) sessionGeneration++
+    uncertainRefresh = undefined
+    sessionEvents.dispatchEvent(new Event('change'))
+  }
 }
 export class ApiError extends Error {
   constructor(public status: number, public code: string, public data: unknown) { super(code) }
 }
-let refreshing: { token: string; task: Promise<void> } | undefined
+let refreshing: { generation: number; token: string; task: Promise<void> } | undefined
 let uncertainRefresh: string | undefined
 async function refresh(waitSignal?: AbortSignal) {
   waitSignal?.throwIfAborted()
   const prior = getSession()
   if (!prior) throw new ApiError(401, 'unauthorized', null)
+  const generation = sessionGeneration
+  const current = () => sessionGeneration === generation && getSession()?.refresh_token === prior.refresh_token
   let persistedUncertainty = false
   try { persistedUncertainty = sessionStorage.getItem(uncertainOwnerKey) === prior.user.id } catch { /* Runtime latch still fails closed. */ }
   if (uncertainRefresh === prior.refresh_token || persistedUncertainty) throw new ApiError(503, 'session_refresh_uncertain', null)
-  if (!refreshing || refreshing.token !== prior.refresh_token) {
-    const entry = { token: prior.refresh_token, task: Promise.resolve() }
+  if (!refreshing || refreshing.generation !== generation || refreshing.token !== prior.refresh_token) {
+    const entry = { generation, token: prior.refresh_token, task: Promise.resolve() }
     entry.task = (async () => {
-      if (!prior) throw new ApiError(401, 'unauthorized', null)
       const next = await withDeadline(async signal => {
+        if (!current()) return undefined
         const r = await fetch('/api/v1/auth/refresh', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: prior.refresh_token }) })
         signal.throwIfAborted()
-        if (getSession()?.refresh_token !== prior.refresh_token) return undefined
+        if (!current()) return undefined
         if (!r.ok) {
           if (r.status === 401) setSession(null)
           throw new ApiError(r.status, 'session_refresh_failed', null)
@@ -44,9 +63,9 @@ async function refresh(waitSignal?: AbortSignal) {
         return value
       })
       if (!next) return
-      if (getSession()?.refresh_token === prior.refresh_token) setSession(next)
+      if (current()) setSession(next)
     })().catch(error => {
-      if (getSession()?.refresh_token !== prior.refresh_token) return
+      if (!current()) return
       if (!(error instanceof ApiError && error.status >= 400 && error.status < 500)) {
         uncertainRefresh = prior.refresh_token
         try { sessionStorage.setItem(uncertainOwnerKey, prior.user.id) } catch { /* No extra credential is persisted. */ }
@@ -68,7 +87,11 @@ async function refresh(waitSignal?: AbortSignal) {
   try { await Promise.race([task, canceled]) }
   finally { waitSignal.removeEventListener('abort', abort) }
 }
-async function requestResponse(path: string, options: RequestInit, retry: boolean): Promise<Response> {
+function assertSessionGeneration(generation: number) {
+  if (generation !== sessionGeneration) throw new ApiError(401, 'unauthorized', null)
+}
+
+async function requestResponse(path: string, options: RequestInit, retry: boolean, generation = sessionGeneration): Promise<Response> {
 	path = path.trim()
 	const pathname = path.split(/[?#]/, 1)[0]!
   options.signal?.throwIfAborted()
@@ -77,17 +100,20 @@ async function requestResponse(path: string, options: RequestInit, retry: boolea
   if (before) headers.set('Authorization', `Bearer ${before.access_token}`)
   const r = await fetch(`/api/v1${path}`, { ...options, headers })
   options.signal?.throwIfAborted()
+  if (before) assertSessionGeneration(generation)
   if (r.status === 401 && before && retry && !['/auth/login', '/auth/refresh', '/auth/logout'].includes(pathname)) {
     if (getSession()?.user.id !== before.user.id) throw new ApiError(401, 'unauthorized', null)
     if (getSession()?.access_token === before.access_token) await refresh(options.signal ?? undefined)
     options.signal?.throwIfAborted()
+    assertSessionGeneration(generation)
     if (getSession()?.user.id !== before.user.id) throw new ApiError(401, 'unauthorized', null)
-    return requestResponse(path, options, false)
+    return requestResponse(path, options, false, generation)
   }
   if (!r.ok) {
     let data: { error?: { code?: string } } | null = null
     try { data = await r.json() } catch { /* A proxy may return a non-JSON error. */ }
     options.signal?.throwIfAborted()
+    if (before) assertSessionGeneration(generation)
     if (r.status === 401 && before && getSession()?.access_token === before.access_token && pathname !== '/auth/login') setSession(null)
     throw new ApiError(r.status, data?.error?.code ?? `http_${r.status}`, data)
   }
@@ -105,9 +131,14 @@ async function parseJsonResponse<T>(response: Response, signal?: AbortSignal): P
   return data
 }
 export async function request<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
-  const r = await requestResponse(path, options, retry)
-  if (r.status === 204) return undefined as T
-  return parseJsonResponse<T>(r, options.signal ?? undefined)
+  const generation = sessionGeneration
+  const authenticated = Boolean(getSession())
+  const response = await requestResponse(path, options, retry, generation)
+  if (authenticated) assertSessionGeneration(generation)
+  if (response.status === 204) return undefined as T
+  const data = await parseJsonResponse<T>(response, options.signal ?? undefined)
+  if (authenticated) assertSessionGeneration(generation)
+  return data
 }
 type SearchEvent =
   | { type: 'group'; group: Model<'SearchGroup'> }

@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie'
-import type { Model } from '@/api/client'
+import { getSessionGeneration, type Model } from '@/api/client'
 import type { ReaderPreferences, PreferencePatch } from '@/stores/readerPreferences'
 export interface CachedPreferences { owner: string; values: ReaderPreferences; pending: PreferencePatch }
 export interface CachedJob { key: string; owner: string; bookId: string; job: Model<'Job'> }
@@ -15,6 +15,21 @@ class ReaderDB extends Dexie {
   constructor() { super('yreader-offline-v1'); this.version(1).stores({ chapters: 'key, owner, [owner+bookId]', books: 'key, owner' }); this.version(2).stores({ positions: 'key, owner' }); this.version(3).stores({ preferences: 'owner' }); this.version(4).stores({ jobs: 'key, owner' }) }
 }
 export const db = new ReaderDB()
+const ownerClears = new Map<string, symbol>()
+const bookClears = new Map<string, Map<string, symbol>>()
+
+export function readingCacheValidity(owner: string, bookId: string, signal: AbortSignal) {
+  const session = getSessionGeneration()
+  const ownerClear = ownerClears.get(owner)
+  const bookClear = bookClears.get(owner)?.get(bookId)
+  return () => {
+    signal.throwIfAborted()
+    if (session !== getSessionGeneration() || ownerClear !== ownerClears.get(owner) ||
+        bookClear !== bookClears.get(owner)?.get(bookId)) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+  }
+}
 export const bookKey = (owner: string, bookId: string) => `${owner}:${bookId}`
 const chapterKey = (owner: string, bookId: string, index: number) => `${bookKey(owner, bookId)}:${index}`
 export const chapterContext = (book: Model<'Book'>) => `${book.active_source_id ?? 'none'}:${book.version}`
@@ -32,10 +47,15 @@ export async function retainWindow(owner: string, bookId: string, center: number
   await db.chapters.where('[owner+bookId]').equals([owner, bookId]).filter(c => Math.abs(c.index - center) > 2).delete()
 }
 export async function clearUserCache(owner: string) {
+  ownerClears.set(owner, Symbol())
+  bookClears.delete(owner)
   await db.transaction('rw', db.chapters, db.books, db.positions, db.preferences, db.jobs, async () => { await db.chapters.where('owner').equals(owner).delete(); await db.books.where('owner').equals(owner).delete(); await db.positions.where('owner').equals(owner).delete(); await db.preferences.delete(owner); await db.jobs.where('owner').equals(owner).delete() })
 }
 
 export async function clearBookCache(owner: string, bookId: string) {
+  const books = bookClears.get(owner) ?? new Map<string, symbol>()
+  books.set(bookId, Symbol())
+  bookClears.set(owner, books)
   await db.transaction('rw', db.chapters, db.books, db.positions, async () => {
     await db.chapters.where('[owner+bookId]').equals([owner, bookId]).delete()
     await db.books.delete(bookKey(owner, bookId)); await db.positions.delete(bookKey(owner, bookId))

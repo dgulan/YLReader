@@ -1,4 +1,5 @@
 import type { Model } from '@/api/client'
+import { readingCacheValidity } from '@/db/chapters'
 import type { CachedBook, LocalPosition } from '@/db/chapters'
 import { canReadOffline, isOnlineSourceDomainError } from './offline'
 
@@ -30,7 +31,8 @@ export interface BootstrapResult {
 /** Resolve book metadata, directory and progress without letting a recoverable TOC failure discard cached reading state. */
 export async function loadBookBootstrap(request: BootstrapRequest, io: BootstrapIO): Promise<BootstrapResult> {
   const { owner, bookId, local, signal } = request
-  signal.throwIfAborted()
+  const check = readingCacheValidity(owner, bookId, signal)
+  check()
 
   const bookRequest = io.fetchBook(bookId, signal)
   const readingRequests = Promise.allSettled([
@@ -42,18 +44,18 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
   try {
     liveBook = await bookRequest
   } catch (error) {
-    signal.throwIfAborted()
+    check()
     if (!canReadOffline(error)) throw error
     bookError = error
   }
-  signal.throwIfAborted()
+  check()
 
   if (!liveBook) {
     const cached = await io.readCachedBook(owner, bookId).catch(() => {
-      signal.throwIfAborted()
+      check()
       throw new Error('本机目录缓存不可用，请联网后重试')
     })
-    signal.throwIfAborted()
+    check()
     if (!cached || !local) {
       if (isOnlineSourceDomainError(bookError)) throw bookError
       throw new Error('尚无离线记录，请联网打开这本书')
@@ -68,7 +70,7 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
 
   io.onBookLoaded?.(liveBook)
   const [tocResult, progressResult] = await readingRequests
-  signal.throwIfAborted()
+  check()
 
   if (progressResult.status === 'rejected' && !canReadOffline(progressResult.reason)) {
     throw progressResult.reason
@@ -100,10 +102,10 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
       book: liveBook,
       toc,
     }).catch(() => undefined)
-    signal.throwIfAborted()
+    check()
   } else {
     const cached = await io.readCachedBook(owner, bookId).catch(() => undefined)
-    signal.throwIfAborted()
+    check()
     if (cached) {
       if (io.chapterContext(liveBook) !== io.chapterContext(cached.book)) {
         if (isOnlineSourceDomainError(tocResult.reason)) throw tocResult.reason
