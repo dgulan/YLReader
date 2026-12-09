@@ -19,7 +19,8 @@ export class ApiError extends Error {
 }
 let refreshing: { token: string; task: Promise<void> } | undefined
 let uncertainRefresh: string | undefined
-async function refresh() {
+async function refresh(waitSignal?: AbortSignal) {
+  waitSignal?.throwIfAborted()
   const prior = getSession()
   if (!prior) throw new ApiError(401, 'unauthorized', null)
   let persistedUncertainty = false
@@ -55,7 +56,17 @@ async function refresh() {
     }).finally(() => { if (refreshing === entry) refreshing = undefined })
     refreshing = entry
   }
-  await refreshing.task
+  const task = refreshing.task
+  if (!waitSignal) return task
+
+  let abort!: () => void
+  const canceled = new Promise<never>((_, reject) => {
+    abort = () => reject(waitSignal.reason)
+    waitSignal.addEventListener('abort', abort, { once: true })
+    if (waitSignal.aborted) abort()
+  })
+  try { await Promise.race([task, canceled]) }
+  finally { waitSignal.removeEventListener('abort', abort) }
 }
 async function requestResponse(path: string, options: RequestInit, retry: boolean): Promise<Response> {
 	path = path.trim()
@@ -68,7 +79,8 @@ async function requestResponse(path: string, options: RequestInit, retry: boolea
   options.signal?.throwIfAborted()
   if (r.status === 401 && before && retry && !['/auth/login', '/auth/refresh', '/auth/logout'].includes(pathname)) {
     if (getSession()?.user.id !== before.user.id) throw new ApiError(401, 'unauthorized', null)
-    if (getSession()?.access_token === before.access_token) await refresh()
+    if (getSession()?.access_token === before.access_token) await refresh(options.signal ?? undefined)
+    options.signal?.throwIfAborted()
     if (getSession()?.user.id !== before.user.id) throw new ApiError(401, 'unauthorized', null)
     return requestResponse(path, options, false)
   }

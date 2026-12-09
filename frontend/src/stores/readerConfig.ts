@@ -6,7 +6,9 @@ import { RequestDeadlineError, withDeadline } from '@/api/deadline'
 import { db } from '@/db/chapters'
 import { defaultPreferences, parsePreferences, type PreferencePatch, type ReaderTheme } from './readerPreferences'
 export const useReaderConfig = defineStore('readerConfig', () => {
-  const values = ref(defaultPreferences()), pending = ref<PreferencePatch>({}), loading = ref(false), saving = ref(false), error = ref('')
+  const values = ref(defaultPreferences()), pending = ref<PreferencePatch>({}), loading = ref(false), saving = ref(false)
+  const syncError = ref(''), cacheError = ref('')
+  const error = computed(() => [syncError.value, cacheError.value].filter(Boolean).join('。'))
   const theme = computed(() => values.value.theme), fontSize = computed(() => values.value.fontSize), dirty = computed(() => Object.keys(pending.value).length > 0)
   let owner: string | undefined, generation = 0, initial: Promise<void> | undefined, task: Promise<void> | undefined
   const requests = new Set<AbortController>()
@@ -14,7 +16,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
     generation++
     for (const controller of requests) controller.abort()
     requests.clear()
-    owner = undefined; initial = undefined; task = undefined; values.value = defaultPreferences(); pending.value = {}; loading.value = false; saving.value = false; error.value = ''
+    owner = undefined; initial = undefined; task = undefined; values.value = defaultPreferences(); pending.value = {}; loading.value = false; saving.value = false; syncError.value = ''; cacheError.value = ''
   }
   async function ownedRequest<T>(request: (signal: AbortSignal) => Promise<T>) {
     const controller = new AbortController()
@@ -30,16 +32,20 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   function same(token: number) { return token === generation && owner === getSession()?.user.id }
   async function cache(token: number) {
     if (!owner || !same(token)) return
-    try { await db.preferences.put({ owner, values: { ...values.value }, pending: { ...pending.value } }) }
-    catch { if (same(token)) error.value = '本机设置缓存不可用，请保持联网并重试同步' }
+    try {
+      await db.preferences.put({ owner, values: { ...values.value }, pending: { ...pending.value } })
+      if (same(token)) cacheError.value = ''
+    } catch {
+      if (same(token)) cacheError.value = '本机设置缓存不可用，请保持联网并重试同步'
+    }
   }
-  function report(e: unknown) { error.value = e instanceof RequestDeadlineError ? '阅读设置同步等待超时，本机设置已保留，请重试同步' : e instanceof TypeError ? '当前无法连接，阅读设置尚未同步' : errorText(e) }
+  function report(e: unknown) { syncError.value = e instanceof RequestDeadlineError ? (cacheError.value ? '阅读设置同步等待超时，请重试同步' : '阅读设置同步等待超时，本机设置已保留，请重试同步') : e instanceof TypeError ? '当前无法连接，阅读设置尚未同步' : errorText(e) }
   async function sync() {
     if (task) return task
     if (!owner || loading.value || !same(generation)) return
     const token = generation
     task = (async () => {
-      saving.value = true; error.value = ''
+      saving.value = true; syncError.value = ''
       try {
         await cache(token)
         while (same(token) && dirty.value) {
@@ -78,7 +84,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
         await cache(token)
       } catch (e) { if (same(token)) report(e) }
       finally { if (same(token)) loading.value = false }
-      if (same(token) && dirty.value && !error.value) await sync()
+      if (same(token) && dirty.value && !syncError.value) await sync()
     })()
     return initial
   }

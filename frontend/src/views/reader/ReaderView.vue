@@ -350,9 +350,12 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean; onCo
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     if (!current()) return false
     restoring.value = false
-    if (!loaded.cached) {
+    if (!loaded.cached && cacheOwnerActive.value && request.bookId === bookId.value &&
+        book.value && chapterContext(book.value) === request.context) {
+      // Prune the committed online chapter's window before its neighbors can stall.
+      void retainWindow(request.owner, request.bookId, i).catch(() => undefined)
       const neighbors = [i + 1, i - 1, i + 2, i - 2].filter(n => n >= 0 && n < total)
-      void preloadChapters(neighbors, signal, index => fetchChapter({ ...request, index, refresh: false })).then(() => { if (current()) return retainWindow(owner, request.bookId, i) }).catch(() => undefined)
+      void preloadChapters(neighbors, signal, index => fetchChapter({ ...request, index, refresh: false }))
     }
     return true
   } catch (e) {
