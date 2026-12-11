@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 
@@ -69,9 +70,12 @@ func toAPIJob(j *repository.Job) Job {
 		StartedAt:    j.StartedAt,
 		FinishedAt:   j.FinishedAt,
 	}
-	if j.Result != nil && len(*j.Result) > 0 {
+	if j.Result != nil && json.Valid(*j.Result) {
+		// Job.result permits arbitrary JSON properties. Do not round stored numbers.
+		dec := json.NewDecoder(bytes.NewReader(*j.Result))
+		dec.UseNumber()
 		var m map[string]any
-		if err := json.Unmarshal(*j.Result, &m); err == nil {
+		if err := dec.Decode(&m); err == nil {
 			out.Result = &m
 		}
 	}
