@@ -104,6 +104,7 @@ func decodeIfValid(raw []byte, enc encoding.Encoding) (string, bool) {
 
 // chapterScore 统计文本中分章标题的命中数，用于在 GBK/Big5 之间择优。
 func chapterScore(s string) int {
+	s = normalizeTXTLineEndings(s)
 	return len(reZhChapter.FindAllStringIndex(s, -1)) +
 		len(reZhSection.FindAllStringIndex(s, -1)) +
 		len(reVolume.FindAllStringIndex(s, -1))
@@ -132,10 +133,13 @@ func decodeUTF16(b []byte, order binary.ByteOrder) (string, error) {
 	return text.String(), nil
 }
 
+func normalizeTXTLineEndings(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+}
+
 // normalizeText 统一换行并压缩多余空行。
 func normalizeText(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
+	s = normalizeTXTLineEndings(s)
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
 		lines[i] = strings.TrimRight(line, " \t\u3000")
@@ -159,6 +163,9 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 	}
 	var warnings []string
 	pb := &parsedBook{Title: bookTitle}
+
+	// 先统一换行，让各类输入使用同一套行首/行尾规则。
+	text = normalizeTXTLineEndings(text)
 
 	// 投票顺序即平票优先级：中文章节 > 卷章结构 > 中文小节 > 英文章节 > 数字标题。
 	patterns := []txtSplitPattern{
