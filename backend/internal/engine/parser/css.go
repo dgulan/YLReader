@@ -61,7 +61,6 @@ var (
 	trailingDotIndex     = regexp.MustCompile(`\.(-?\d+)$`)
 	trailingBracketIndex = regexp.MustCompile(`\[(-?\d+)\]$`)
 	exclusionSuffix      = regexp.MustCompile(`!(-?\d+)$`)
-	starSuffix           = regexp.MustCompile(`\[\*\]`)
 )
 
 // selectElements 应用 Legado 选择器简写与单索引，返回筛选后的 Selection。
@@ -89,7 +88,7 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 		return root.Slice(0, 0)
 	}
 	// `[*]` 在部分书源中表示「全部元素」，等价于无索引。
-	base = starSuffix.ReplaceAllString(base, "")
+	base = strings.ReplaceAll(base, "[*]", "")
 	var index *int
 	if m := trailingDotIndex.FindStringSubmatch(base); m != nil {
 		n, err := strconv.Atoi(m[1])
