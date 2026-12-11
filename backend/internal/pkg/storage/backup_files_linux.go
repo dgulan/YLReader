@@ -376,7 +376,7 @@ func (s *backupLocal) NewTemp(ctx context.Context) (BackupTemp, error) {
 		unix.Unlinkat(s.fd, name, unix.AT_REMOVEDIR)
 		return nil, e
 	}
-	t := &backupTemp{backupLocal: &backupLocal{fd: fd}, parentFD: parent, name: name}
+	t := &backupTemp{backupLocal: &backupLocal{fd: fd, syncDirectory: s.syncDirectory}, parentFD: parent, name: name}
 	if e = unix.Fstat(fd, &t.identity); e != nil {
 		unix.Close(fd)
 		unix.Close(parent)
