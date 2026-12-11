@@ -23,17 +23,20 @@ const bookshelfColumns = `id, user_id, name, author, book_type, status, cover_ur
 
 func scanBookshelf(row pgx.Row) (*BookshelfEntry, error) {
 	var e BookshelfEntry
-	err := row.Scan(
+	if err := row.Scan(bookshelfScanTargets(&e)...); err != nil {
+		return nil, err
+	}
+	return &e, nil
+}
+
+func bookshelfScanTargets(e *BookshelfEntry) []any {
+	return []any{
 		&e.ID, &e.UserID, &e.Name, &e.Author, &e.BookType, &e.Status, &e.CoverURL, &e.TotalChapters,
 		&e.LatestChapterTitle, &e.LastReadAt, &e.ActiveSourceID, &e.ActiveBookURL, &e.Version, &e.CreatedAt, &e.UpdatedAt,
 		&e.NeedsSource, &e.OverrideCount, &e.ActiveSourceName,
 		&e.ProgressChapterIndex, &e.ProgressChapterTitle, &e.ProgressRatio,
 		&e.ProgressPercent, &e.ProgressUpdatedAt, &e.ProgressCharOffset, &e.ProgressVersion,
-	)
-	if err != nil {
-		return nil, err
 	}
-	return &e, nil
 }
 
 // BookshelfFilter 是 v_bookshelf 列表过滤条件。
@@ -76,10 +79,6 @@ func (f BookshelfFilter) where() (string, []any) {
 func (r *BookshelfRepository) ListPage(ctx context.Context, q Querier, userID uuid.UUID, f BookshelfFilter) ([]*BookshelfEntry, int, error) {
 	where, args := f.where()
 	all := append([]any{userID}, args...)
-	var total int
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM v_bookshelf WHERE `+where, all...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 20
@@ -88,23 +87,37 @@ func (r *BookshelfRepository) ListPage(ctx context.Context, q Querier, userID uu
 	if offset < 0 {
 		offset = 0
 	}
-	pageArgs := append(append([]any{}, all...), limit, offset)
-	rows, err := q.Query(ctx, `SELECT `+bookshelfColumns+`
-		FROM v_bookshelf WHERE `+where+`
-		ORDER BY last_read_at DESC NULLS LAST, created_at DESC, id DESC
-		LIMIT $`+strconv.Itoa(len(args)+2)+` OFFSET $`+strconv.Itoa(len(args)+3),
-		pageArgs...)
+	pageArgs := append(all, limit, offset)
+	// Both reads share one statement snapshot. Keep the total available even
+	// when the requested page is empty.
+	rows, err := q.Query(ctx, `SELECT counted.total, page.*
+		FROM (SELECT count(*) AS total FROM v_bookshelf WHERE `+where+`) counted
+		LEFT JOIN (
+			SELECT `+bookshelfColumns+`
+			FROM v_bookshelf WHERE `+where+`
+			ORDER BY last_read_at DESC NULLS LAST, created_at DESC, id DESC
+			LIMIT $`+strconv.Itoa(len(args)+2)+` OFFSET $`+strconv.Itoa(len(args)+3)+`
+		) page ON true
+		ORDER BY page.last_read_at DESC NULLS LAST, page.created_at DESC, page.id DESC`, pageArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
+	var total int
 	out := make([]*BookshelfEntry, 0, limit)
 	for rows.Next() {
-		e, err := scanBookshelf(rows)
-		if err != nil {
+		var entry BookshelfEntry
+		targets := append([]any{&total}, bookshelfScanTargets(&entry)...)
+		hasEntry := rows.RawValues()[1] != nil // page.id is non-null for a real row.
+		if !hasEntry {
+			clear(targets[1:])
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
 		}
-		out = append(out, e)
+		if hasEntry {
+			out = append(out, &entry)
+		}
 	}
 	return out, total, rows.Err()
 }
