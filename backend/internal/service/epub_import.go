@@ -94,6 +94,12 @@ func readZipByName(ctx context.Context, zr *zip.Reader, name string, budget *epu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Honor the resolved archive name before trying the legacy case-insensitive fallback.
+	for _, f := range zr.File {
+		if f.Name == name {
+			return readZipFileBounded(ctx, f, budget)
+		}
+	}
 	candidates := []string{name, strings.ToLower(name)}
 	if unesc, err := url.PathUnescape(name); err == nil {
 		candidates = append(candidates, unesc, strings.ToLower(unesc))
