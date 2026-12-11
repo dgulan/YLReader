@@ -89,6 +89,14 @@ func (m *Memory) SetEX(_ context.Context, key string, value []byte, ttl time.Dur
 	defer m.mu.Unlock()
 
 	if existing, ok := m.entries[key]; ok {
+		e := existing.Value.(*entry)
+		// At the same length, the existing entry still fits and owns its buffer.
+		if len(e.value) == len(value) {
+			copy(e.value, value)
+			e.expires = m.now().Add(ttl)
+			m.order.MoveToBack(existing)
+			return nil
+		}
 		m.removeElement(existing)
 	}
 
