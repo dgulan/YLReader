@@ -2,6 +2,7 @@ package parser
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -278,9 +279,9 @@ func combine[T any](results [][]T, op string) []T {
 		}
 		return out
 	}
-	out := make([]T, 0)
-	for _, r := range results {
-		out = append(out, r...)
+	// Sequential combination can allocate once, including for many segments.
+	if out := slices.Concat(results...); out != nil {
+		return out
 	}
-	return out
+	return []T{}
 }
