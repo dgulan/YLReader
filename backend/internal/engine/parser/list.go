@@ -241,7 +241,9 @@ func evalListNodesJSON(rule, content string) ([]RuleNode, error) {
 		}
 		var group []RuleNode
 		if res.IsArray() {
-			for _, item := range res.Array() {
+			items := res.Array()
+			group = make([]RuleNode, 0, len(items))
+			for _, item := range items {
 				group = append(group, RuleNode{Kind: NodeJSON, raw: json.RawMessage(item.Raw)})
 			}
 		} else {
