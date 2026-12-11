@@ -118,9 +118,12 @@ func (s *TOCService) GetChapters(ctx context.Context, userID, bookID uuid.UUID, 
 	if err != nil {
 		return nil, err
 	}
-	total, err := s.chapters.CountReadable(ctx, s.pool, userID, bookID, src.ID)
-	if err != nil {
-		return nil, err
+	// Keep the count in the same snapshot as the rows returned above.
+	total := 0
+	for _, item := range items {
+		if item.ChapterIndex != nil {
+			total++
+		}
 	}
 
 	var refreshedAt *time.Time
@@ -352,10 +355,10 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 	out := make([]repository.Chapter, 0, 512)
 	type chapterIdentity struct {
 		url, title, normalizedTitle string
-		vip                        bool
-		wordCount                  int32
-		publishedAt                time.Time
-		hasPublishedAt             bool
+		vip                         bool
+		wordCount                   int32
+		publishedAt                 time.Time
+		hasPublishedAt              bool
 	}
 	seen := make(map[chapterIdentity]struct{})
 	visited := make(map[string]bool, maxTOCPages)
