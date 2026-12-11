@@ -511,16 +511,14 @@ func isRule(expr string) bool {
 
 // splitReplace 按 ## 切分规则体：body##replaceRegex##replacement##first。
 func splitReplace(rule string) (body, repl, replacement string, first bool) {
-	parts := strings.Split(rule, "##")
-	body = strings.TrimSpace(parts[0])
-	if len(parts) > 1 {
-		repl = parts[1]
+	rawBody, rest, ok := strings.Cut(rule, "##")
+	body = strings.TrimSpace(rawBody)
+	if !ok {
+		return
 	}
-	if len(parts) > 2 {
-		replacement = parts[2]
-	}
-	if len(parts) > 3 {
-		first = true
+	repl, rest, ok = strings.Cut(rest, "##")
+	if ok {
+		replacement, _, first = strings.Cut(rest, "##")
 	}
 	return
 }
