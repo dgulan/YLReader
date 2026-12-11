@@ -125,15 +125,12 @@ func labelKey(s string) string {
 
 // stripZeroWidth 移除零宽字符（零宽空格、连接符、方向标记、BOM 等）。
 func stripZeroWidth(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
+	return strings.Map(func(r rune) rune {
 		if isZeroWidth(r) {
-			continue
+			return -1
 		}
-		b.WriteRune(r)
-	}
-	return b.String()
+		return r
+	}, s)
 }
 
 func isZeroWidth(r rune) bool {
