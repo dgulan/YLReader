@@ -36,6 +36,14 @@ func (n RuleNode) Text() string {
 		if n.docNode == nil {
 			return ""
 		}
+		// A single text leaf needs no intermediate copy from InnerText.
+		if n.docNode.Type == html.TextNode {
+			return strings.TrimSpace(n.docNode.Data)
+		}
+		if child := n.docNode.FirstChild; n.docNode.Type == html.ElementNode &&
+			child != nil && child.Type == html.TextNode && child.NextSibling == nil {
+			return strings.TrimSpace(child.Data)
+		}
 		return strings.TrimSpace(htmlquery.InnerText(n.docNode))
 	case NodeJSON:
 		return string(n.raw)
