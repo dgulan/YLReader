@@ -159,7 +159,7 @@ func evalListNodesCSS(rule, content string) ([]RuleNode, error) {
 		for _, part := range splitSelectorChain(seg) {
 			sel = selectElements(sel, part)
 		}
-		var group []RuleNode
+		group := make([]RuleNode, 0, len(sel.Nodes))
 		for _, n := range sel.Nodes {
 			if n != nil {
 				group = append(group, RuleNode{Kind: NodeHTML, docNode: n})
