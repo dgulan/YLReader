@@ -265,6 +265,14 @@ func evalListNodesRegex(rule, content string) ([]RuleNode, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRuleSyntax, err)
 	}
+	if re.NumSubexp() == 0 {
+		matches := re.FindAllString(content, -1)
+		out := make([]RuleNode, len(matches))
+		for i, match := range matches {
+			out[i] = RuleNode{Kind: NodeText, text: match}
+		}
+		return out, nil
+	}
 	matches := re.FindAllStringSubmatch(content, -1)
 	out := make([]RuleNode, 0, len(matches))
 	for _, m := range matches {
