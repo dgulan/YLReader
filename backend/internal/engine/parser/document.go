@@ -2,7 +2,6 @@ package parser
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
@@ -34,8 +33,16 @@ func (n RuleNode) ContentPaginationLinks() []string {
 			if label == "下一章" || label == "下章" {
 				return
 			}
-			rel := strings.Fields(strings.ToLower(link.AttrOr("rel", "")))
-			if label == "下一页" || label == "下页" || slices.Contains(rel, "next") {
+			next := label == "下一页" || label == "下页"
+			if !next {
+				for token := range strings.FieldsSeq(strings.ToLower(link.AttrOr("rel", ""))) {
+					if token == "next" {
+						next = true
+						break
+					}
+				}
+			}
+			if next {
 				links = append(links, link.AttrOr("href", ""))
 			}
 		})
