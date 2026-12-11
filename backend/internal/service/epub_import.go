@@ -239,6 +239,17 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 		case "br":
 			b.WriteString("\n")
 			return
+		case "th", "td":
+			// A compact XHTML row may have no whitespace between cells.
+			// Preserve that boundary in the plain-text reading view.
+			if n.Parent != nil && n.Parent.Data == "tr" {
+				for prev := n.PrevSibling; prev != nil; prev = prev.PrevSibling {
+					if prev.Type == html.ElementNode && (prev.Data == "th" || prev.Data == "td") {
+						b.WriteByte('\n')
+						break
+					}
+				}
+			}
 		case "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr",
 			"section", "article", "blockquote", "pre":
 			b.WriteString("\n\n")
