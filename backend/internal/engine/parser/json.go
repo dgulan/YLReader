@@ -54,6 +54,10 @@ func evalJSON(rule, content string) ([]string, error) {
 func toGJSONPath(rule string) string {
 	rule = strings.TrimSpace(rule)
 	rule = strings.TrimPrefix(strings.TrimPrefix(rule, "$"), ".")
+	// Plain member paths do not need either bracket rewrite.
+	if !strings.Contains(rule, "[") {
+		return strings.TrimPrefix(rule, ".")
+	}
 	terminalWildcard := strings.HasSuffix(rule, "[*]")
 	rule = starIndex.ReplaceAllString(rule, ".#")
 	rule = bracketIndex.ReplaceAllString(rule, ".$1")
