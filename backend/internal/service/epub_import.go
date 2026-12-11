@@ -306,6 +306,31 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// EPUB 3 uses an unlinked span in a list item to label a
+		// nested division. Keep that heading as a non-readable volume.
+		if n.Type == html.ElementNode && n.Data == "li" {
+			var label *html.Node
+			hasChildren := false
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type != html.ElementNode {
+					continue
+				}
+				if c.Data == "span" && label == nil {
+					label = c
+				}
+				if c.Data == "ol" {
+					hasChildren = true
+				}
+			}
+			if hasChildren && label != nil {
+				if title := strings.TrimSpace(textOfNode(label)); title != "" {
+					if len(entries) >= epubMaxTOCEntries {
+						return fmt.Errorf("%w: epub toc entries exceed %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
+					}
+					entries = append(entries, tocEntry{Title: title, HasChild: true})
+				}
+			}
+		}
 		if n.Type == html.ElementNode && n.Data == "a" {
 			title := strings.TrimSpace(textOfNode(n))
 			href := ""
