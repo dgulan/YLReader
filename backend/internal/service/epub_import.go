@@ -285,8 +285,13 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 	findNav = func(n *html.Node) *html.Node {
 		if n.Type == html.ElementNode && n.Data == "nav" {
 			for _, a := range n.Attr {
-				if a.Key == "epub:type" && strings.Contains(a.Val, "toc") {
-					return n
+				if a.Key != "epub:type" {
+					continue
+				}
+				for term := range strings.FieldsSeq(a.Val) {
+					if term == "toc" {
+						return n
+					}
 				}
 			}
 		}
