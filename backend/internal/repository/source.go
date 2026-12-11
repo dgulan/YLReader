@@ -24,14 +24,17 @@ const sourceColumns = `id, user_id, book_source_url, book_source_name, book_sour
 	charset, concurrent_rate, header, login_url, login_check_js, rules,
 	failure_count, last_checked_at, last_success_at, version, created_at, updated_at`
 
-func scanSource(row pgx.Row) (*BookSource, error) {
-	var s BookSource
-	err := row.Scan(
+func sourceScanTargets(s *BookSource) []any {
+	return []any{
 		&s.ID, &s.UserID, &s.BookSourceURL, &s.BookSourceName, &s.BookSourceGroup,
 		&s.BookSourceType, &s.Enabled, &s.EnabledExplore, &s.Weight, &s.RespondTime,
 		&s.Charset, &s.ConcurrentRate, &s.Header, &s.LoginURL, &s.LoginCheckJS, &s.Rules,
-		&s.FailureCount, &s.LastCheckedAt, &s.LastSuccessAt, &s.Version, &s.CreatedAt, &s.UpdatedAt,
-	)
+		&s.FailureCount, &s.LastCheckedAt, &s.LastSuccessAt, &s.Version, &s.CreatedAt, &s.UpdatedAt}
+}
+
+func scanSource(row pgx.Row) (*BookSource, error) {
+	var s BookSource
+	err := row.Scan(sourceScanTargets(&s)...)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
@@ -254,11 +257,6 @@ func (r *SourceRepository) List(ctx context.Context, q Querier, userID uuid.UUID
 		offset = 0
 	}
 
-	var total int
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM book_sources WHERE `+where, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
 	orderBy := "weight DESC, book_source_name, id"
 	switch f.Sort {
 	case "", "weight_desc":
@@ -272,20 +270,38 @@ func (r *SourceRepository) List(ctx context.Context, q Querier, userID uuid.UUID
 	}
 
 	queryArgs := append(append([]any{}, args...), limit, offset)
-	rows, err := q.Query(ctx, fmt.Sprintf(`SELECT %s FROM book_sources WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`,
-		sourceColumns, where, orderBy, n, n+1), queryArgs...)
+	// Count and page use one snapshot; retain the count even for an empty page.
+	rows, err := q.Query(ctx, fmt.Sprintf(`SELECT counted.total, page.*
+		FROM (SELECT count(*) AS total FROM book_sources WHERE %s) counted
+		LEFT JOIN (
+			SELECT %s FROM book_sources WHERE %s
+			ORDER BY %s LIMIT $%d OFFSET $%d
+		) page ON true
+		ORDER BY %s`, where, sourceColumns, where, orderBy, n, n+1, orderBy), queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 
+	var total int
 	out := make([]*BookSource, 0, limit)
 	for rows.Next() {
-		s, err := scanSource(rows)
-		if err != nil {
+		var source BookSource
+		targets := append([]any{&total}, sourceScanTargets(&source)...)
+		hasSource := rows.RawValues()[1] != nil // page.id is non-null for a real row.
+		if !hasSource {
+			clear(targets[1:])
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
 		}
-		out = append(out, s)
+		if !hasSource {
+			continue
+		}
+		if err := openSourceHeader(&source); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, &source)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
