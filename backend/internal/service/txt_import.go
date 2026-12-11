@@ -31,7 +31,7 @@ var (
 	reZhChapter = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtNum + `章[^\n]*$`)
 	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtNum + `节[^\n]*$`)
 	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第` + txtNum + `卷|卷[零一二三四五六七八九十百千\d]+)[^\n]*$`)
-	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?:Chapter|CHAPTER|Chap\.?)\s+[\dIVXivx]+[^\n]*$`)
+	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?:Chapter|CHAPTER|Chap\.?)[ \t\p{Zs}]+[\dIVXivx]+[^\n]*$`)
 	reNumTitle  = regexp.MustCompile(`(?m)^[ \t\p{Zs}]*\d+(?:[.、][ \t\p{Zs}]*|[ \t\p{Zs}]+)[^ \t\p{Zs}\r\n][^\r\n]{0,29}\r?$`)
 )
 
