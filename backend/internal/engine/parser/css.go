@@ -88,7 +88,7 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 		return root.Slice(0, 0)
 	}
 	// `[*]` 在部分书源中表示「全部元素」，等价于无索引。
-	base = strings.ReplaceAll(base, "[*]", "")
+	base = stripCSSWildcardSelectors(base)
 	var index *int
 	if m := trailingDotIndex.FindStringSubmatch(base); m != nil {
 		n, err := strconv.Atoi(m[1])
@@ -144,6 +144,51 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 		return sel.Slice(0, 0)
 	}
 	return sel.Eq(idx)
+}
+
+// stripCSSWildcardSelectors removes the Legado all-elements marker without
+// rewriting CSS strings, attribute selectors or escaped literal brackets.
+func stripCSSWildcardSelectors(s string) string {
+	if !strings.Contains(s, "[*]") {
+		return s
+	}
+	var out strings.Builder
+	start, depth := 0, 0
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '[':
+			if depth == 0 && strings.HasPrefix(s[i:], "[*]") {
+				out.WriteString(s[start:i])
+				i += 2
+				start = i + 1
+				continue
+			}
+			depth++
+		case ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	if start == 0 {
+		return s
+	}
+	out.WriteString(s[start:])
+	return out.String()
 }
 
 // findBySelector 把 Legado 选择器简写转成标准 CSS 并查找后代。
