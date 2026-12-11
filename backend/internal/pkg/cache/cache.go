@@ -76,7 +76,7 @@ func (m *Memory) Get(_ context.Context, key string) ([]byte, error) {
 		return nil, ErrMiss
 	}
 	e := elem.Value.(*entry)
-	if !e.expires.IsZero() && m.now().After(e.expires) {
+	if !e.expires.IsZero() && !m.now().Before(e.expires) {
 		m.removeElement(elem)
 		return nil, ErrMiss
 	}
@@ -120,7 +120,7 @@ func (m *Memory) SetEX(_ context.Context, key string, value []byte, ttl time.Dur
 		for elem := m.order.Front(); elem != nil; {
 			next := elem.Next()
 			e := elem.Value.(*entry)
-			if !e.expires.IsZero() && now.After(e.expires) {
+			if !e.expires.IsZero() && !now.Before(e.expires) {
 				m.removeElement(elem)
 			}
 			elem = next
