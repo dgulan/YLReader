@@ -121,7 +121,17 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 		if n < 0 {
 			n += len(sel.Nodes)
 		}
-		sel = sel.FilterFunction(func(i int, _ *goquery.Selection) bool { return i != n })
+		// Slice creates the same selection stack entry as FilterFunction.
+		// Copy only node pointers and leave the original selection unmodified.
+		filtered := sel.Slice(0, 0)
+		if n >= 0 && n < len(sel.Nodes) {
+			filtered.Nodes = make([]*html.Node, 0, len(sel.Nodes)-1)
+			filtered.Nodes = append(filtered.Nodes, sel.Nodes[:n]...)
+			filtered.Nodes = append(filtered.Nodes, sel.Nodes[n+1:]...)
+		} else {
+			filtered.Nodes = append(make([]*html.Node, 0, len(sel.Nodes)), sel.Nodes...)
+		}
+		sel = filtered
 	}
 	if index == nil {
 		return sel
