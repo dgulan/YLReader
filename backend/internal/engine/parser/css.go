@@ -269,8 +269,18 @@ func combine[T any](results [][]T, op string) []T {
 		return []T{}
 	}
 	if op == "%%" {
-		out := make([]T, 0)
-		for i := 0; i < len(results[0]); i++ {
+		n := len(results[0])
+		capHint := 0
+		for _, r := range results {
+			m := min(n, len(r))
+			if m > int(^uint(0)>>1)-capHint {
+				capHint = 0 // Keep append growth if total capacity cannot be expressed.
+				break
+			}
+			capHint += m
+		}
+		out := make([]T, 0, capHint)
+		for i := 0; i < n; i++ {
 			for _, r := range results {
 				if i < len(r) {
 					out = append(out, r[i])
