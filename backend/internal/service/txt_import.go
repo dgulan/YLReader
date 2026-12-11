@@ -25,11 +25,13 @@ import (
 const (
 	txtLead = `[\s\x{3000}]*`
 	txtNum  = `[零一二三四五六七八九十百千万\d]+`
+	// Chapter and section headings accept fullwidth digits without rewriting the title.
+	txtChapterNum = `[零一二三四五六七八九十百千万\d０-９]+`
 )
 
 var (
-	reZhChapter = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtNum + `章[^\n]*$`)
-	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtNum + `节[^\n]*$`)
+	reZhChapter = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `章[^\n]*$`)
+	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `节[^\n]*$`)
 	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第` + txtNum + `卷|卷[零一二三四五六七八九十百千\d]+)[^\n]*$`)
 	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?:Chapter|CHAPTER|Chap\.?)[ \t\p{Zs}]+(?:\d[^\n]*|[IVXivx]+(?:[^\p{L}\p{N}\p{M}\n][^\n]*)?)$`)
 	reNumTitle  = regexp.MustCompile(`(?m)^[ \t\p{Zs}]*\d+(?:[.、][ \t\p{Zs}]*|[ \t\p{Zs}]+)[^ \t\p{Zs}\r\n][^\r\n]{0,29}\r?$`)
