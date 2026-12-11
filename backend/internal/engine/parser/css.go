@@ -204,19 +204,30 @@ func getResultLast(sel *goquery.Selection, getter string) []string {
 	case "textNodes":
 		var out []string
 		for _, parent := range sel.Nodes {
+			var first string
 			var b strings.Builder
 			for child := parent.FirstChild; child != nil; child = child.NextSibling {
-				if child.Type == html.TextNode {
-					if text := strings.TrimSpace(child.Data); text != "" {
-						if b.Len() > 0 {
-							b.WriteByte('\n')
-						}
-						b.WriteString(text)
-					}
+				if child.Type != html.TextNode {
+					continue
 				}
+				text := strings.TrimSpace(child.Data)
+				if text == "" {
+					continue
+				}
+				if first == "" {
+					first = text
+					continue
+				}
+				if b.Len() == 0 {
+					b.WriteString(first)
+				}
+				b.WriteByte('\n')
+				b.WriteString(text)
 			}
 			if b.Len() > 0 {
 				out = append(out, b.String())
+			} else if first != "" {
+				out = append(out, first)
 			}
 		}
 		return out
