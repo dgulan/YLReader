@@ -54,8 +54,14 @@ func NormalizeBook(name string) string {
 
 // NormalizeAuthor 清理输入后，剥离「作者[:：]/著」前缀与末尾「著/(著)/（著）」后缀。
 func NormalizeAuthor(author string) string {
-	a := authorPrefixRe.ReplaceAllString(prepareLabel(author), "")
-	a = authorSuffixRe.ReplaceAllString(a, "")
+	a := prepareLabel(author)
+	if strings.HasPrefix(a, "作者") || strings.HasPrefix(a, "著") {
+		a = authorPrefixRe.ReplaceAllString(a, "")
+	}
+	// The suffix can only match when the literal marker is present.
+	if strings.Contains(a, "著") {
+		a = authorSuffixRe.ReplaceAllString(a, "")
+	}
 	return labelKey(a)
 }
 
