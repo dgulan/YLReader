@@ -15,6 +15,9 @@ func evalRegex(rule, content string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRuleSyntax, err)
 	}
+	if re.NumSubexp() == 0 {
+		return re.FindAllString(content, -1), nil
+	}
 	var out []string
 	for _, m := range re.FindAllStringSubmatch(content, -1) {
 		if len(m) > 1 {
