@@ -33,6 +33,20 @@ func evalCSS(rule, content string) ([]string, error) {
 			continue
 		}
 		temp := cssSegment(doc.Selection, seg)
+		// A text alternative succeeds as a group. Do not drop blank
+		// positions from a group that also has substantive text.
+		if op == "||" {
+			getter := "text"
+			if getterAt := lastTopLevelAt(seg); getterAt >= 0 {
+				getter = strings.TrimSpace(seg[getterAt+1:])
+			}
+			if (getter == "text" || getter == "ownText" || getter == "textNodes") &&
+				!slices.ContainsFunc(temp, func(value string) bool {
+					return strings.TrimSpace(value) != ""
+				}) {
+				continue
+			}
+		}
 		if len(temp) > 0 {
 			results = append(results, temp)
 			if op == "||" {
