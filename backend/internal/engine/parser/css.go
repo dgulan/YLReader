@@ -195,27 +195,30 @@ func getResultLast(sel *goquery.Selection, getter string) []string {
 		return out
 	case "textNodes":
 		var out []string
-		sel.Each(func(_ int, s *goquery.Selection) {
-			var parts []string
-			s.Contents().Each(func(_ int, n *goquery.Selection) {
-				if node := n.Get(0); node != nil && node.Type == html.TextNode {
-					if t := strings.TrimSpace(node.Data); t != "" {
-						parts = append(parts, t)
+		for _, parent := range sel.Nodes {
+			var b strings.Builder
+			for child := parent.FirstChild; child != nil; child = child.NextSibling {
+				if child.Type == html.TextNode {
+					if text := strings.TrimSpace(child.Data); text != "" {
+						if b.Len() > 0 {
+							b.WriteByte('\n')
+						}
+						b.WriteString(text)
 					}
 				}
-			})
-			if len(parts) > 0 {
-				out = append(out, strings.Join(parts, "\n"))
 			}
-		})
+			if b.Len() > 0 {
+				out = append(out, b.String())
+			}
+		}
 		return out
 	case "ownText":
 		var out []string
-		sel.Each(func(_ int, s *goquery.Selection) {
-			if t := ownText(s); t != "" {
-				out = append(out, t)
+		for _, parent := range sel.Nodes {
+			if text := ownText(parent); text != "" {
+				out = append(out, text)
 			}
-		})
+		}
 		return out
 	case "html":
 		sel = sel.Clone()
@@ -249,13 +252,13 @@ func getResultLast(sel *goquery.Selection, getter string) []string {
 }
 
 // ownText 返回元素的直接文本节点内容。
-func ownText(s *goquery.Selection) string {
+func ownText(parent *html.Node) string {
 	var b strings.Builder
-	s.Contents().Each(func(_ int, n *goquery.Selection) {
-		if node := n.Get(0); node != nil && node.Type == html.TextNode {
-			b.WriteString(node.Data)
+	for child := parent.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.TextNode {
+			b.WriteString(child.Data)
 		}
-	})
+	}
 	return strings.TrimSpace(b.String())
 }
 
