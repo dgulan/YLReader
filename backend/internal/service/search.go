@@ -519,11 +519,16 @@ func expandSearchURL(tpl, keyword string, page int) string {
 		out := strings.ReplaceAll(tpl, "{{key}}", enc)
 		return strings.ReplaceAll(out, "{{page}}", strconv.Itoa(page))
 	}
+	target, fragment, hasFragment := strings.Cut(tpl, "#")
 	sep := "?"
-	if strings.Contains(tpl, "?") {
+	if strings.Contains(target, "?") {
 		sep = "&"
 	}
-	return tpl + sep + "searchKey=" + enc + "&page=" + strconv.Itoa(page)
+	target += sep + "searchKey=" + enc + "&page=" + strconv.Itoa(page)
+	if hasFragment {
+		target += "#" + fragment
+	}
+	return target
 }
 
 // parseBookList 用解析引擎的 RuleNode 列表切分解析 bookList，再对每个节点做
