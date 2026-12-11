@@ -57,20 +57,22 @@ func (n RuleNode) OuterHTML() string {
 	if n.Kind != NodeHTML || n.docNode == nil {
 		return n.Text()
 	}
+	// Table fragments need context when parsed again. Render into the same
+	// builder as the wrappers to avoid copying the serialized fragment.
+	var prefix, suffix string
+	switch strings.ToLower(n.docNode.Data) {
+	case "tr":
+		prefix, suffix = "<table><tbody>", "</tbody></table>"
+	case "td", "th":
+		prefix, suffix = "<table><tbody><tr>", "</tr></tbody></table>"
+	}
 	var b strings.Builder
+	b.WriteString(prefix)
 	if err := html.Render(&b, n.docNode); err != nil {
 		return ""
 	}
-	out := b.String()
-	// 表格片段（tr/td/th）脱离 table 上下文后会被 HTML 解析器丢弃；
-	// 补最小上下文，保证节点内容可再次解析求值。
-	switch strings.ToLower(n.docNode.Data) {
-	case "tr":
-		return "<table><tbody>" + out + "</tbody></table>"
-	case "td", "th":
-		return "<table><tbody><tr>" + out + "</tr></tbody></table>"
-	}
-	return out
+	b.WriteString(suffix)
+	return b.String()
 }
 
 // Attr 提取属性值；属性名大小写不敏感（脏 HTML 中 HREF/Href/href 混用）。
