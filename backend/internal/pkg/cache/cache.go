@@ -88,6 +88,7 @@ func (m *Memory) SetEX(_ context.Context, key string, value []byte, ttl time.Dur
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	itemSize := int64(len(key) + len(value))
 	if existing, ok := m.entries[key]; ok {
 		e := existing.Value.(*entry)
 		// At the same length, the existing entry still fits and owns its buffer.
@@ -97,10 +98,19 @@ func (m *Memory) SetEX(_ context.Context, key string, value []byte, ttl time.Dur
 			m.order.MoveToBack(existing)
 			return nil
 		}
+		// A replacement that fits does not need the eviction path. Keep
+		// accounting exact and give the new length its own backing storage.
+		if itemSize <= m.maxBytes-(m.usedBytes-e.size) {
+			m.usedBytes += itemSize - e.size
+			e.value = append([]byte(nil), value...)
+			e.size = itemSize
+			e.expires = m.now().Add(ttl)
+			m.order.MoveToBack(existing)
+			return nil
+		}
 		m.removeElement(existing)
 	}
 
-	itemSize := int64(len(key) + len(value))
 	if itemSize > m.maxBytes {
 		return nil
 	}
