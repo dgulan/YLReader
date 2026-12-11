@@ -17,11 +17,12 @@ import (
 )
 
 func formatBoundReviewText(b backup.BoundReviewDiagnostic) string {
-	presence := "不存在"
-	if b.Present {
+	presence := "未知(" + b.Status + ")"
+	switch b.PresenceObservation {
+	case "observed_present":
 		presence = "存在"
-	} else if b.Status == "unavailable" || b.Status == "changed" {
-		presence = "未知(" + b.Status + ")"
+	case "observed_absent":
+		presence = "不存在"
 	}
 	reportStatus := b.ReportStatus
 	if reportStatus == "" {

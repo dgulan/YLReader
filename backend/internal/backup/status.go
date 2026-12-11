@@ -136,6 +136,7 @@ func DiagnoseRestoreStatus(ctx context.Context, r RestoreRecordReader, id string
 	if !statusControlBound(c) {
 		out.Status, out.Reason = "inconsistent", "control_binding_mismatch"
 		out.BoundReview = defaultBoundReviewDiagnostic("inconsistent", "control_binding_mismatch")
+		out.BoundReview.PresenceObservation = observedBoundReviewPresence(s.bound.present)
 		if s.bound.present {
 			out.BoundReview.Present = true
 		}

@@ -13,33 +13,42 @@ import (
 // BoundReviewDiagnostic reports read-only observations of behavior-account-review.json.
 // Disk visibility never confirms historical persistence or grants execution/cutover authority.
 type BoundReviewDiagnostic struct {
-	Present          bool     `json:"present"`
-	Status           string   `json:"status"`
-	Reason           string   `json:"reason"`
-	Profile          string   `json:"profile,omitempty"`
-	ReportStatus     string   `json:"report_status,omitempty"`
-	Freshness        string   `json:"freshness"`
-	ControlBinding   string   `json:"control_binding"`
-	ObservedGen      int64    `json:"observed_generation,omitempty"`
-	CurrentGen       int64    `json:"current_generation,omitempty"`
-	PendingChecks    []string `json:"pending_checks,omitempty"`
-	FailedChecks     []string `json:"failed_checks,omitempty"`
-	Registration     string   `json:"registration_state,omitempty"`
-	RegistrationBind string   `json:"registration_binding,omitempty"`
-	Persistence      string   `json:"persistence_confirmation"`
-	Execution        bool     `json:"execution_authorized"`
-	Ready            bool     `json:"ready_for_cutover"`
-	Deployment       bool     `json:"deployment_authorized"`
+	PresenceObservation string   `json:"presence_observation"`
+	Present             bool     `json:"present"`
+	Status              string   `json:"status"`
+	Reason              string   `json:"reason"`
+	Profile             string   `json:"profile,omitempty"`
+	ReportStatus        string   `json:"report_status,omitempty"`
+	Freshness           string   `json:"freshness"`
+	ControlBinding      string   `json:"control_binding"`
+	ObservedGen         int64    `json:"observed_generation,omitempty"`
+	CurrentGen          int64    `json:"current_generation,omitempty"`
+	PendingChecks       []string `json:"pending_checks,omitempty"`
+	FailedChecks        []string `json:"failed_checks,omitempty"`
+	Registration        string   `json:"registration_state,omitempty"`
+	RegistrationBind    string   `json:"registration_binding,omitempty"`
+	Persistence         string   `json:"persistence_confirmation"`
+	Execution           bool     `json:"execution_authorized"`
+	Ready               bool     `json:"ready_for_cutover"`
+	Deployment          bool     `json:"deployment_authorized"`
 }
 
 func defaultBoundReviewDiagnostic(status, reason string) BoundReviewDiagnostic {
 	return BoundReviewDiagnostic{
-		Status:         status,
-		Reason:         reason,
-		Freshness:      "not_observed",
-		ControlBinding: "not_observed",
-		Persistence:    "not_inferred",
+		PresenceObservation: "unknown",
+		Status:              status,
+		Reason:              reason,
+		Freshness:           "not_observed",
+		ControlBinding:      "not_observed",
+		Persistence:         "not_inferred",
 	}
+}
+
+func observedBoundReviewPresence(present bool) string {
+	if present {
+		return "observed_present"
+	}
+	return "observed_absent"
 }
 
 type optionalBoundReviewRead struct {
@@ -89,6 +98,7 @@ func evaluateBoundReview(
 	ledgerCheck func(boundBehaviorReview) (bool, string),
 ) BoundReviewDiagnostic {
 	out := defaultBoundReviewDiagnostic("absent", "bound_review_absent")
+	out.PresenceObservation = observedBoundReviewPresence(boundRead.present)
 	out.CurrentGen = c.op.Generation
 	out.Registration = "absent"
 	if hasReg {
