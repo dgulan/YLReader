@@ -273,14 +273,14 @@ func evalListNodesRegex(rule, content string) ([]RuleNode, error) {
 		}
 		return out, nil
 	}
-	matches := re.FindAllStringSubmatch(content, -1)
-	out := make([]RuleNode, 0, len(matches))
-	for _, m := range matches {
-		if len(m) > 1 {
-			out = append(out, RuleNode{Kind: NodeText, text: m[1]})
-		} else {
-			out = append(out, RuleNode{Kind: NodeText, text: m[0]})
+	matches := re.FindAllStringSubmatchIndex(content, -1)
+	out := make([]RuleNode, len(matches))
+	for i, m := range matches {
+		var value string
+		if m[2] >= 0 {
+			value = content[m[2]:m[3]]
 		}
+		out[i] = RuleNode{Kind: NodeText, text: value}
 	}
 	return out, nil
 }
