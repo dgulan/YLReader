@@ -37,6 +37,20 @@ func evalJSON(rule, content string) ([]string, error) {
 			continue
 		}
 		temp := jsonSegment(content, toGJSONPath(seg))
+		if op == "||" {
+			// Empty scalar text cannot satisfy a fallback, but 0 and false can.
+			// Keep the values (including positions) of a successful group.
+			hasValue := false
+			for _, value := range temp {
+				if strings.TrimSpace(value) != "" {
+					hasValue = true
+					break
+				}
+			}
+			if !hasValue {
+				continue
+			}
+		}
 		if len(temp) > 0 {
 			results = append(results, temp)
 			if op == "||" {
