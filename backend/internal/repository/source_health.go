@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -61,7 +63,14 @@ func (r *SourceHealthRepository) RecordFailure(ctx context.Context, q Querier, u
 		errorCode = "source_request_failed"
 	}
 	if len(message) > 512 {
-		message = message[:512]
+		end := 512
+		// Preserve the previous handling of messages outside the text contract.
+		if !utf8.RuneStart(message[end]) && utf8.ValidString(message) && strings.IndexByte(message, 0) < 0 {
+			for !utf8.RuneStart(message[end]) {
+				end--
+			}
+		}
+		message = message[:end]
 	}
 
 	if _, err := q.Exec(ctx, `
