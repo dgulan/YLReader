@@ -74,8 +74,9 @@ func jsonSegment(content, path string) []string {
 		return nil
 	}
 	if res.IsArray() {
-		out := make([]string, 0, len(res.Array()))
-		for _, item := range res.Array() {
+		items := res.Array()
+		out := make([]string, 0, len(items))
+		for _, item := range items {
 			out = append(out, item.String())
 		}
 		return out
