@@ -84,10 +84,16 @@ func (s *SettingsService) Patch(ctx context.Context, userID uuid.UUID, patch map
 			return nil, fmt.Errorf("set setting %q: %w", key, err)
 		}
 	}
+	// Read the response in this transaction so it represents this write,
+	// not a separate write that commits after it.
+	values, err := s.repo.ListAll(ctx, tx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list settings: %w", err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return s.Get(ctx, userID)
+	return values, nil
 }
 
 // ValidateJSONNoNUL checks JSON headed to a PostgreSQL text or JSONB write.
