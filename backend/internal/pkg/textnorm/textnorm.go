@@ -95,6 +95,10 @@ func normalizeKey(s string) string {
 	s = norm.NFKC.String(s)
 	s = stripZeroWidth(s)
 	s = strings.ToLower(s)
+	// Avoid materializing a replacement when the normalized key contains no separators.
+	if !normalizeRe.MatchString(s) {
+		return s
+	}
 	return normalizeRe.ReplaceAllString(s, "")
 }
 
