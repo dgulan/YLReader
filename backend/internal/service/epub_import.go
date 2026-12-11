@@ -239,6 +239,15 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 		case "br":
 			b.WriteString("\n")
 			return
+		case "img":
+			// In plain text, retain the author's description without loading the image.
+			for _, attr := range n.Attr {
+				if attr.Namespace == "" && attr.Key == "alt" {
+					b.WriteString(strings.TrimSpace(attr.Val))
+					break
+				}
+			}
+			return
 		case "th", "td":
 			// A compact XHTML row may have no whitespace between cells.
 			// Preserve that boundary in the plain-text reading view.
