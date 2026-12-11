@@ -21,15 +21,18 @@ const bookColumns = `id, user_id, book_type, normalized_name, normalized_author,
 	active_book_url, total_chapters, latest_chapter_title, latest_chapter_at, last_read_at,
 	version, created_at, updated_at, file_hash`
 
-func scanBook(row pgx.Row) (*Book, error) {
-	var b Book
-	err := row.Scan(
+func bookScanDest(b *Book) []any {
+	return []any{
 		&b.ID, &b.UserID, &b.BookType, &b.NormalizedName, &b.NormalizedAuthor, &b.Name, &b.Author,
 		&b.CoverURL, &b.CustomCoverURL, &b.Intro, &b.Kind, &b.WordCount, &b.Status, &b.ActiveSourceID,
 		&b.ActiveBookURL, &b.TotalChapters, &b.LatestChapterTitle, &b.LatestChapterAt, &b.LastReadAt,
 		&b.Version, &b.CreatedAt, &b.UpdatedAt, &b.FileHash,
-	)
-	if err != nil {
+	}
+}
+
+func scanBook(row pgx.Row) (*Book, error) {
+	var b Book
+	if err := row.Scan(bookScanDest(&b)...); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -80,6 +83,40 @@ func (r *BookRepository) GetByFileHash(ctx context.Context, q Querier, userID uu
 func (r *BookRepository) Get(ctx context.Context, q Querier, userID, bookID uuid.UUID) (*Book, error) {
 	return scanBook(q.QueryRow(ctx, `SELECT `+bookColumns+`
 		FROM books WHERE user_id = $1 AND id = $2`, userID, bookID))
+}
+
+// GetWithProgress reads book detail and progress in one database snapshot.
+func (r *BookRepository) GetWithProgress(ctx context.Context, q Querier, userID, bookID uuid.UUID) (*Book, *ReadingProgress, error) {
+	var b Book
+	p := &ReadingProgress{UserID: userID, BookID: bookID}
+	var progressID *uuid.UUID
+	var client, server *time.Time
+	err := q.QueryRow(ctx, `SELECT b.*, p.id,
+		COALESCE(p.chapter_index, 0), COALESCE(p.char_offset, 0),
+		COALESCE(p.chapter_title, ''), COALESCE(p.normalized_title, ''),
+		COALESCE(p.chapter_ratio, 0)::float8, COALESCE(p.progress_percent, 0)::float8,
+		p.client_updated_at, p.server_updated_at, COALESCE(p.version, 1), p.device_id
+		FROM (SELECT `+bookColumns+` FROM books WHERE user_id = $1 AND id = $2) b
+		LEFT JOIN reading_progress p ON p.user_id = b.user_id AND p.book_id = b.id`, userID, bookID).
+		Scan(append(bookScanDest(&b), &progressID, &p.ChapterIndex, &p.CharOffset,
+			&p.ChapterTitle, &p.NormalizedTitle, &p.ChapterRatio, &p.ProgressPercent,
+			&client, &server, &p.Version, &p.DeviceID)...)
+	if err == pgx.ErrNoRows {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if progressID != nil {
+		p.ID = *progressID
+	}
+	if client != nil {
+		p.ClientUpdatedAt = *client
+	}
+	if server != nil {
+		p.ServerUpdatedAt = *server
+	}
+	return &b, p, nil
 }
 
 // FindByNormalized 按 (user_id, normalized_name, normalized_author) 读取逻辑书。

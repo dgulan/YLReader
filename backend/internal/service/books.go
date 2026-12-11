@@ -38,7 +38,6 @@ type BookService struct {
 	books    *repository.BookRepository
 	mappings *repository.MappingRepository
 	shelf    *repository.BookshelfRepository
-	progress *repository.ProgressRepository
 	sources  *repository.SourceRepository
 	storage  storage.Provider
 	log      *slog.Logger
@@ -56,7 +55,6 @@ func NewBookService(pool *pgxpool.Pool, st storage.Provider, log *slog.Logger) *
 		books:    repository.NewBookRepository(),
 		mappings: repository.NewMappingRepository(),
 		shelf:    repository.NewBookshelfRepository(),
-		progress: repository.NewProgressRepository(),
 		sources:  repository.NewSourceRepository(),
 		storage:  st,
 		log:      log,
@@ -78,15 +76,7 @@ func (s *BookService) ShelfList(ctx context.Context, userID uuid.UUID, f reposit
 
 // Get 读取书籍详情并附带进度（无进度记录时 Progress 为 0 值）。
 func (s *BookService) Get(ctx context.Context, userID, bookID uuid.UUID) (*repository.Book, *repository.ReadingProgress, error) {
-	b, err := s.books.Get(ctx, s.pool, userID, bookID)
-	if err != nil {
-		return nil, nil, err
-	}
-	p, err := s.progress.Get(ctx, s.pool, userID, bookID)
-	if err != nil {
-		return nil, nil, err
-	}
-	return b, p, nil
+	return s.books.GetWithProgress(ctx, s.pool, userID, bookID)
 }
 
 // RefreshIntro fills an empty online-book introduction without overwriting an edit or a source switch.
