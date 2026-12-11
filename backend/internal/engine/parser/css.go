@@ -187,11 +187,19 @@ func getResultLast(sel *goquery.Selection, getter string) []string {
 	switch getter {
 	case "text":
 		var out []string
-		sel.Each(func(_ int, s *goquery.Selection) {
-			if t := s.Text(); t != "" {
-				out = append(out, t)
+		for i, node := range sel.Nodes {
+			var text string
+			if child := node.FirstChild; node.Type == html.ElementNode &&
+				child != nil && child.Type == html.TextNode && child.NextSibling == nil && child.FirstChild == nil {
+				text = child.Data
+			} else {
+				one := goquery.Selection{Nodes: sel.Nodes[i : i+1]}
+				text = one.Text()
 			}
-		})
+			if text != "" {
+				out = append(out, text)
+			}
+		}
 		return out
 	case "textNodes":
 		var out []string
