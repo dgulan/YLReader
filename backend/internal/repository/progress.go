@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -42,6 +43,39 @@ func (r *ProgressRepository) Get(ctx context.Context, q Querier, userID, bookID 
 		return &ReadingProgress{UserID: userID, BookID: bookID, Version: 1}, nil
 	}
 	return p, err
+}
+
+// GetForExistingBook reads ownership and saved progress in the same database snapshot.
+func (r *ProgressRepository) GetForExistingBook(ctx context.Context, q Querier, userID, bookID uuid.UUID) (*ReadingProgress, error) {
+	p := &ReadingProgress{UserID: userID, BookID: bookID}
+	var id *uuid.UUID
+	var client, server *time.Time
+	err := q.QueryRow(ctx, `SELECT p.id,
+		COALESCE(p.chapter_index, 0), COALESCE(p.char_offset, 0),
+		COALESCE(p.chapter_title, ''), COALESCE(p.normalized_title, ''),
+		COALESCE(p.chapter_ratio, 0)::float8, COALESCE(p.progress_percent, 0)::float8,
+		p.client_updated_at, p.server_updated_at, COALESCE(p.version, 1), p.device_id
+		FROM books b
+		LEFT JOIN reading_progress p ON p.user_id = b.user_id AND p.book_id = b.id
+		WHERE b.user_id = $1 AND b.id = $2`, userID, bookID).Scan(
+		&id, &p.ChapterIndex, &p.CharOffset, &p.ChapterTitle, &p.NormalizedTitle,
+		&p.ChapterRatio, &p.ProgressPercent, &client, &server, &p.Version, &p.DeviceID)
+	if err == pgx.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if id != nil {
+		p.ID = *id
+	}
+	if client != nil {
+		p.ClientUpdatedAt = *client
+	}
+	if server != nil {
+		p.ServerUpdatedAt = *server
+	}
+	return p, nil
 }
 
 // Update 以乐观锁更新已有阅读进度：

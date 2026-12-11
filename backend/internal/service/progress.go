@@ -28,10 +28,7 @@ func NewProgressService(pool *pgxpool.Pool) *ProgressService {
 
 // Get 读取进度：书籍不存在 → ErrNotFound(404)；无进度记录 → 0 值 + Version=1（200，不得 404）。
 func (s *ProgressService) Get(ctx context.Context, userID, bookID uuid.UUID) (*repository.ReadingProgress, error) {
-	if _, err := s.books.Get(ctx, s.pool, userID, bookID); err != nil {
-		return nil, err
-	}
-	return s.progress.Get(ctx, s.pool, userID, bookID)
+	return s.progress.GetForExistingBook(ctx, s.pool, userID, bookID)
 }
 
 // Update 按 expectedVersion 乐观锁推进进度，并在同一事务内刷新 last_read_at。
