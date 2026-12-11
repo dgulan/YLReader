@@ -29,9 +29,6 @@ var authorPrefixRe = regexp.MustCompile(`^(?:作者|著)[[:space:]]*[:：]?`)
 // 并额外覆盖括号形式（著）/（著）（SQL 版不处理括号，Go 版为超集）。
 var authorSuffixRe = regexp.MustCompile(`[[:space:]]*(?:[（(][[:space:]]*著[[:space:]]*[)）]|著)[[:space:]]*$`)
 
-// leadMarkerRe 去除章节号后的可选「章/节/回/话/卷/篇/集」标记（含前导空白）。
-var leadMarkerRe = regexp.MustCompile(`^[[:space:]]*(?:章|节|回|话|卷|篇|集)?`)
-
 // 中文数字：数字位与单位（十/百/千）。万/亿 超出「九千九百九十九」上限，识别但不解析。
 var cnDigit = map[rune]int{
 	'零': 0, '〇': 0,
@@ -239,8 +236,19 @@ func isPureNumeralTitle(runes []rune, i, j int) bool {
 
 // cleanChapterTitle 去掉章节号后的可选章节标记，再归一化剩余文本。
 func cleanChapterTitle(runes []rune, numEnd int) string {
-	rest := leadMarkerRe.ReplaceAllString(string(runes[numEnd:]), "")
-	return labelKey(rest)
+	// Match Go regexp's POSIX space class [\t\n\v\f\r ] before at most one unit.
+	for numEnd < len(runes) {
+		switch runes[numEnd] {
+		case '\t', '\n', '\v', '\f', '\r', ' ':
+			numEnd++
+			continue
+		}
+		break
+	}
+	if numEnd < len(runes) && isChapterUnit(runes[numEnd]) {
+		numEnd++
+	}
+	return labelKey(string(runes[numEnd:]))
 }
 
 func isArabicDigit(r rune) bool {
