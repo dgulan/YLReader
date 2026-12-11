@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/antchfx/htmlquery"
+	"golang.org/x/net/html"
 
 	"yreader/backend/internal/engine/sandbox"
 )
@@ -39,7 +40,7 @@ func evalXPath(rule, content string) ([]string, error) {
 		for _, n := range nodes {
 			// Indentation alone cannot make an alternative succeed. Preserve
 			// the original spacing of values returned to the caller.
-			if s := htmlquery.InnerText(n); s != "" && (op != "||" || strings.TrimSpace(s) != "") {
+			if s := xpathValueText(n); s != "" && (op != "||" || strings.TrimSpace(s) != "") {
 				temp = append(temp, s)
 			}
 		}
@@ -51,4 +52,16 @@ func evalXPath(rule, content string) ([]string, error) {
 		}
 	}
 	return combine(results, op), nil
+}
+
+// xpathValueText keeps InnerText's exact spacing and falls back for mixed subtrees.
+func xpathValueText(n *html.Node) string {
+	if n.Type == html.TextNode {
+		return n.Data
+	}
+	if child := n.FirstChild; n.Type == html.ElementNode &&
+		child != nil && child.Type == html.TextNode && child.NextSibling == nil {
+		return child.Data
+	}
+	return htmlquery.InnerText(n)
 }
