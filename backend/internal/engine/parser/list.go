@@ -289,13 +289,41 @@ func (e *Engine) EvalContent(ctx context.Context, node RuleNode, rule string) (s
 }
 
 func joinContent(list []string) string {
-	paragraphs := make([]string, 0, len(list))
+	// Avoid collecting a second slice just to trim and skip empty paragraphs.
+	const maxInt = int(^uint(0) >> 1)
+	var first string
+	var size, count int
+	for _, paragraph := range list {
+		paragraph = strings.TrimSpace(paragraph)
+		if paragraph == "" {
+			continue
+		}
+		sep := 0
+		if count == 0 {
+			first = paragraph
+		} else {
+			sep = 1
+		}
+		if size > maxInt-len(paragraph)-sep {
+			panic("strings: Join output length overflow")
+		}
+		size += len(paragraph) + sep
+		count++
+	}
+	if count < 2 {
+		return first
+	}
+	var b strings.Builder
+	b.Grow(size)
 	for _, paragraph := range list {
 		if paragraph = strings.TrimSpace(paragraph); paragraph != "" {
-			paragraphs = append(paragraphs, paragraph)
+			if b.Len() != 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(paragraph)
 		}
 	}
-	return strings.Join(paragraphs, "\n")
+	return b.String()
 }
 
 func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, combine func([]string) string, htmlContent bool) (string, error) {
