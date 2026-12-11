@@ -9,7 +9,6 @@
 package textnorm
 
 import (
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -77,10 +76,12 @@ func NormalizeChapter(title string) string {
 		return labelKey(title)
 	}
 	clean := cleanChapterTitle(runes, end)
+	var scratch [24]byte
+	key := strconv.AppendInt(append(scratch[:0], "n:"...), int64(num), 10)
 	if clean == "" {
-		return fmt.Sprintf("n:%d", num)
+		return string(key)
 	}
-	return fmt.Sprintf("n:%d:%s", num, clean)
+	return string(key) + ":" + clean
 }
 
 // NormalizeChapterTitle 归一化卷名行（is_volume=true 时由调用方调用）。
