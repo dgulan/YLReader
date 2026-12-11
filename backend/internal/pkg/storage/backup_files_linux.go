@@ -21,6 +21,9 @@ type backupLocal struct {
 	mu            sync.RWMutex
 	fd            int
 	syncDirectory func(int) error // nil uses fsync; tests inject publication failures.
+	// Set only for a configured BackupFiles root or a native scratch handle.
+	// The publication and OpenDirectory constructors retain their own contracts.
+	recheckRoot bool
 }
 
 func (s *backupLocal) syncDir(fd int) error {
@@ -60,7 +63,7 @@ func OpenBackupFiles(path string) (BackupFiles, error) {
 		unix.Close(fd)
 		return nil, err
 	}
-	return &backupLocal{fd: fd}, nil
+	return &backupLocal{fd: fd, recheckRoot: true}, nil
 }
 
 func privateFD(fd int, directory bool) error {
@@ -119,6 +122,12 @@ func (s *backupLocal) parent(key string, create bool) (int, string, error) {
 	fd, err := unix.Openat(s.fd, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, "", ErrUnsafeStorage
+	}
+	if s.recheckRoot {
+		if err = privateFD(fd, true); err != nil {
+			unix.Close(fd)
+			return -1, "", err
+		}
 	}
 	for _, p := range parts[:len(parts)-1] {
 		if create {
@@ -352,6 +361,9 @@ func (s *backupLocal) NewTemp(ctx context.Context) (BackupTemp, error) {
 	if s.fd < 0 {
 		return nil, os.ErrClosed
 	}
+	if err := privateFD(s.fd, true); err != nil {
+		return nil, err
+	}
 	name := ".scratch-" + nonce()
 	if e := unix.Mkdirat(s.fd, name, 0700); e != nil {
 		return nil, e
@@ -376,7 +388,7 @@ func (s *backupLocal) NewTemp(ctx context.Context) (BackupTemp, error) {
 		unix.Unlinkat(s.fd, name, unix.AT_REMOVEDIR)
 		return nil, e
 	}
-	t := &backupTemp{backupLocal: &backupLocal{fd: fd, syncDirectory: s.syncDirectory}, parentFD: parent, name: name}
+	t := &backupTemp{backupLocal: &backupLocal{fd: fd, syncDirectory: s.syncDirectory, recheckRoot: true}, parentFD: parent, name: name}
 	if e = unix.Fstat(fd, &t.identity); e != nil {
 		unix.Close(fd)
 		unix.Close(parent)
@@ -384,6 +396,13 @@ func (s *backupLocal) NewTemp(ctx context.Context) (BackupTemp, error) {
 		return nil, e
 	}
 	return t, nil
+}
+
+func (t *backupTemp) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	if strings.Contains(key, "/") {
+		return nil, ErrInvalidKey
+	}
+	return t.backupLocal.Get(ctx, key)
 }
 
 func (t *backupTemp) CreateOnly(ctx context.Context, key string, r io.Reader, size int64) error {

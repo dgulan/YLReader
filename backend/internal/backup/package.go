@@ -145,6 +145,20 @@ func freeSpace(ctx context.Context, factory ScratchFactory, needed int64) error 
 	return nil
 }
 
+// finishFailedTemp is only for terminal failures that will not return a
+// staging handle. When safe removal fails, release the handles without
+// deleting any more data and keep the existing cleanup reference.
+func finishFailedTemp(err error, temp storage.BackupTemp) error {
+	if cleanupErr := temp.Remove(); cleanupErr != nil {
+		failure := &CleanupFailure{temp.Reference()}
+		if retained, ok := temp.(storage.RetainedBackupTemp); ok {
+			return errors.Join(err, failure, retained.Retain())
+		}
+		return errors.Join(err, failure, storage.ErrCapability)
+	}
+	return err
+}
+
 func VerifyPackage(ctx context.Context, source io.Reader, identity *age.X25519Identity, options VerifyOptions, scratch ScratchFactory) (result *VerifiedPackage, err error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
@@ -171,9 +185,7 @@ func VerifyPackage(ctx context.Context, source io.Reader, identity *age.X25519Id
 			if ctx.Err() != nil {
 				err = ctx.Err()
 			}
-			if e := temp.Remove(); e != nil {
-				err = errors.Join(err, &CleanupFailure{temp.Reference()})
-			}
+			err = finishFailedTemp(err, temp)
 		}
 	}()
 	hash := sha256.New()
