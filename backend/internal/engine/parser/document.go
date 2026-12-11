@@ -27,7 +27,7 @@ func (n RuleNode) ContentPaginationLinks() []string {
 	}
 	var links []string
 	goquery.NewDocumentFromNode(n.docNode).
-		Find("a[rel~=next][href], .prenext a[href], .bottem2 a[href], .page_chapter a[href]").
+		Find("a[rel~=next i][href], .prenext a[href], .bottem2 a[href], .page_chapter a[href]").
 		Each(func(_ int, link *goquery.Selection) {
 			label := strings.TrimSpace(link.Text())
 			if label == "下一章" || label == "下章" {
