@@ -33,7 +33,7 @@ func (s *Server) SearchBooks(w http.ResponseWriter, r *http.Request, params Sear
 	var onProbe func(int)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stream := strings.TrimSpace(r.Header.Get("Accept")) == "application/x-ndjson"
+	stream := strings.EqualFold(strings.TrimSpace(r.Header.Get("Accept")), "application/x-ndjson")
 	controller := http.NewResponseController(w)
 	encoder := json.NewEncoder(w)
 	writeEvent := func(event searchEvent) {
