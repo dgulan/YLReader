@@ -243,10 +243,10 @@ var (
 		"figure": true, "font": true, "footer": true, "form": true, "h1": true, "h2": true,
 		"h3": true, "h4": true, "h5": true, "h6": true, "head": true, "header": true,
 		"hr": true, "html": true, "i": true, "iframe": true, "img": true, "input": true,
-		"label": true, "li": true, "main": true, "nav": true, "ol": true, "option": true,
+		"label": true, "li": true, "main": true, "mark": true, "nav": true, "ol": true, "option": true,
 		"p": true, "pre": true, "s": true, "section": true, "select": true, "small": true,
-		"span": true, "strong": true, "sub": true, "sup": true, "table": true, "tbody": true,
-		"td": true, "textarea": true, "tfoot": true, "th": true, "thead": true, "title": true,
+		"span": true, "strong": true, "sub": true, "summary": true, "sup": true, "table": true, "tbody": true,
+		"td": true, "textarea": true, "tfoot": true, "th": true, "thead": true, "time": true, "title": true,
 		"tr": true, "u": true, "ul": true,
 	}
 )
