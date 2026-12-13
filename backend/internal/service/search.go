@@ -410,7 +410,10 @@ func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSourc
 	vars := map[string]any{"key": keyword, "page": page}
 	items, err := s.parseBookList(ctx, body, base, rules, vars)
 	if len(items) == 0 && ctx.Err() == nil {
-		if item, ok := s.searchDetail(ctx, src.Rules, body, base, keyword, page, target != base); ok {
+		// A fragment is client-side navigation, not a different HTTP document.
+		requestDocument, _, _ := strings.Cut(target, "#")
+		responseDocument, _, _ := strings.Cut(base, "#")
+		if item, ok := s.searchDetail(ctx, src.Rules, body, base, keyword, page, requestDocument != responseDocument); ok {
 			items, err = []BookItem{item}, nil
 		}
 	}
