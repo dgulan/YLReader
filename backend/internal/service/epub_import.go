@@ -336,6 +336,27 @@ func flattenNCX(ctx context.Context, points []ncxPoint, out *[]tocEntry) error {
 	return nil
 }
 
+// epubNavTypeAttribute accepts the usual spelling and other prefixes that
+// are explicitly bound to the EPUB structure vocabulary on this element.
+func epubNavTypeAttribute(element *html.Node, name string) bool {
+	if name == "epub:type" {
+		return true
+	}
+	prefix, ok := strings.CutSuffix(name, ":type")
+	if !ok || prefix == "" {
+		return false
+	}
+	declared := "xmlns:" + prefix
+	for n := element; n != nil; n = n.Parent {
+		for _, a := range n.Attr {
+			if a.Key == declared {
+				return a.Val == "http://www.idpf.org/2007/ops"
+			}
+		}
+	}
+	return false
+}
+
 // parseEPUBNav 解析 EPUB3 nav 文档中的目录列表。
 func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 	if err := ctx.Err(); err != nil {
@@ -353,7 +374,7 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 		}
 		if n.Type == html.ElementNode && n.Data == "nav" {
 			for _, a := range n.Attr {
-				if a.Key != "epub:type" {
+				if !epubNavTypeAttribute(n, a.Key) {
 					continue
 				}
 				for term := range strings.FieldsSeq(a.Val) {
