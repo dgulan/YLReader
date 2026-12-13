@@ -119,13 +119,30 @@ func (r *ProgressRepository) UpdateDeferredOffset(ctx context.Context, q Querier
 	return err
 }
 
-// UpdateChapterLabel renames an existing resume point without rewriting its position or client data.
-func (r *ProgressRepository) UpdateChapterLabel(ctx context.Context, q Querier, p *ReadingProgress) error {
-	tag, err := q.Exec(ctx, `UPDATE reading_progress
-		SET chapter_title=$4, normalized_title=$5, version=version+1
-		WHERE user_id=$1 AND book_id=$2 AND chapter_index=$3 AND version=$6`,
-		p.UserID, p.BookID, p.ChapterIndex, p.ChapterTitle, p.NormalizedTitle, p.Version)
-	if err == nil && tag.RowsAffected() == 0 {
+// UpdateCatalogSummary updates derived chapter labels and percent without
+// rewriting the saved position or client data. A zero total preserves percent.
+func (r *ProgressRepository) UpdateCatalogSummary(ctx context.Context, q Querier, p *ReadingProgress, total int) error {
+	var eligible bool
+	err := q.QueryRow(ctx, `
+		WITH matched AS (
+			SELECT id, CASE WHEN $7::int > 0 THEN
+				least(100, greatest(0, (chapter_index + chapter_ratio) * 100 /
+					greatest($7::int, 1)))::numeric(5,2)
+				ELSE progress_percent END AS percent
+			FROM reading_progress
+			WHERE user_id=$1 AND book_id=$2 AND chapter_index=$3 AND version=$6
+			FOR UPDATE
+		), updated AS (
+			UPDATE reading_progress p
+			SET chapter_title=$4, normalized_title=$5,
+				progress_percent=m.percent, version=p.version+1
+			FROM matched m WHERE p.id=m.id AND
+				(p.chapter_title, p.normalized_title, p.progress_percent) IS DISTINCT FROM
+				($4::text, $5::text, m.percent)
+		)
+		SELECT EXISTS(SELECT 1 FROM matched)`,
+		p.UserID, p.BookID, p.ChapterIndex, p.ChapterTitle, p.NormalizedTitle, p.Version, total).Scan(&eligible)
+	if err == nil && !eligible {
 		return ErrVersionConflict
 	}
 	return err
