@@ -280,7 +280,8 @@ func (r *ChapterRepository) ListByBookSourceRangeWithLastIndex(
 	ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, from *int, to int,
 ) ([]*Chapter, int32, error) {
 	rows, err := q.Query(ctx, `SELECT last.index, requested.*
-		FROM (SELECT COALESCE(max(c.chapter_index), -1) AS index`+readableChapterScope+`) last
+		FROM (SELECT COALESCE((SELECT c.chapter_index`+readableChapterScope+`
+		ORDER BY c.chapter_index DESC LIMIT 1), -1) AS index) last
 		LEFT JOIN (SELECT `+chapterColumns+readableChapterRange+`) requested ON true
 		ORDER BY requested.chapter_index`, userID, bookID, sourceID, from, to)
 	if err != nil {
