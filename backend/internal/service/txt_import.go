@@ -26,7 +26,7 @@ const (
 	txtLead = `[\s\x{3000}]*`
 	txtNum  = `[零一二三四五六七八九十百千万\d０-９]+`
 	// Chapter and section headings accept fullwidth digits without rewriting the title.
-	txtChapterNum = `[零一二三四五六七八九十百千万\d０-９]+`
+	txtChapterNum = `[零一二两兩三四五六七八九十百千万\d０-９]+`
 	// Keep the legacy I/V/X forms and require standard spelling for 40–3999.
 	txtLargeRoman = `(?i:(?:(?:m{1,3}(?:cm|cd|d?c{0,3})|cm|cd|dc{0,3}|c{1,3})(?:xc|xl|l?x{0,3})|xc|xl|lx{0,3})(?:ix|iv|v?i{0,3}))`
 )
