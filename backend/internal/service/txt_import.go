@@ -23,7 +23,7 @@ import (
 
 // TXT 分章正则：允许行首缩进（含全角空格）。
 const (
-	txtLead = `[\s\p{Zs}\x{FEFF}]*`
+	txtLead = `[\s\p{Zs}\x{FEFF}]*(?:#{1,6}[ \t\p{Zs}]+)?`
 	txtNum  = `[零〇一二两兩三四五六七八九十百千万\d０-９]+`
 	// Chapter and section headings accept fullwidth digits without rewriting the title.
 	txtChapterNum = `[零〇一二两兩三四五六七八九十百千万\d０-９]+`
@@ -306,6 +306,13 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 		title := strings.TrimSpace(strings.TrimLeftFunc(text[loc[0]:loc[1]], func(r rune) bool {
 			return r == '\uFEFF' || unicode.IsSpace(r)
 		}))
+		if remainder := strings.TrimLeft(title, "#"); len(title)-len(remainder) >= 1 && len(title)-len(remainder) <= 6 {
+			// The strong heading expressions admit Markdown structural markers
+			// only when a horizontally separated chapter label follows.
+			if stripped := strings.TrimLeftFunc(remainder, func(r rune) bool { return r == '\t' || unicode.Is(unicode.Zs, r) }); stripped != remainder {
+				title = stripped
+			}
+		}
 		start := loc[1]
 		end := len(text)
 		if i+1 < len(locs) {
