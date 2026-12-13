@@ -819,16 +819,21 @@ func (s *ContentService) Get(ctx context.Context, userID, bookID uuid.UUID, inde
 
 // GetWithRefresh skips the online cache read when refresh is true and stores a successful fetch.
 func (s *ContentService) GetWithRefresh(ctx context.Context, userID, bookID uuid.UUID, index *int, chapterID *int64, refresh bool) (*ChapterContentView, error) {
-	book, err := s.books.Get(ctx, s.pool, userID, bookID)
+	book, p, err := s.books.GetWithProgress(ctx, s.pool, userID, bookID)
 	if err != nil {
-		return nil, err
-	}
-	var p *repository.ReadingProgress
-	if book.BookType != repository.BookTypeLocal {
-		p, err = repository.NewProgressRepository().Get(ctx, s.pool, userID, bookID)
-		if err != nil {
-			s.log.Warn("deferred offset snapshot unavailable", "book_id", bookID, "error", err)
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, err
 		}
+		// Preserve body availability if only the progress snapshot fails.
+		s.log.Warn("deferred offset snapshot unavailable", "book_id", bookID, "error", err)
+		book, err = s.books.Get(ctx, s.pool, userID, bookID)
+		if err != nil {
+			return nil, err
+		}
+		p = nil
+	}
+	if book.BookType == repository.BookTypeLocal {
+		p = nil
 	}
 	view, err := s.get(ctx, userID, bookID, index, chapterID, book, refresh)
 	if err != nil {
