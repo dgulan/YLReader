@@ -531,6 +531,9 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if chapterIndex == 0 {
+		return nil, fmt.Errorf("%w: no readable chapters extracted", sandbox.ErrRuleExecution)
+	}
 	return out, nil
 }
 
