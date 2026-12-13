@@ -601,6 +601,25 @@ func writeEPUBReading(n *html.Node, b *strings.Builder) {
 	}
 }
 
+// NCX line wrapping is layout, not part of the chapter title. Keep ordinary
+// internal spacing and non-breaking spaces on unwrapped text.
+func ncxLabel(label string) string {
+	label = strings.TrimSpace(label)
+	if !strings.ContainsAny(label, "\r\n") {
+		return label
+	}
+	var b strings.Builder
+	for _, line := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(label, "\r\n", "\n"), "\r", "\n"), "\n") {
+		if line = strings.Trim(line, " \t"); line != "" {
+			if b.Len() != 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
 // flattenNCX 先序打平 NCX 目录。
 func flattenNCX(ctx context.Context, points []ncxPoint, out *[]tocEntry) error {
 	for _, p := range points {
@@ -611,7 +630,7 @@ func flattenNCX(ctx context.Context, points []ncxPoint, out *[]tocEntry) error {
 			return fmt.Errorf("%w: epub toc entries exceed %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 		}
 		*out = append(*out, tocEntry{
-			Title:    strings.TrimSpace(p.Label),
+			Title:    ncxLabel(p.Label),
 			Href:     p.Content.Src,
 			HasChild: len(p.Points) > 0,
 		})
