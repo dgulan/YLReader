@@ -545,8 +545,12 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	if pb.Title == "" {
 		pb.Title = fallbackTitle
 	}
-	if len(pkg.Metadata.Creator) > 0 {
-		pb.Author = strings.TrimSpace(pkg.Metadata.Creator[0])
+	// Keep the first named creator; some EPUBs lead with an empty placeholder.
+	for _, creator := range pkg.Metadata.Creator {
+		if author := strings.TrimSpace(creator); author != "" {
+			pb.Author = author
+			break
+		}
 	}
 
 	manifest := make(map[string]epubManifestItem, len(pkg.Manifest.Items))
