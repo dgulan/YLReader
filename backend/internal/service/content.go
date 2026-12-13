@@ -623,7 +623,7 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 		Source     json.RawMessage
 		Rules      []*repository.ReplaceRule
 		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v5", source, rules, requestHeaders})
+	}{"complete-pages-v6", source, rules, requestHeaders})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
@@ -723,13 +723,11 @@ func normalizeContentNewlines(s string) string {
 }
 
 func normalizeContentWhitespace(s string) string {
-	s = contentBlankRe.ReplaceAllString(s, "\n\n")
-
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
 		lines[i] = strings.TrimRight(line, " \t")
 	}
-	return strings.TrimSpace(strings.Join(lines, "\n"))
+	return strings.TrimSpace(contentBlankRe.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
 }
 
 // contentRules 是书源正文规则（对齐 Legado rules.content）。
