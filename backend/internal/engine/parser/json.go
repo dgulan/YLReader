@@ -23,7 +23,7 @@ func evalJSON(rule, content string) ([]string, error) {
 	}
 	// Jayway 递归下降（`..`）在 gjson 中没有等价语义，静默降级会产出
 	// 虚假匹配且无法诊断；此处显式拒绝，由上层统一归为 unsupported_rule。
-	if strings.Contains(rule, "..") {
+	if hasJSONRecursiveDescent(rule) {
 		return nil, fmt.Errorf("%w: recursive descent '..' is not supported", sandbox.ErrUnsupportedRule)
 	}
 	segs, op, err := splitRule(rule, "&&", "||", "%%")
@@ -95,4 +95,28 @@ func jsonSegment(content, path string) []string {
 		return out
 	}
 	return []string{res.String()}
+}
+
+// hasJSONRecursiveDescent detects the unsupported path operator, not text
+// inside a double-quoted GJSON filter string.
+func hasJSONRecursiveDescent(rule string) bool {
+	if !strings.Contains(rule, "..") {
+		return false
+	}
+	quoted := false
+	for i := 0; i < len(rule); i++ {
+		switch rule[i] {
+		case '\\':
+			if quoted {
+				i++
+			}
+		case '"':
+			quoted = !quoted
+		case '.':
+			if !quoted && i+1 < len(rule) && rule[i+1] == '.' {
+				return true
+			}
+		}
+	}
+	return false
 }

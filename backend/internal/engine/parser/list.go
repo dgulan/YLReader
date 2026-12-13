@@ -222,7 +222,7 @@ func evalListNodesXPath(rule, content string) ([]RuleNode, error) {
 func evalListNodesJSON(rule, content string) ([]RuleNode, error) {
 	rule = strings.TrimSpace(rule)
 	// 递归下降 `..` 显式拒绝（gjson 无等价语义，静默降级不可诊断）。
-	if strings.Contains(rule, "..") {
+	if hasJSONRecursiveDescent(rule) {
 		return nil, fmt.Errorf("%w: recursive descent '..' is not supported", sandbox.ErrUnsupportedRule)
 	}
 	segs, op, err := splitRule(rule, "&&", "||", "%%")
