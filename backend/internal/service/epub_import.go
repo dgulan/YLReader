@@ -289,7 +289,7 @@ func extractEPUBText(data []byte) (string, string, error) {
 			title = value
 		}
 	}
-	return normalizeText(b.String()), title, nil
+	return normalizeImportedText(b.String(), true), title, nil
 }
 
 func epubHasHiddenAttribute(n *html.Node) bool {

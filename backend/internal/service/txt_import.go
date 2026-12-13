@@ -154,9 +154,17 @@ func normalizeTXTPageBreaks(s string) string {
 
 // normalizeText 统一换行并压缩多余空行。
 func normalizeText(s string) string {
+	return normalizeImportedText(s, false)
+}
+
+func normalizeImportedText(s string, collapseLayoutSpace bool) string {
 	s = normalizeTXTLineEndings(s)
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
+		if collapseLayoutSpace && strings.TrimSpace(line) == "" {
+			lines[i] = ""
+			continue
+		}
 		lines[i] = strings.TrimRight(line, " \t\u3000")
 	}
 	s = strings.Join(lines, "\n")
