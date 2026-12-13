@@ -242,6 +242,11 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 		switch n.Data {
 		case "script", "style", "head", "title":
 			return
+		case "template":
+			// HTML template contents do not belong to the rendered chapter.
+			if n.Namespace == "" {
+				return
+			}
 		case "br":
 			b.WriteString("\n")
 			return
