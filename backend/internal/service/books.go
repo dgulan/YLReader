@@ -152,27 +152,35 @@ func (s *BookService) Create(ctx context.Context, userID uuid.UUID, in CreateBoo
 
 	// 入参未带封面时回源到书源详情页抓取真实封面；抓取失败不阻断加书，
 	// 前端会回退显示文字书封。抓取放在事务之前，避免网络请求长时间占用连接。
-	cover := normalizeCoverURL(derefString(in.CoverURL), bookURL)
-	if cover == nil {
-		cover = s.fetchBookCover(ctx, src, bookURL)
-	}
-
 	in.Name = name
 	in.Author = strings.TrimSpace(in.Author)
 	in.BookURL = bookURL
 
-	book, status, err := s.addOnlineBook(ctx, userID, in, cover)
+	cover := normalizeCoverURL(derefString(in.CoverURL), bookURL)
+	if cover == nil && s.ft != nil {
+		// An already covered book can be merged atomically without fetching
+		// an image we cannot use. Never hold the transaction over a fetch.
+		book, status, err := s.addOnlineBook(ctx, userID, in, nil, true)
+		if !errors.Is(err, errAddNeedsCoverLookup) {
+			return book, status, err
+		}
+		cover = s.fetchBookCover(ctx, src, bookURL)
+	}
+
+	book, status, err := s.addOnlineBook(ctx, userID, in, cover, false)
 	var conflict *pgconn.PgError
 	if errors.Is(err, repository.ErrDuplicate) && errors.As(err, &conflict) &&
 		conflict.Code == "23505" && conflict.ConstraintName == "uq_books_user_name_author" {
 		// A competing add committed after our lookup. The failed
 		// transaction has rolled back; retry once to attach the mapping.
-		return s.addOnlineBook(ctx, userID, in, cover)
+		return s.addOnlineBook(ctx, userID, in, cover, false)
 	}
 	return book, status, err
 }
 
-func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in CreateBookInput, cover *string) (*repository.Book, int, error) {
+var errAddNeedsCoverLookup = errors.New("book add needs cover lookup outside transaction")
+
+func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in CreateBookInput, cover *string, existingCoverOnly bool) (*repository.Book, int, error) {
 	normName := textnorm.NormalizeBook(in.Name)
 	normAuthor := textnorm.NormalizeAuthor(in.Author)
 
@@ -185,6 +193,9 @@ func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in Cr
 	existing, err := s.books.FindByNormalized(ctx, tx, userID, normName, normAuthor)
 	switch {
 	case err == nil:
+		if existingCoverOnly && existing.CoverURL == nil {
+			return nil, 0, errAddNeedsCoverLookup
+		}
 		// 已存在的书若一直没有封面，用本次抓到的详情封面补全（不覆盖自定义封面）。
 		if existing.CoverURL == nil && cover != nil {
 			if uerr := s.books.UpdateCover(ctx, tx, userID, existing.ID, *cover); uerr != nil {
@@ -212,6 +223,9 @@ func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in Cr
 		return existing, 200, nil
 
 	case errors.Is(err, repository.ErrNotFound):
+		if existingCoverOnly {
+			return nil, 0, errAddNeedsCoverLookup
+		}
 		b := &repository.Book{
 			UserID:           userID,
 			BookType:         repository.BookTypeOnline,
