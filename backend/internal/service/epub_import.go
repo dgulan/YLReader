@@ -684,8 +684,9 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 				return nil, nil, rerr
 			}
 		}
-		if !ok {
-			// 纯父级节点 → 卷名行；
+		if !ok || text == "" {
+			// As with spine fallback, an empty extracted page is not readable.
+			// Keep a parent node as a volume heading.
 			if entry.HasChild {
 				chapters = append(chapters, parsedChapter{Title: entry.Title, IsVolume: true})
 			}
