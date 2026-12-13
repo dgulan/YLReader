@@ -685,6 +685,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	}
 
 	var chapters []parsedChapter
+	readableChapters := 0
 	outputRemaining := outputLimit
 	acceptChapter := func(title, text string) error {
 		if err := ctx.Err(); err != nil {
@@ -696,6 +697,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		}
 		outputRemaining -= bodyBytes
 		chapters = append(chapters, parsedChapter{Title: title, Content: text})
+		readableChapters++
 		return nil
 	}
 	used := make(map[string]bool)
@@ -723,7 +725,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		title := entry.Title
 		if title == "" {
 			// A blank NCX label must not hide the readable chapter in the TOC.
-			title = fmt.Sprintf("第 %d 节", len(chapters)+1)
+			title = fmt.Sprintf("第 %d 节", readableChapters+1)
 		}
 		if err := acceptChapter(title, text); err != nil {
 			return nil, nil, err
@@ -749,7 +751,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		if len(chapters) >= epubMaxTOCEntries {
 			return nil, nil, fmt.Errorf("%w: epub chapter count exceeds %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 		}
-		if err := acceptChapter(fmt.Sprintf("第 %d 节", len(chapters)+1), text); err != nil {
+		if err := acceptChapter(fmt.Sprintf("第 %d 节", readableChapters+1), text); err != nil {
 			return nil, nil, err
 		}
 	}
