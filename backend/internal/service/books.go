@@ -393,15 +393,30 @@ func (s *BookService) fetchBookIntro(ctx context.Context, src *repository.BookSo
 func extractBookCover(body []byte, base string) *string {
 	tokenizer := html.NewTokenizer(strings.NewReader(string(body)))
 	var marked, first *string
+	templateDepth := 0
 	for {
 		kind := tokenizer.Next()
 		if kind == html.ErrorToken {
 			break
 		}
-		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
+		if kind != html.StartTagToken && kind != html.SelfClosingTagToken && kind != html.EndTagToken {
 			continue
 		}
 		tag := tokenizer.Token()
+		if tag.Data == "template" {
+			switch kind {
+			case html.StartTagToken:
+				templateDepth++
+			case html.EndTagToken:
+				if templateDepth > 0 {
+					templateDepth--
+				}
+			}
+			continue
+		}
+		if templateDepth > 0 || kind == html.EndTagToken {
+			continue
+		}
 		attrs := make(map[string]string, len(tag.Attr))
 		for _, attr := range tag.Attr {
 			attrs[attr.Key] = attr.Val
