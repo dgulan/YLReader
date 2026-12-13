@@ -610,7 +610,11 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 func parseSearchWordCount(value string) *int {
 	// Layout whitespace at a unit boundary is not part of the number.
 	value = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), "字"))
-	if scaled, ok := strings.CutSuffix(value, "万"); ok {
+	scaled, hasUnit := strings.CutSuffix(value, "万")
+	if !hasUnit {
+		scaled, hasUnit = strings.CutSuffix(value, "萬")
+	}
+	if hasUnit {
 		whole, fraction, decimal := strings.Cut(strings.TrimSpace(scaled), ".")
 		if whole == "" || whole[0] < '0' || whole[0] > '9' || (decimal && fraction == "") {
 			return nil
