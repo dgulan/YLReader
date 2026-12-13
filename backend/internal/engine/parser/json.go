@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	jsonPathToken = regexp.MustCompile(`"(?:\\.|[^"\\])*"|\["[\p{Han}A-Za-z0-9_][\p{Han}A-Za-z0-9_.-]*"\]|\[(?:\*|\d+)\]`)
+	jsonPathToken = regexp.MustCompile(`"(?:\\.|[^"\\])*"|\["[\p{Han}A-Za-z0-9_][\p{Han}A-Za-z0-9_.-]*(?: +[\p{Han}A-Za-z0-9_.-]+)*"\]|\[(?:\*|\d+)\]`)
 )
 
 // evalJSON 用 gjson 求值 JSONPath 规则（@Json: 或 `$.`/`$[` 前缀），支持
