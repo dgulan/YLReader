@@ -635,7 +635,17 @@ func epubNavLabel(n *html.Node) string {
 		}
 	}
 	walk(n)
-	return b.String()
+	if b.Len() != 0 {
+		return b.String()
+	}
+	if !epubHasHiddenAttribute(n) {
+		for _, a := range n.Attr {
+			if a.Namespace == "" && a.Key == "aria-label" {
+				return strings.TrimSpace(a.Val)
+			}
+		}
+	}
+	return ""
 }
 
 func textOfNode(n *html.Node) string {
