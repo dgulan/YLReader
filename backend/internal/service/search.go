@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/text/cases"
 
 	"yreader/backend/internal/engine/fetcher"
 	"yreader/backend/internal/engine/parser"
@@ -179,6 +180,7 @@ func (s *SearchService) searchSources(ctx context.Context, userID uuid.UUID, sou
 	var publish sync.Mutex
 	completed := 0
 	request := searchAdmissionRequest{userID: userID}
+	foldedKeyword := foldSearchText(keyword)
 	run := func(index int) (res result) {
 		src := sources[index]
 		defer func() {
@@ -197,7 +199,9 @@ func (s *SearchService) searchSources(ctx context.Context, userID uuid.UUID, sou
 			res.err = err
 			return
 		}
-		sort.SliceStable(items, func(i, j int) bool { return searchRelevance(items[i], keyword) > searchRelevance(items[j], keyword) })
+		sort.SliceStable(items, func(i, j int) bool {
+			return searchRelevance(items[i], foldedKeyword) > searchRelevance(items[j], foldedKeyword)
+		})
 		if len(items) > pageSize {
 			items = items[:pageSize]
 		}
@@ -251,7 +255,7 @@ dispatch:
 		if len(g.Items) == 0 {
 			return -1
 		}
-		return searchRelevance(g.Items[0], keyword)
+		return searchRelevance(g.Items[0], foldedKeyword)
 	}
 	sort.Slice(ranked, func(i, j int) bool {
 		a, b := ranked[i], ranked[j]
@@ -268,18 +272,28 @@ dispatch:
 	}
 }
 
-func searchRelevance(item BookItem, keyword string) int {
-	keyword = strings.ToLower(strings.TrimSpace(keyword))
-	title := strings.ToLower(strings.TrimSpace(item.Name))
-	author := strings.ToLower(strings.TrimSpace(item.Author))
+var searchCaseFolder = cases.Fold() // Stateless; safe across search workers.
+
+func foldSearchText(s string) string {
+	s = strings.TrimSpace(s)
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return searchCaseFolder.String(s)
+		}
+	}
+	return strings.ToLower(s)
+}
+
+func searchRelevance(item BookItem, foldedKeyword string) int {
+	title := foldSearchText(item.Name)
 	switch {
-	case title == keyword:
+	case title == foldedKeyword:
 		return 4
-	case strings.HasPrefix(title, keyword):
+	case strings.HasPrefix(title, foldedKeyword):
 		return 3
-	case strings.Contains(title, keyword):
+	case strings.Contains(title, foldedKeyword):
 		return 2
-	case strings.Contains(author, keyword):
+	case strings.Contains(foldSearchText(item.Author), foldedKeyword):
 		return 1
 	default:
 		return 0
@@ -435,7 +449,7 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 	}
 	eval := func(field string) string { return evalRule(rule(field)) }
 	name := eval("name")
-	if name == "" || (!redirected && !strings.Contains(strings.ToLower(name), strings.ToLower(keyword))) {
+	if name == "" || (!redirected && !strings.Contains(foldSearchText(name), foldSearchText(keyword))) {
 		return BookItem{}, false
 	}
 	// Keep the search detail's existing priority, then accept the same
