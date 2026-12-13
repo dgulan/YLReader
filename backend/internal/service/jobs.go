@@ -525,6 +525,10 @@ func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxC
 	if err != nil {
 		return err
 	}
+	// A queued job may start after the user disables the selected source.
+	if !src.Enabled {
+		return s.failJob(ctx, x, "content_unavailable", "target source disabled")
+	}
 	var chapters []*repository.Chapter
 	var last int32
 	if p.ToChapter == nil {
