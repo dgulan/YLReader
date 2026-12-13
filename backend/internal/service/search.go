@@ -619,12 +619,37 @@ func parseSearchWordCount(value string) *int {
 		// Shift the decimal by four places with no rounding or intermediate
 		// integer multiplication that could overflow.
 		value = whole + fraction + strings.Repeat("0", 4-len(fraction))
+	} else if strings.ContainsAny(value, ",，") {
+		value = ungroupSearchWordCount(value)
 	}
 	n, err := strconv.Atoi(value)
 	if err != nil || n <= 0 {
 		return nil
 	}
 	return &n
+}
+
+// ungroupSearchWordCount accepts only evenly grouped, unscaled decimal counts.
+func ungroupSearchWordCount(value string) string {
+	sep := ","
+	if !strings.Contains(value, sep) {
+		sep = "，"
+	}
+	var digits strings.Builder
+	first := true
+	for part := range strings.SplitSeq(value, sep) {
+		if (first && (len(part) == 0 || len(part) > 3)) || (!first && len(part) != 3) {
+			return ""
+		}
+		for i := range len(part) {
+			if part[i] < '0' || part[i] > '9' {
+				return ""
+			}
+		}
+		digits.WriteString(part)
+		first = false
+	}
+	return digits.String()
 }
 
 func searchTOCURL(baseURL, ruleValue, bookURL string) string {
