@@ -452,7 +452,13 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 	}
 	eval := func(field string) string { return evalRule(rule(field)) }
 	name := eval("name")
-	if name == "" || (!redirected && !strings.Contains(foldSearchText(name), foldSearchText(keyword))) {
+	if name == "" {
+		return BookItem{}, false
+	}
+	author := eval("author")
+	folded := foldSearchText(keyword)
+	if !redirected && !strings.Contains(foldSearchText(name), folded) &&
+		!strings.Contains(foldSearchText(author), folded) {
 		return BookItem{}, false
 	}
 	// Keep the search detail's existing priority, then accept the same
@@ -466,7 +472,7 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 		cover = extractBookCover([]byte(body), base)
 	}
 	return BookItem{
-		Name: name, Author: eval("author"), BookURL: base, TOCURL: searchTOCURL(base, eval("tocUrl"), base),
+		Name: name, Author: author, BookURL: base, TOCURL: searchTOCURL(base, eval("tocUrl"), base),
 		CoverURL: derefString(cover), Intro: eval("intro"), Kind: eval("kind"), LatestChapter: eval("lastChapter"),
 		WordCount: parseSearchWordCount(eval("wordCount")),
 	}, true
