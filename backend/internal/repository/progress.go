@@ -98,10 +98,10 @@ func (r *ProgressRepository) Update(ctx context.Context, q Querier, p *ReadingPr
 			device_id = $10,
 			version = version + 1
 		WHERE user_id = $1 AND book_id = $2 AND version = $11
-		RETURNING version, server_updated_at, chapter_ratio::float8, progress_percent::float8`,
+		RETURNING version, server_updated_at, chapter_ratio::float8, progress_percent::float8, client_updated_at`,
 		p.UserID, p.BookID, p.ChapterIndex, p.CharOffset, p.ChapterTitle, p.NormalizedTitle,
 		p.ChapterRatio, p.ProgressPercent, p.ClientUpdatedAt, p.DeviceID, expectedVersion,
-	).Scan(&p.Version, &p.ServerUpdatedAt, &p.ChapterRatio, &p.ProgressPercent)
+	).Scan(&p.Version, &p.ServerUpdatedAt, &p.ChapterRatio, &p.ProgressPercent, &p.ClientUpdatedAt)
 	if err == pgx.ErrNoRows {
 		return ErrVersionConflict
 	}
@@ -178,10 +178,10 @@ func (r *ProgressRepository) InsertInitial(ctx context.Context, q Querier, p *Re
 			device_id = EXCLUDED.device_id,
 			version = reading_progress.version + 1
 		WHERE reading_progress.version = 1
-		RETURNING version, server_updated_at, chapter_ratio::float8, progress_percent::float8`,
+		RETURNING version, server_updated_at, chapter_ratio::float8, progress_percent::float8, client_updated_at`,
 		p.UserID, p.BookID, p.ChapterIndex, p.CharOffset, p.ChapterTitle, p.NormalizedTitle,
 		p.ChapterRatio, p.ProgressPercent, p.ClientUpdatedAt, p.DeviceID,
-	).Scan(&p.Version, &p.ServerUpdatedAt, &p.ChapterRatio, &p.ProgressPercent)
+	).Scan(&p.Version, &p.ServerUpdatedAt, &p.ChapterRatio, &p.ProgressPercent, &p.ClientUpdatedAt)
 	if err == pgx.ErrNoRows {
 		return ErrVersionConflict
 	}
