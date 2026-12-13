@@ -51,6 +51,7 @@ type ChapterContentView struct {
 	IsOverridden          bool
 	PrevChapterIndex      *int32
 	NextChapterIndex      *int32
+	offsetSource          *repository.BookSource
 }
 
 // cachedPayload 是写入 Redis 的正文缓存结构。
@@ -167,7 +168,7 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	fingerprint := contentRulesFingerprint(src.Rules, userRules, sourceHeaders)
 	if !refresh {
 		if payload, ok := s.loadCache(ctx, key, targetSourceID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == targetURL && s.matchesContentCatalogBoundary(ctx, userID, bookID, targetSourceID, targetURL, payload.CatalogNextSHA256) {
-			return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, payload.Content, payload.WordCount,
+			return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, src, payload.Content, payload.WordCount,
 				payload.AppliedReplaceRuleIDs, payload.TraceID, isOverridden, true)
 		}
 	}
@@ -188,7 +189,7 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 		Content:           content, WordCount: wordCount, AppliedReplaceRuleIDs: appliedIDs,
 		SourceID: targetSourceID, TraceID: traceID,
 	})
-	return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, content, wordCount, appliedIDs, traceID, isOverridden, false)
+	return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, src, content, wordCount, appliedIDs, traceID, isOverridden, false)
 }
 
 // WarmChapterForSource 供 Worker 预热任务使用：复用已预取的 src 与 ch，
@@ -314,7 +315,7 @@ func (s *ContentService) getLocalContent(
 
 // assemble 装配响应：正文来源用 targetSourceID（可能来自单章覆盖），
 // 而前后可读章节始终以 activeSourceID 为基准——二者若混用，覆盖章会让翻页位点漂移到另一源的章节编号空间。
-func (s *ContentService) assemble(ctx context.Context, userID, bookID, activeSourceID, targetSourceID uuid.UUID, chapter *repository.Chapter,
+func (s *ContentService) assemble(ctx context.Context, userID, bookID, activeSourceID, targetSourceID uuid.UUID, chapter *repository.Chapter, src *repository.BookSource,
 	content string, wordCount int, appliedIDs []uuid.UUID, traceID string, isOverridden, cached bool) (*ChapterContentView, error) {
 	prev, next, err := s.chapters.NeighborIndexes(ctx, s.pool, userID, bookID, activeSourceID, *chapter.ChapterIndex)
 	if err != nil {
@@ -332,6 +333,7 @@ func (s *ContentService) assemble(ctx context.Context, userID, bookID, activeSou
 		IsOverridden:          isOverridden,
 		PrevChapterIndex:      prev,
 		NextChapterIndex:      next,
+		offsetSource:          src,
 	}, nil
 }
 
@@ -795,19 +797,36 @@ func (s *ContentService) GetWithRefresh(ctx context.Context, userID, bookID uuid
 	}
 	fillCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	if err := s.fillDeferredOffset(fillCtx, userID, bookID, view.SourceID, p, offset); err != nil {
+	if err := s.fillDeferredOffset(fillCtx, userID, bookID, view.offsetSource, view.Chapter.URL, p, offset); err != nil {
 		s.log.Warn("deferred offset update skipped; content remains available", "book_id", bookID, "error", err)
 	}
 	return view, nil
 }
 
-func (s *ContentService) fillDeferredOffset(ctx context.Context, userID, bookID, sourceID uuid.UUID, p *repository.ReadingProgress, offset int32) error {
+func (s *ContentService) fillDeferredOffset(ctx context.Context, userID, bookID uuid.UUID, source *repository.BookSource, chapterURL string, p *repository.ReadingProgress, offset int32) error {
+	if source == nil {
+		return nil
+	}
 	progress := repository.NewProgressRepository()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	// Acquire source before book, following the TOC/delete lock order.
+	// Compare effective body inputs, not the row version (health writes also advance it).
+	latest, err := s.sources.GetForShare(ctx, tx, userID, source.ID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !latest.Enabled || !strings.EqualFold(derefString(source.Charset), derefString(latest.Charset)) ||
+		contentRulesFingerprint(source.Rules, nil, contentSourceHeaders(source, chapterURL)) !=
+			contentRulesFingerprint(latest.Rules, nil, contentSourceHeaders(latest, chapterURL)) {
+		return nil
+	}
 	if err = s.books.Lock(ctx, tx, userID, bookID); err != nil {
 		return err
 	}
@@ -815,7 +834,7 @@ func (s *ContentService) fillDeferredOffset(ctx context.Context, userID, bookID,
 	if err != nil {
 		return err
 	}
-	if current.ActiveSourceID == nil || *current.ActiveSourceID != sourceID {
+	if current.ActiveSourceID == nil || *current.ActiveSourceID != source.ID {
 		return nil
 	}
 	exists, err := progress.Exists(ctx, tx, userID, bookID)

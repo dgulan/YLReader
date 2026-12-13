@@ -169,6 +169,12 @@ func (r *SourceRepository) Get(ctx context.Context, q Querier, userID, id uuid.U
 		FROM book_sources WHERE user_id = $1 AND id = $2`, userID, id))
 }
 
+// GetForShare snapshots the current tenant's source while a derived write is validated.
+func (r *SourceRepository) GetForShare(ctx context.Context, tx pgx.Tx, userID, id uuid.UUID) (*BookSource, error) {
+	return scanSource(tx.QueryRow(ctx, `SELECT `+sourceColumns+`
+		FROM book_sources WHERE user_id = $1 AND id = $2 FOR SHARE`, userID, id))
+}
+
 // ListEnabledForMatch 返回该用户启用的在线书源，供章节覆盖按 host 自动匹配
 // （v1.1 §4.6.2：多源同 host 取 weight 最高、同权重取 updated_at 最新）。
 func (r *SourceRepository) ListEnabledForMatch(ctx context.Context, q Querier, userID uuid.UUID) ([]*BookSource, error) {
