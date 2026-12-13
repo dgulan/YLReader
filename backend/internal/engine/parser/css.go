@@ -236,6 +236,9 @@ func findBySelector(root *goquery.Selection, sel string) *goquery.Selection {
 			if found.Length() == 0 && qualifiedHTMLID.MatchString(id) {
 				return root.Find("#" + strings.ReplaceAll(id, ":", `\:`))
 			}
+			if found.Length() == 0 && dottedHTMLID.MatchString(id) {
+				return root.Find("#" + strings.ReplaceAll(id, ".", `\.`))
+			}
 			return found
 		case "text":
 			return root.Find(":contains(" + sel[i+1:] + ")")
@@ -252,6 +255,7 @@ func findBySelector(root *goquery.Selection, sel string) *goquery.Selection {
 
 var (
 	bareIdent       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+	dottedHTMLID    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+$`)
 	qualifiedHTMLID = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)+$`)
 	htmlTags        = map[string]bool{
 		"a": true, "abbr": true, "article": true, "aside": true, "b": true, "big": true,
