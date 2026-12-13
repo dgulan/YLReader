@@ -408,7 +408,7 @@ func (r *BookRepository) UpdateTOCMeta(ctx context.Context, q Querier, userID, b
 	_, err := q.Exec(ctx, `UPDATE books SET
 			total_chapters = $3,
 			latest_chapter_title = $4,
-			latest_chapter_at = COALESCE($5, latest_chapter_at)
+			latest_chapter_at = $5
 		WHERE id = $1 AND user_id = $2`, bookID, userID, totalChapters, latestTitle, latestAt)
 	return err
 }

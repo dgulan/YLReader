@@ -309,7 +309,12 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 			return err
 		}
 	}
-	latestTitle, latestAt := lastReadable(chapters)
+	var latestTitle string
+	var latestAt *time.Time
+	last := lastReadable(chapters)
+	if last != nil {
+		latestTitle, latestAt = last.Title, last.PublishedAt
+	}
 	if mappingID != uuid.Nil {
 		if err := s.mappings.UpdateCatalogSummary(ctx, tx, userID, book.ID, src.ID, mappingID, s.now(), newTotal, latestTitle); err != nil {
 			if errors.Is(err, repository.ErrNotFound) {
@@ -321,6 +326,20 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 
 	// 活跃源刷新：更新 books 统计与最新章节，并在目录缩水时标记越界覆盖。
 	if active {
+		if latestAt == nil && last != nil {
+			// An omitted timestamp may retain the date of this same chapter,
+			// never that of a different former final chapter.
+			for i := len(old) - 1; i >= 0; i-- {
+				prior := old[i]
+				if prior.IsVolume || prior.ChapterIndex == nil {
+					continue
+				}
+				if prior.URL == last.URL && current.LatestChapterTitle != nil && *current.LatestChapterTitle == prior.Title {
+					latestAt = current.LatestChapterAt
+				}
+				break
+			}
+		}
 		if err := s.books.UpdateTOCMeta(ctx, tx, userID, book.ID, newTotal, latestTitle, latestAt); err != nil {
 			return err
 		}
@@ -598,13 +617,13 @@ func parseTOCTime(raw string) *time.Time {
 }
 
 // lastReadable 找最后一个非卷名的可读章节。
-func lastReadable(chapters []repository.Chapter) (string, *time.Time) {
+func lastReadable(chapters []repository.Chapter) *repository.Chapter {
 	for i := len(chapters) - 1; i >= 0; i-- {
-		if !chapters[i].IsVolume {
-			return chapters[i].Title, chapters[i].PublishedAt
+		if !chapters[i].IsVolume && chapters[i].ChapterIndex != nil {
+			return &chapters[i]
 		}
 	}
-	return "", nil
+	return nil
 }
 
 // sha256Hex 返回 URL 的 sha256 十六进制摘要（url_hash）。
