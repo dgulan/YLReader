@@ -439,6 +439,9 @@ func epubNavLabel(n *html.Node) string {
 	var b strings.Builder
 	var walk func(*html.Node)
 	walk = func(x *html.Node) {
+		if x.Type == html.ElementNode && x.Namespace == "" && x.Data == "template" {
+			return
+		}
 		if x.Type == html.ElementNode && x.Data == "img" {
 			for _, a := range x.Attr {
 				if a.Key == "alt" {
