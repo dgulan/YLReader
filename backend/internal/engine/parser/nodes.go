@@ -61,6 +61,8 @@ func (n RuleNode) OuterHTML() string {
 	// builder as the wrappers to avoid copying the serialized fragment.
 	var prefix, suffix string
 	switch strings.ToLower(n.docNode.Data) {
+	case "thead", "tbody", "tfoot":
+		prefix, suffix = "<table>", "</table>"
 	case "tr":
 		prefix, suffix = "<table><tbody>", "</tbody></table>"
 	case "td", "th":
