@@ -91,6 +91,13 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 		src = matched
 	}
 
+	// Refuse a missing catalogue position before requesting remote content.
+	// Revalidate against the locked catalogue again before storing the override.
+	chapters := repository.NewChapterRepository()
+	if err := validateOverridePosition(ctx, chapters, s.pool, userID, bookID, book.ActiveSourceID, chapterIndex); err != nil {
+		return nil, nil, "", err
+	}
+
 	var preview string
 	var writeCache func(context.Context)
 	if s.content != nil {
@@ -108,7 +115,6 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	chapters := repository.NewChapterRepository()
 	if err := chapters.LockTOCSource(ctx, tx, userID, src.ID, src.Version); err != nil {
 		return nil, nil, "", err
 	}
@@ -119,15 +125,8 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if current.ActiveSourceID == nil {
-		return nil, nil, "", fmt.Errorf("%w: book has no active catalogue", repository.ErrInvalidArgument)
-	}
-	chapter, err := chapters.GetByIndex(ctx, tx, userID, bookID, *current.ActiveSourceID, chapterIndex)
-	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+	if err := validateOverridePosition(ctx, chapters, tx, userID, bookID, current.ActiveSourceID, chapterIndex); err != nil {
 		return nil, nil, "", err
-	}
-	if chapter == nil || chapter.IsVolume {
-		return nil, nil, "", fmt.Errorf("%w: chapter_index is outside the active catalogue", repository.ErrInvalidArgument)
 	}
 	ov := &repository.ChapterSourceOverride{
 		UserID:       userID,
@@ -147,6 +146,20 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 		writeCache(ctx)
 	}
 	return ov, src, preview, nil
+}
+
+func validateOverridePosition(ctx context.Context, chapters *repository.ChapterRepository, q repository.Querier, userID, bookID uuid.UUID, activeSourceID *uuid.UUID, chapterIndex int32) error {
+	if activeSourceID == nil {
+		return fmt.Errorf("%w: book has no active catalogue", repository.ErrInvalidArgument)
+	}
+	chapter, err := chapters.GetByIndex(ctx, q, userID, bookID, *activeSourceID, chapterIndex)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return err
+	}
+	if chapter == nil || chapter.IsVolume {
+		return fmt.Errorf("%w: chapter_index is outside the active catalogue", repository.ErrInvalidArgument)
+	}
+	return nil
 }
 
 func truncatePreviewRunes(s string, maxRunes int) string {
