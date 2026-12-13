@@ -30,6 +30,10 @@ func (n RuleNode) ContentPaginationLinks() []string {
 		Find("a[rel~=next i][href], .prenext a[href], .bottem2 a[href], .page_chapter a[href]").
 		Each(func(_ int, link *goquery.Selection) {
 			label := strings.TrimSpace(link.Text())
+			if label == "" {
+				// Icon-only links can explicitly describe their navigation target.
+				label = strings.TrimSpace(link.AttrOr("aria-label", ""))
+			}
 			// A section label is chapter navigation, not continuation,
 			// even when the site marks it rel=next.
 			switch label {
