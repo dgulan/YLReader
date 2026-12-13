@@ -245,6 +245,9 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 		case "br":
 			b.WriteString("\n")
 			return
+		case "hr":
+			b.WriteString("\n\n")
+			return
 		case "ruby":
 			if writeEPUBRubyFallback(n, b) {
 				return
