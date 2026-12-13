@@ -149,7 +149,20 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 		if err != nil {
 			return nil, err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE books SET total_chapters=$3 WHERE user_id=$1 AND id=$2`, userID, bookID, total); err != nil {
+		if book.ActiveSourceID == nil || *book.ActiveSourceID != sourceID {
+			// Cross-source switch changes the directory behind the book summary.
+			// Use the last readable row from the new source, never the old date.
+			_, err = tx.Exec(ctx, `UPDATE books SET total_chapters=$3,
+				(latest_chapter_title, latest_chapter_at) = (
+					SELECT title, published_at FROM chapters
+					WHERE book_id=$2 AND source_id=$4 AND chapter_index IS NOT NULL
+					ORDER BY chapter_index DESC LIMIT 1
+				)
+				WHERE user_id=$1 AND id=$2`, userID, bookID, total, sourceID)
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE books SET total_chapters=$3 WHERE user_id=$1 AND id=$2`, userID, bookID, total)
+		}
+		if err != nil {
 			return nil, err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE book_source_mappings SET last_synced_at=now() WHERE book_id=$1 AND source_id=$2 AND book_url=$3`, bookID, sourceID, target); err != nil {
