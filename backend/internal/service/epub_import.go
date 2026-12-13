@@ -711,7 +711,12 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			}
 			continue
 		}
-		if err := acceptChapter(entry.Title, text); err != nil {
+		title := entry.Title
+		if title == "" {
+			// A blank NCX label must not hide the readable chapter in the TOC.
+			title = fmt.Sprintf("第 %d 节", len(chapters)+1)
+		}
+		if err := acceptChapter(title, text); err != nil {
 			return nil, nil, err
 		}
 		used[target] = true
