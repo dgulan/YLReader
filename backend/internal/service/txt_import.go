@@ -24,7 +24,7 @@ import (
 // TXT 分章正则：允许行首缩进（含全角空格）。
 const (
 	txtLead = `[\s\p{Zs}]*`
-	txtNum  = `[零一二三四五六七八九十百千万\d０-９]+`
+	txtNum  = `[零〇一二两兩三四五六七八九十百千万\d０-９]+`
 	// Chapter and section headings accept fullwidth digits without rewriting the title.
 	txtChapterNum = `[零〇一二两兩三四五六七八九十百千万\d０-９]+`
 	// Keep the legacy I/V/X forms and require standard spelling for 40–3999.
@@ -35,7 +35,7 @@ var (
 	// A separated 回 is a chapter marker, but prose such as 第一回合 is not.
 	reZhChapter = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `(?:章[^\n]*|回(?:[ \t\p{Zs}\p{P}][^\n]*)?)$`)
 	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `(?:[节節][^\n]*|[话話](?:[ \t\p{Zs}:：][^\n]*)?)$`)
-	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第` + txtNum + `卷|卷[零一二三四五六七八九十百千\d０-９]+)[^\n]*$`)
+	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第` + txtNum + `卷|卷[零〇一二两兩三四五六七八九十百千\d０-９]+)[^\n]*$`)
 	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?i:Chapter|Chap\.?)[ \t\p{Zs}]+(?:[\d０-９][^\n]*|(?:[IVXivx]+|` + txtLargeRoman + `)(?:[^\p{L}\p{N}\p{M}\n][^\n]*)?)$`)
 	reNumTitle  = regexp.MustCompile(`(?m)^[ \t\p{Zs}]*\d+(?:[.、][ \t\p{Zs}]*|[ \t\p{Zs}]+)[^ \t\p{Zs}\r\n][^\r\n]{0,29}\r?$`)
 )
