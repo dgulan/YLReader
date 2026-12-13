@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -300,6 +301,10 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 		case "hr":
 			b.WriteString("\n\n")
 			return
+		case "ol":
+			if writeEPUBDecimalList(n, b) {
+				return
+			}
 		case "sup", "sub":
 			if writeEPUBNumericScript(n, b) {
 				return
@@ -340,6 +345,65 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		walkEPUBText(c, b)
 	}
+}
+
+// writeEPUBDecimalList retains semantically meaningful numeric list markers.
+func writeEPUBDecimalList(n *html.Node, b *strings.Builder) bool {
+	if n.Namespace != "" {
+		return false
+	}
+	isItem := func(c *html.Node) bool {
+		return c.Type == html.ElementNode && c.Namespace == "" && c.Data == "li"
+	}
+	step, next, hasStart := int64(1), int64(1), false
+	for _, a := range n.Attr {
+		if a.Namespace != "" {
+			continue
+		}
+		switch a.Key {
+		case "type":
+			if value := strings.TrimSpace(a.Val); value != "" && value != "1" {
+				return false
+			}
+		case "reversed":
+			step = -1
+		case "start":
+			if value, err := strconv.ParseInt(strings.TrimSpace(a.Val), 10, 32); err == nil {
+				next, hasStart = value, true
+			}
+		}
+	}
+	if step < 0 && !hasStart {
+		next = 0
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if isItem(c) {
+				next++
+			}
+		}
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if !isItem(c) {
+			walkEPUBText(c, b)
+			continue
+		}
+		for _, a := range c.Attr {
+			if a.Namespace == "" && a.Key == "value" {
+				if value, err := strconv.ParseInt(strings.TrimSpace(a.Val), 10, 32); err == nil {
+					next = value
+				}
+				break
+			}
+		}
+		b.WriteString("\n\n")
+		b.WriteString(strconv.FormatInt(next, 10))
+		b.WriteString(". ")
+		next += step
+		for child := c.FirstChild; child != nil; child = child.NextSibling {
+			walkEPUBText(child, b)
+		}
+		b.WriteString("\n\n")
+	}
+	return true
 }
 
 // writeEPUBNumericScript keeps a plain numeric exponent or index distinct.
