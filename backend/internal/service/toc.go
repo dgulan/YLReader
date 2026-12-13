@@ -613,6 +613,21 @@ func parseTOCTime(raw string) *time.Time {
 			return &t
 		}
 	}
+	// HTML timestamps may omit the colon in an explicit numeric offset.
+	// Validate that offset before passing this additional spelling to Parse.
+	if len(raw) > 5 {
+		zone := raw[len(raw)-5:]
+		if (zone[0] == '+' || zone[0] == '-') &&
+			zone[1] >= '0' && zone[1] <= '2' && zone[2] >= '0' && zone[2] <= '9' &&
+			(zone[1] != '2' || zone[2] <= '3') &&
+			zone[3] >= '0' && zone[3] <= '5' && zone[4] >= '0' && zone[4] <= '9' {
+			for _, layout := range []string{"2006-01-02T15:04:05-0700", "2006-01-02 15:04:05-0700", "2006-01-02T15:04-0700", "2006-01-02 15:04-0700"} {
+				if t, err := time.Parse(layout, raw); err == nil {
+					return &t
+				}
+			}
+		}
+	}
 	return nil
 }
 
