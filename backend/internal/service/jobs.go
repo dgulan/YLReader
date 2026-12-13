@@ -191,11 +191,11 @@ func (s *JobService) CacheBook(ctx context.Context, userID, bookID uuid.UUID, in
 	}
 
 	// ⑤ 目标源必须有可读章节（chapter_index IS NOT NULL），否则无法预热。
-	readable, err := s.chapters.CountReadable(ctx, s.pool, userID, bookID, targetSourceID)
+	readable, err := s.chapters.HasReadable(ctx, s.pool, userID, bookID, targetSourceID)
 	if err != nil {
 		return nil, err
 	}
-	if readable == 0 {
+	if !readable {
 		return nil, fmt.Errorf("%w: target source has no readable chapters", ErrRelocationFailed)
 	}
 	sourceID := src.ID

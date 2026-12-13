@@ -162,6 +162,16 @@ func (r *ChapterRepository) CountReadable(ctx context.Context, q Querier, userID
 	return n, err
 }
 
+// HasReadable stops at the first readable row when the caller needs no count.
+func (r *ChapterRepository) HasReadable(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM chapters c
+  JOIN books b ON b.id = c.book_id AND b.user_id = $1
+  WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL)`,
+		userID, bookID, sourceID).Scan(&exists)
+	return exists, err
+}
+
 // TOCChapter 是目录行 + 单章覆盖关联（override 通过 chapter_index 关联）。
 type TOCChapter struct {
 	Chapter
