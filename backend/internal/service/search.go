@@ -423,8 +423,7 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 	engine.SetVariable("baseUrl", base)
 	engine.SetVariable("key", keyword)
 	engine.SetVariableAny("page", page)
-	eval := func(field string) string {
-		expression := rule(field)
+	evalRule := func(expression string) string {
 		if expression == "" {
 			return ""
 		}
@@ -434,11 +433,18 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 		}
 		return strings.TrimSpace(value)
 	}
+	eval := func(field string) string { return evalRule(rule(field)) }
 	name := eval("name")
 	if name == "" || (!redirected && !strings.Contains(strings.ToLower(name), strings.ToLower(keyword))) {
 		return BookItem{}, false
 	}
-	cover := normalizeCoverURL(eval("coverUrl"), base)
+	// Keep the search detail's existing priority, then accept the same
+	// configured aliases used when loading a book's detail for the shelf.
+	coverRule := rule("coverUrl")
+	if coverRule == "" {
+		coverRule = parseBookInfoCoverRule(raw)
+	}
+	cover := normalizeCoverURL(evalRule(coverRule), base)
 	if cover == nil {
 		cover = extractBookCover([]byte(body), base)
 	}
