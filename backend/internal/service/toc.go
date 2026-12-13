@@ -104,25 +104,39 @@ func (s *TOCService) GetChapters(ctx context.Context, userID, bookID uuid.UUID, 
 		return nil, err
 	}
 
-	localCount, err := s.chapters.CountReadable(ctx, s.pool, userID, bookID, src.ID)
-	if err != nil {
-		return nil, err
-	}
-	if book.BookType != repository.BookTypeLocal && (refresh || localCount == 0) {
+	online := book.BookType != repository.BookTypeLocal
+	if online && refresh {
 		if err := s.refresh(ctx, userID, book, src); err != nil {
 			return nil, err
 		}
 	}
 
-	items, refreshedAt, err := s.chapters.ListWithOverridesAndRefreshTime(ctx, s.pool, userID, bookID, src.ID)
+	readSnapshot := func() ([]*repository.TOCChapter, *time.Time, int, error) {
+		items, refreshedAt, err := s.chapters.ListWithOverridesAndRefreshTime(ctx, s.pool, userID, bookID, src.ID)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		total := 0
+		for _, item := range items {
+			if item.ChapterIndex != nil {
+				total++
+			}
+		}
+		return items, refreshedAt, total, nil
+	}
+	items, refreshedAt, total, err := readSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	// Keep the count in the same snapshot as the rows returned above.
-	total := 0
-	for _, item := range items {
-		if item.ChapterIndex != nil {
-			total++
+	// An existing catalogue is sufficient. First reads without a readable
+	// chapter still fetch and then read the newly published snapshot.
+	if online && !refresh && total == 0 {
+		if err := s.refresh(ctx, userID, book, src); err != nil {
+			return nil, err
+		}
+		items, refreshedAt, total, err = readSnapshot()
+		if err != nil {
+			return nil, err
 		}
 	}
 
