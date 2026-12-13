@@ -601,11 +601,20 @@ func sameContentOrigin(a, b *url.URL) bool {
 }
 
 func standardContentNextURL(node parser.RuleNode, firstPage *url.URL, current string, page int) string {
-	if firstPage == nil || !strings.HasSuffix(firstPage.Path, ".html") {
+	if firstPage == nil {
+		return ""
+	}
+	var ext string
+	switch {
+	case strings.HasSuffix(firstPage.Path, ".html"):
+		ext = ".html"
+	case strings.HasSuffix(firstPage.Path, ".htm"):
+		ext = ".htm"
+	default:
 		return ""
 	}
 	// A navigation label alone can point to another chapter. Require an exact sequential filename.
-	expectedPath := fmt.Sprintf("%s-%d.html", strings.TrimSuffix(firstPage.Path, ".html"), page)
+	expectedPath := fmt.Sprintf("%s-%d%s", strings.TrimSuffix(firstPage.Path, ext), page, ext)
 	for _, href := range node.ContentPaginationLinks() {
 		next := contentPageURL(resolveURL(current, href))
 		u, _ := url.Parse(next)
