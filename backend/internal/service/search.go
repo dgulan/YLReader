@@ -511,10 +511,10 @@ func parseSearchRules(raw json.RawMessage) searchRules {
 			out.WordCount = rawText(m, "wordCount")
 		}
 	}
-	if out.SearchURL == "" {
+	if strings.TrimSpace(out.SearchURL) == "" {
 		out.SearchURL = rawText(obj, "searchUrl")
 	}
-	if out.BookList == "" {
+	if strings.TrimSpace(out.BookList) == "" {
 		out.BookList = firstNonEmpty(rawText(obj, "ruleSearchList"), nestedText(obj, "ruleSearch", "bookList"))
 	}
 	if out.Name == "" {
