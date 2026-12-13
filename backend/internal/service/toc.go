@@ -591,9 +591,9 @@ func tocPageKey(raw string) string {
 	}
 	authority := authorityAndRest[:end]
 	hostStart := strings.LastIndexByte(authority, '@') + 1
-	// A host case variation identifies the same page; path and query
-	// retain their exact bytes, and the fetched URL is never rewritten.
-	return scheme + "://" + authority[:hostStart] +
+	// Scheme and host case variations identify the same page; path and
+	// query retain their exact bytes, and the fetched URL is never rewritten.
+	return strings.ToLower(scheme) + "://" + authority[:hostStart] +
 		strings.ToLower(authority[hostStart:]) + authorityAndRest[end:]
 }
 
