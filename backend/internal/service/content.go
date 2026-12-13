@@ -356,17 +356,30 @@ func (s *ContentService) loadCache(ctx context.Context, key string, targetSource
 	// Legacy cache entries lack the charset that was used to decode the body.
 	// Refill on demand rather than showing text decoded with an unknown setting.
 	if p.SourceID != targetSourceID || p.ResponseCharset == nil ||
-		*p.ResponseCharset != strings.ToLower(responseCharset) {
+		bodyCacheCharset(*p.ResponseCharset) != bodyCacheCharset(responseCharset) {
 		return cachedPayload{}, false
 	}
 	return p, true
+}
+
+// bodyCacheCharset mirrors only the existing decoder aliases; no decode behavior changes.
+func bodyCacheCharset(label string) string {
+	label = strings.ToLower(label)
+	switch label {
+	case "gb2312":
+		return "gbk"
+	case "utf8":
+		return "utf-8"
+	default:
+		return label
+	}
 }
 
 func (s *ContentService) storeCache(ctx context.Context, key string, responseCharset string, p cachedPayload) {
 	if s.cache == nil || strings.TrimSpace(p.Content) == "" {
 		return
 	}
-	charset := strings.ToLower(responseCharset)
+	charset := bodyCacheCharset(responseCharset)
 	p.ResponseCharset = &charset
 	raw, err := json.Marshal(p)
 	if err != nil {
@@ -837,7 +850,7 @@ func (s *ContentService) fillDeferredOffset(ctx context.Context, userID, bookID 
 	if err != nil {
 		return err
 	}
-	if !latest.Enabled || !strings.EqualFold(derefString(source.Charset), derefString(latest.Charset)) ||
+	if !latest.Enabled || bodyCacheCharset(derefString(source.Charset)) != bodyCacheCharset(derefString(latest.Charset)) ||
 		contentRulesFingerprint(source.Rules, nil, contentSourceHeaders(source, chapterURL)) !=
 			contentRulesFingerprint(latest.Rules, nil, contentSourceHeaders(latest, chapterURL)) {
 		return nil
