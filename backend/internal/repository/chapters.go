@@ -53,9 +53,15 @@ func (r *ChapterRepository) ReplaceTOC(ctx context.Context, q Querier, userID, b
 	ordered := make([]Chapter, len(chapters))
 	copy(ordered, chapters)
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].SortOrder < ordered[j].SortOrder })
+	// Each plain INSERT either writes its entire batch or returns an error.
+	// Count readable rows during preparation; the final result needs no rescan.
+	total := 0
 	for i := range ordered {
 		ordered[i].BookID = bookID
 		ordered[i].SourceID = sourceID
+		if ordered[i].ChapterIndex != nil {
+			total++
+		}
 	}
 
 	const batchSize = 500
@@ -69,13 +75,6 @@ func (r *ChapterRepository) ReplaceTOC(ctx context.Context, q Querier, userID, b
 		}
 	}
 
-	var total int
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM chapters c
-		JOIN books b ON b.id = c.book_id AND b.user_id = $1
-		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL`,
-		userID, bookID, sourceID).Scan(&total); err != nil {
-		return 0, err
-	}
 	return total, nil
 }
 
