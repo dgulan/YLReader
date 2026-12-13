@@ -622,7 +622,7 @@ func parseTOCTime(raw string) *time.Time {
 	if raw == "" {
 		return nil
 	}
-	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05Z07:00", "2006-01-02 15:04:05", "2006-01-02", "2006-01-02T15:04Z07:00", "2006-01-02 15:04Z07:00"} {
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05Z07:00", "2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02", "2006-01-02T15:04Z07:00", "2006-01-02 15:04Z07:00"} {
 		if t, err := time.Parse(layout, raw); err == nil {
 			return &t
 		}
