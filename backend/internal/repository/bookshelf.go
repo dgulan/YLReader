@@ -49,6 +49,9 @@ type BookshelfFilter struct {
 	Offset      int
 }
 
+// bookshelfLikeLiteral keeps user-entered titles and authors literal in ILIKE.
+var bookshelfLikeLiteral = strings.NewReplacer("\\", "\\\\", "%", "\\%", "_", "\\_")
+
 // where 生成 v_bookshelf 的过滤条件与参数（参数从 $2 起，$1 固定为 userID）。
 func (f BookshelfFilter) where() (string, []any) {
 	conds := []string{`user_id = $1`}
@@ -58,7 +61,7 @@ func (f BookshelfFilter) where() (string, []any) {
 		return "$" + strconv.Itoa(len(args)+1)
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
-		like := "%" + q + "%"
+		like := "%" + bookshelfLikeLiteral.Replace(q) + "%"
 		conds = append(conds, `(name ILIKE `+arg(like)+` OR author ILIKE `+arg(like)+`)`)
 	}
 	if s := strings.TrimSpace(f.Status); s != "" {
