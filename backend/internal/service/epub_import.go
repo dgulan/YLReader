@@ -601,9 +601,9 @@ func writeEPUBReading(n *html.Node, b *strings.Builder) {
 	}
 }
 
-// NCX line wrapping is layout, not part of the chapter title. Keep ordinary
+// Line wrapping in EPUB navigation is layout, not part of a chapter title. Keep ordinary
 // internal spacing and non-breaking spaces on unwrapped text.
-func ncxLabel(label string) string {
+func normalizeEPUBNavLineWrap(label string) string {
 	label = strings.TrimSpace(label)
 	if !strings.ContainsAny(label, "\r\n") {
 		return label
@@ -630,7 +630,7 @@ func flattenNCX(ctx context.Context, points []ncxPoint, out *[]tocEntry) error {
 			return fmt.Errorf("%w: epub toc entries exceed %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 		}
 		*out = append(*out, tocEntry{
-			Title:    ncxLabel(p.Label),
+			Title:    normalizeEPUBNavLineWrap(p.Label),
 			Href:     p.Content.Src,
 			HasChild: len(p.Points) > 0,
 		})
@@ -774,7 +774,7 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 // epubNavLabel prefers the existing visible label. For image-only entries,
 // use authored alternative text without loading the image.
 func epubNavLabel(n *html.Node) string {
-	if text := strings.TrimSpace(textOfNode(n)); text != "" {
+	if text := normalizeEPUBNavLineWrap(textOfNode(n)); text != "" {
 		return text
 	}
 	var b strings.Builder
