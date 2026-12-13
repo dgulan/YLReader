@@ -765,8 +765,7 @@ func (s *ContentService) fillDeferredOffset(ctx context.Context, userID, bookID,
 	if !exists {
 		return nil
 	}
-	p.CharOffset = offset
-	if err = progress.Update(ctx, tx, p, p.Version); errors.Is(err, repository.ErrVersionConflict) {
+	if err = progress.UpdateDeferredOffset(ctx, tx, userID, bookID, offset, p.Version); errors.Is(err, repository.ErrVersionConflict) {
 		return nil
 	} else if err != nil {
 		return err

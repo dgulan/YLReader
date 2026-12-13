@@ -108,6 +108,17 @@ func (r *ProgressRepository) Update(ctx context.Context, q Querier, p *ReadingPr
 	return err
 }
 
+// UpdateDeferredOffset applies only the derived chapter offset. Do not
+// reinterpret any saved progress fields when a content read fills the offset.
+func (r *ProgressRepository) UpdateDeferredOffset(ctx context.Context, q Querier, userID, bookID uuid.UUID, offset int32, expectedVersion int64) error {
+	tag, err := q.Exec(ctx, `UPDATE reading_progress SET char_offset=$3, version=version+1
+		WHERE user_id=$1 AND book_id=$2 AND version=$4`, userID, bookID, offset, expectedVersion)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrVersionConflict
+	}
+	return err
+}
+
 // Exists 判断某用户某书是否已有持久化进度记录（用于区分「合成 version=1」与真实记录）。
 func (r *ProgressRepository) Exists(ctx context.Context, q Querier, userID, bookID uuid.UUID) (bool, error) {
 	var ok bool
