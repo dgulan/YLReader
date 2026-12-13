@@ -23,7 +23,7 @@ import (
 
 // TXT 分章正则：允许行首缩进（含全角空格）。
 const (
-	txtLead = `[\s\p{Zs}]*`
+	txtLead = `[\s\p{Zs}\x{FEFF}]*`
 	txtNum  = `[零〇一二两兩三四五六七八九十百千万\d０-９]+`
 	// Chapter and section headings accept fullwidth digits without rewriting the title.
 	txtChapterNum = `[零〇一二两兩三四五六七八九十百千万\d０-９]+`
@@ -294,7 +294,10 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		title := strings.TrimSpace(text[loc[0]:loc[1]])
+		// A concatenated TXT may leave a file marker at the next heading.
+		title := strings.TrimSpace(strings.TrimLeftFunc(text[loc[0]:loc[1]], func(r rune) bool {
+			return r == '\uFEFF' || unicode.IsSpace(r)
+		}))
 		start := loc[1]
 		end := len(text)
 		if i+1 < len(locs) {
