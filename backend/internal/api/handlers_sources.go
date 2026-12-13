@@ -518,7 +518,8 @@ func toAPISource(s *repository.BookSource) Source {
 
 // parseImportPayload 解析导入数据：对象数组或单对象。
 func parseImportPayload(data string) ([]json.RawMessage, error) {
-	data = strings.TrimSpace(data)
+	// A UTF-8 file may carry one encoding signature before its JSON text.
+	data = strings.TrimSpace(strings.TrimPrefix(data, "\uFEFF"))
 	if data == "" {
 		return nil, fmt.Errorf("%w: empty data", repository.ErrInvalidArgument)
 	}
