@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	bracketIndex = regexp.MustCompile(`\[(\d+)\]`)
+	jsonPathToken = regexp.MustCompile(`"(?:\\.|[^"\\])*"|\[(?:\*|\d+)\]`)
 )
 
 // evalJSON 用 gjson 求值 JSONPath 规则（@Json: 或 `$.`/`$[` 前缀），支持
@@ -72,8 +72,17 @@ func toGJSONPath(rule string) string {
 		return strings.TrimPrefix(rule, ".")
 	}
 	terminalWildcard := strings.HasSuffix(rule, "[*]")
-	rule = strings.ReplaceAll(rule, "[*]", ".#")
-	rule = bracketIndex.ReplaceAllString(rule, ".$1")
+	// Quoted filter operands are literal values, not array path operators.
+	rule = jsonPathToken.ReplaceAllStringFunc(rule, func(token string) string {
+		switch {
+		case token[0] == '"':
+			return token
+		case token == "[*]":
+			return ".#"
+		default:
+			return "." + token[1:len(token)-1]
+		}
+	})
 	if terminalWildcard {
 		rule += ".@this"
 	}
