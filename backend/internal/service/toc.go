@@ -522,9 +522,22 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 
 func tocPageKey(raw string) string {
 	if i := strings.IndexByte(raw, '#'); i >= 0 {
-		return raw[:i]
+		raw = raw[:i]
 	}
-	return raw
+	scheme, authorityAndRest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return raw
+	}
+	end := strings.IndexAny(authorityAndRest, "/?")
+	if end < 0 {
+		end = len(authorityAndRest)
+	}
+	authority := authorityAndRest[:end]
+	hostStart := strings.LastIndexByte(authority, '@') + 1
+	// A host case variation identifies the same page; path and query
+	// retain their exact bytes, and the fetched URL is never rewritten.
+	return scheme + "://" + authority[:hostStart] +
+		strings.ToLower(authority[hostStart:]) + authorityAndRest[end:]
 }
 
 // evalText 求值可选规则；规则为空或求值失败返回空串。
