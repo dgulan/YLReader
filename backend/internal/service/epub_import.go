@@ -358,6 +358,10 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 			if writeEPUBNumericScript(n, b) {
 				return
 			}
+		case "q":
+			if writeEPUBInlineQuote(n, b) {
+				return
+			}
 		case "ruby":
 			if writeEPUBRubyFallback(n, b) {
 				return
@@ -519,6 +523,28 @@ func writeEPUBNumericScript(n *html.Node, b *strings.Builder) bool {
 	for i := 0; i < len(child.Data); i++ {
 		b.WriteRune(digits[child.Data[i]-'0'])
 	}
+	return true
+}
+
+// Preserve HTML's basic inline quotation meaning in the text-only reader.
+// Keep any authored quotation punctuation and leave complex quotations alone.
+func writeEPUBInlineQuote(n *html.Node, b *strings.Builder) bool {
+	c := n.FirstChild
+	if n.Namespace != "" || c == nil || c.NextSibling != nil || c.Type != html.TextNode {
+		return false
+	}
+	text := strings.TrimSpace(c.Data)
+	if text == "" {
+		return false
+	}
+	for _, pair := range [][2]string{{"“", "”"}, {"‘", "’"}, {"\"", "\""}, {"'", "'"}, {"「", "」"}, {"『", "』"}, {"«", "»"}, {"„", "“"}} {
+		if strings.HasPrefix(text, pair[0]) && strings.HasSuffix(text, pair[1]) {
+			return false
+		}
+	}
+	b.WriteRune('“')
+	b.WriteString(c.Data)
+	b.WriteRune('”')
 	return true
 }
 
