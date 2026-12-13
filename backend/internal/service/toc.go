@@ -709,7 +709,7 @@ func parseTOCRules(raw json.RawMessage) tocRules {
 	if out.UpdateTime == "" {
 		out.UpdateTime = firstNonEmpty(rawText(obj, "ruleTocUpdateTime"), nestedText(obj, "ruleToc", "updateTime"))
 	}
-	if out.NextTocURL == "" {
+	if strings.TrimSpace(out.NextTocURL) == "" {
 		out.NextTocURL = firstNonEmpty(rawText(obj, "ruleTocNextTocUrl"), nestedText(obj, "ruleToc", "nextTocUrl"))
 	}
 	return out
