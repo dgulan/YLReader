@@ -587,6 +587,14 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 		return nil, err
 	}
 	items := make([]BookItem, 0, len(nodes))
+	// Identical repeated result cards should not occupy a second page slot.
+	// Keep authors/editions with distinct metadata, even at the same URL.
+	type resultIdentity struct {
+		BookItem
+		wordCount    int
+		hasWordCount bool
+	}
+	seen := make(map[resultIdentity]struct{}, len(nodes))
 	for _, node := range nodes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -601,7 +609,7 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 		if name == "" || ValidateSourceURL(bookURL) != nil {
 			continue
 		}
-		items = append(items, BookItem{
+		item := BookItem{
 			Name:          name,
 			Author:        author,
 			BookURL:       bookURL,
@@ -611,7 +619,17 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 			Kind:          evalBookField(ctx, engine, node, rules.Kind),
 			LatestChapter: evalBookField(ctx, engine, node, rules.LastChapter),
 			WordCount:     parseSearchWordCount(evalBookField(ctx, engine, node, rules.WordCount)),
-		})
+		}
+		key := resultIdentity{BookItem: item}
+		if item.WordCount != nil {
+			key.BookItem.WordCount = nil
+			key.wordCount, key.hasWordCount = *item.WordCount, true
+		}
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		items = append(items, item)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
