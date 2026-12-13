@@ -23,7 +23,7 @@ import (
 
 // TXT 分章正则：允许行首缩进（含全角空格）。
 const (
-	txtLead = `[\s\x{3000}]*`
+	txtLead = `[\s\p{Zs}]*`
 	txtNum  = `[零一二三四五六七八九十百千万\d０-９]+`
 	// Chapter and section headings accept fullwidth digits without rewriting the title.
 	txtChapterNum = `[零一二两兩三四五六七八九十百千万\d０-９]+`
