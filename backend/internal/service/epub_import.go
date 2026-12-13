@@ -475,8 +475,8 @@ func textOfNode(n *html.Node) string {
 	walk = func(x *html.Node) {
 		if x.Type == html.ElementNode && x.Namespace == "" {
 			switch x.Data {
-			case "template":
-				// Inert template contents are not part of a visible navigation label.
+			case "template", "style":
+				// Template contents and stylesheets are not visible navigation labels.
 				return
 			case "br":
 				b.WriteByte(' ')
