@@ -257,6 +257,12 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 			if err != nil {
 				return err
 			}
+			// Other chapters can move even when the saved position did not.
+			// Let the existing summary update compare persisted fields before
+			// changing its version; bookmark moves still publish in this transaction.
+			if refs.Progress != nil && progress.ChapterIndex == refs.Progress.ChapterIndex {
+				summaryOnly, appendedTotal = true, positions.total
+			}
 		} else if positions.hasLabelChanges(old) || (len(positions.old) > 0 && positions.total > len(positions.old)) {
 			refs, err = s.chapters.LockTOCReferences(ctx, tx, userID, book.ID)
 			if err != nil {
