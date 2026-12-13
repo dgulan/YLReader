@@ -172,6 +172,11 @@ func evalListNodesCSS(rule, content string) ([]RuleNode, error) {
 			}
 		}
 	}
+	// Each goquery Selection is already unique. Keep deduplication for
+	// overlaps only when results from several selections are combined.
+	if len(results) == 1 {
+		return results[0], nil
+	}
 	combined := combine(results, op)
 	out := combined[:0]
 	seen := make(map[*html.Node]bool)
