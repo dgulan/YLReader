@@ -48,7 +48,7 @@ func (r *BookmarkRepository) ListByBook(ctx context.Context, q Querier, userID, 
 		`SELECT `+bookmarkColumns+`
 		   FROM bookmarks
 		  WHERE user_id = $1 AND book_id = $2
-		  ORDER BY chapter_index ASC, char_offset ASC, created_at ASC`,
+		  ORDER BY chapter_index ASC, char_offset ASC`,
 		userID, bookID)
 	if err != nil {
 		return nil, err
