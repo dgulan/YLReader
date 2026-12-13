@@ -27,6 +27,8 @@ const (
 	txtNum  = `[零一二三四五六七八九十百千万\d０-９]+`
 	// Chapter and section headings accept fullwidth digits without rewriting the title.
 	txtChapterNum = `[零一二三四五六七八九十百千万\d０-９]+`
+	// Keep the legacy I/V/X forms and require standard spelling for 40–3999.
+	txtLargeRoman = `(?i:(?:(?:m{1,3}(?:cm|cd|d?c{0,3})|cm|cd|dc{0,3}|c{1,3})(?:xc|xl|l?x{0,3})|xc|xl|lx{0,3})(?:ix|iv|v?i{0,3}))`
 )
 
 var (
@@ -34,7 +36,7 @@ var (
 	reZhChapter = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `(?:章[^\n]*|回(?:[ \t\p{Zs}\p{P}][^\n]*)?)$`)
 	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `[节節][^\n]*$`)
 	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第` + txtNum + `卷|卷[零一二三四五六七八九十百千\d０-９]+)[^\n]*$`)
-	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?i:Chapter|Chap\.?)[ \t\p{Zs}]+(?:\d[^\n]*|[IVXivx]+(?:[^\p{L}\p{N}\p{M}\n][^\n]*)?)$`)
+	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?i:Chapter|Chap\.?)[ \t\p{Zs}]+(?:\d[^\n]*|(?:[IVXivx]+|` + txtLargeRoman + `)(?:[^\p{L}\p{N}\p{M}\n][^\n]*)?)$`)
 	reNumTitle  = regexp.MustCompile(`(?m)^[ \t\p{Zs}]*\d+(?:[.、][ \t\p{Zs}]*|[ \t\p{Zs}]+)[^ \t\p{Zs}\r\n][^\r\n]{0,29}\r?$`)
 )
 
