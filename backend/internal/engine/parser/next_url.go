@@ -9,15 +9,14 @@ import (
 	"yreader/backend/internal/engine/sandbox"
 )
 
-// EvalNextURL returns the first non-empty value from the normal rule pipeline.
+// EvalNextURL returns the first non-empty document link from the normal rule pipeline.
 // The caller resolves and validates the target before fetching it.
 func (e *Engine) EvalNextURL(ctx context.Context, nextRule, content string) (string, error) {
 	values, err := e.EvalList(ctx, nextRule, content)
 	if err != nil {
 		return "", err
 	}
-	next := strings.TrimSpace(firstNonEmpty(values))
-	if next == "" {
+	if firstNonEmpty(values) == "" {
 		return "", nil
 	}
 
@@ -25,14 +24,18 @@ func (e *Engine) EvalNextURL(ctx context.Context, nextRule, content string) (str
 	// Regex and standalone JS may instead extract a URL from raw markup.
 	first := splitSourceRule(nextRule)[0]
 	mode, _ := detectMode(first.raw)
-	if mode == ModeRegex || first.mode == ModeJS {
-		next = strings.TrimSpace(html.UnescapeString(next))
+	for _, value := range values {
+		next := strings.TrimSpace(value)
+		if mode == ModeRegex || first.mode == ModeJS {
+			next = strings.TrimSpace(html.UnescapeString(next))
+		}
+		if next == "" || strings.HasPrefix(next, "#") {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(next), "javascript:") {
+			return "", fmt.Errorf("%w: invalid next page link", sandbox.ErrRuleExecution)
+		}
+		return next, nil
 	}
-	if strings.HasPrefix(next, "#") {
-		return "", nil
-	}
-	if strings.HasPrefix(strings.ToLower(next), "javascript:") {
-		return "", fmt.Errorf("%w: invalid next page link", sandbox.ErrRuleExecution)
-	}
-	return next, nil
+	return "", nil
 }
