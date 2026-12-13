@@ -30,10 +30,13 @@ func (n RuleNode) ContentPaginationLinks() []string {
 		Find("a[rel~=next i][href], .prenext a[href], .bottem2 a[href], .page_chapter a[href]").
 		Each(func(_ int, link *goquery.Selection) {
 			label := strings.TrimSpace(link.Text())
-			if label == "下一章" || label == "下章" {
+			// A section label is chapter navigation, not continuation,
+			// even when the site marks it rel=next.
+			switch label {
+			case "下一章", "下章", "下一節", "下節":
 				return
 			}
-			next := label == "下一页" || label == "下页"
+			next := label == "下一页" || label == "下页" || label == "下一頁" || label == "下頁"
 			if !next {
 				for token := range strings.FieldsSeq(strings.ToLower(link.AttrOr("rel", ""))) {
 					if token == "next" {
