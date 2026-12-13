@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
+	"golang.org/x/net/html"
 )
 
 // NewHTMLDocumentNode 解析整页 HTML，并包装为可直接交给 EvalField 消费的根节点。
@@ -29,6 +30,11 @@ func (n RuleNode) ContentPaginationLinks() []string {
 	goquery.NewDocumentFromNode(n.docNode).
 		Find("a[rel~=next i][href], .prenext a[href], .bottem2 a[href], .page_chapter a[href]").
 		Each(func(_ int, link *goquery.Selection) {
+			for ancestor := link.Get(0).Parent; ancestor != nil; ancestor = ancestor.Parent {
+				if ancestor.Type == html.ElementNode && ancestor.Namespace == "" && ancestor.Data == "template" {
+					return
+				}
+			}
 			label := strings.TrimSpace(link.Text())
 			if label == "" {
 				// Icon-only links can explicitly describe their navigation target.
