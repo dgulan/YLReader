@@ -106,11 +106,24 @@ func (s *BookService) RefreshIntro(ctx context.Context, userID, bookID uuid.UUID
 	if intro == "" {
 		return book, progress, nil
 	}
-	updated, err := s.Update(ctx, userID, bookID, repository.BookPatch{Intro: &intro}, version)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	return updated, progress, nil
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := s.books.UpdateMeta(ctx, tx, userID, bookID, repository.BookPatch{Intro: &intro}, version); err != nil {
+		return nil, nil, err
+	}
+	// Fetching the introduction may overlap a chapter read that resolves a
+	// deferred progress offset without touching the book metadata version.
+	updated, latestProgress, err := s.books.GetWithProgress(ctx, tx, userID, bookID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+	return updated, latestProgress, nil
 }
 
 // Create 加入书架：先查后写（严禁依赖 23505 后在同一事务内挽救，PostgreSQL 会把事务置为 aborted）。
