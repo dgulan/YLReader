@@ -50,11 +50,17 @@ type epubManifestItem struct {
 
 type epubPackage struct {
 	Metadata struct {
-		Titles  []string `xml:"title"`
+		Titles []struct {
+			ID    string `xml:"id,attr"`
+			Value string `xml:",chardata"`
+		} `xml:"title"`
 		Creator []string `xml:"creator"`
 		Meta    []struct {
-			Name    string `xml:"name,attr"`
-			Content string `xml:"content,attr"`
+			Name     string `xml:"name,attr"`
+			Content  string `xml:"content,attr"`
+			Property string `xml:"property,attr"`
+			Refines  string `xml:"refines,attr"`
+			Value    string `xml:",chardata"`
 		} `xml:"meta"`
 	} `xml:"metadata"`
 	Manifest struct {
@@ -591,9 +597,35 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	// Preserve the previous last-title precedence when titles are present,
 	// but do not let an empty trailing placeholder erase a real title.
 	for i := len(pkg.Metadata.Titles) - 1; i >= 0; i-- {
-		if title := strings.TrimSpace(pkg.Metadata.Titles[i]); title != "" {
+		if title := strings.TrimSpace(pkg.Metadata.Titles[i].Value); title != "" {
 			pb.Title = title
 			break
+		}
+	}
+	// Prefer an explicit, unambiguous main title over positional fallbacks.
+	mainRef := ""
+	for _, meta := range pkg.Metadata.Meta {
+		if meta.Property != "title-type" || strings.TrimSpace(meta.Value) != "main" {
+			continue
+		}
+		if id, ok := strings.CutPrefix(strings.TrimSpace(meta.Refines), "#"); ok && id != "" {
+			if mainRef != "" && mainRef != id {
+				mainRef = ""
+				break
+			}
+			mainRef = id
+		}
+	}
+	if mainRef != "" {
+		matches, value := 0, ""
+		for _, title := range pkg.Metadata.Titles {
+			if title.ID == mainRef {
+				matches++
+				value = strings.TrimSpace(title.Value)
+			}
+		}
+		if matches == 1 && value != "" {
+			pb.Title = value
 		}
 	}
 	// Keep the first named creator; some EPUBs lead with an empty placeholder.
