@@ -329,7 +329,7 @@ func txtPreface(prefix string) string {
 			break
 		}
 		switch strings.TrimSpace(label) {
-		case "书名", "作者", "简介":
+		case "书名", "書名", "作者", "简介", "簡介":
 			prefix = strings.TrimSpace(rest)
 		default:
 			return prefix
