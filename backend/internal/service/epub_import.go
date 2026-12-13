@@ -973,20 +973,29 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			if cerr != nil && !errors.Is(cerr, errEPUBEntryNotFound) {
 				return nil, nil, cerr
 			}
-			if cerr == nil {
+			if cerr == nil && len(data) != 0 {
 				pb.Cover = data
 				pb.CoverExt = strings.TrimPrefix(path.Ext(it.Href), ".")
 			}
 			break
 		}
-		if pb.Cover == nil && strings.Contains(it.Properties, "cover-image") {
+	}
+	if pb.Cover == nil {
+		for _, it := range pkg.Manifest.Items {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			if !slices.Contains(strings.Fields(it.Properties), "cover-image") {
+				continue
+			}
 			data, cerr := readZipByName(ctx, zr, resolveHref(opfDir, it.Href), budget)
 			if cerr != nil && !errors.Is(cerr, errEPUBEntryNotFound) {
 				return nil, nil, cerr
 			}
-			if cerr == nil {
+			if cerr == nil && len(data) != 0 {
 				pb.Cover = data
 				pb.CoverExt = strings.TrimPrefix(path.Ext(it.Href), ".")
+				break
 			}
 		}
 	}
