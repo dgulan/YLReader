@@ -464,9 +464,15 @@ func textOfNode(n *html.Node) string {
 	var b strings.Builder
 	var walk func(*html.Node)
 	walk = func(x *html.Node) {
-		if x.Type == html.ElementNode && x.Namespace == "" && x.Data == "br" {
-			b.WriteByte(' ')
-			return
+		if x.Type == html.ElementNode && x.Namespace == "" {
+			switch x.Data {
+			case "template":
+				// Inert template contents are not part of a visible navigation label.
+				return
+			case "br":
+				b.WriteByte(' ')
+				return
+			}
 		}
 		if x.Type == html.TextNode {
 			b.WriteString(x.Data)
