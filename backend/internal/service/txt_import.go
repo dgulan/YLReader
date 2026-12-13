@@ -275,6 +275,11 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 		return nil
 	}
 	if preface := txtPreface(text[:locs[0][0]]); preface != "" {
+		// The reader already renders the preface chapter's title separately.
+		// Only discard a duplicate standalone heading, never preface prose.
+		if title, body, ok := strings.Cut(preface, "\n"); ok && title == "序章" && strings.TrimSpace(body) != "" {
+			preface = strings.TrimLeft(body, "\n")
+		}
 		if err := appendChapter("序章", preface, false); err != nil {
 			return nil, nil, err
 		}
