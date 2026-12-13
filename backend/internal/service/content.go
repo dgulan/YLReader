@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -120,6 +121,11 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	case chapterID != nil:
 		chapter, err = s.chapters.GetByID(ctx, s.pool, userID, bookID, *chapterID, activeSourceID)
 	default:
+		// PostgreSQL chapter indexes are int4. A larger request cannot identify
+		// a stored chapter and must not narrow to a different index.
+		if *chapterIndex > math.MaxInt32 {
+			return nil, repository.ErrNotFound
+		}
 		chapter, err = s.chapters.GetByIndex(ctx, s.pool, userID, bookID, activeSourceID, int32(*chapterIndex))
 	}
 	if err != nil {
