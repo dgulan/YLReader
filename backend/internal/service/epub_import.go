@@ -245,6 +245,10 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 		case "br":
 			b.WriteString("\n")
 			return
+		case "ruby":
+			if writeEPUBRubyFallback(n, b) {
+				return
+			}
 		case "img":
 			// In plain text, retain the author's description without loading the image.
 			for _, attr := range n.Attr {
@@ -277,6 +281,30 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		walkEPUBText(c, b)
 	}
+}
+
+// writeEPUBRubyFallback keeps base text and reading distinct when the source
+// did not supply its own plain-text delimiters.
+func writeEPUBRubyFallback(n *html.Node, b *strings.Builder) bool {
+	for child := n.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && child.Data == "rp" {
+			return false
+		}
+	}
+	for child := n.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type != html.ElementNode || child.Data != "rt" {
+			walkEPUBText(child, b)
+			continue
+		}
+		var reading strings.Builder
+		walkEPUBText(child, &reading)
+		if label := strings.TrimSpace(reading.String()); label != "" {
+			b.WriteByte('(')
+			b.WriteString(label)
+			b.WriteByte(')')
+		}
+	}
+	return true
 }
 
 // flattenNCX 先序打平 NCX 目录。
