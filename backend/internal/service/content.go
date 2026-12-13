@@ -819,10 +819,10 @@ func parseContentRules(raw json.RawMessage) contentRules {
 			out.ReplaceRegex = rawText(m, "replaceRegex")
 		}
 	}
-	if out.Content == "" {
+	if strings.TrimSpace(out.Content) == "" {
 		out.Content = firstNonEmpty(rawText(obj, "ruleContent"), nestedText(obj, "ruleContent", "content"))
 	}
-	if out.NextContentURL == "" {
+	if strings.TrimSpace(out.NextContentURL) == "" {
 		out.NextContentURL = firstNonEmpty(rawText(obj, "ruleContentNextContentUrl"), nestedText(obj, "ruleContent", "nextContentUrl"))
 	}
 	if out.ReplaceRegex == "" {
