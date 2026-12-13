@@ -247,16 +247,26 @@ func extractEPUBText(data []byte) (string, string, error) {
 	return normalizeText(b.String()), title, nil
 }
 
+func epubHasHiddenAttribute(n *html.Node) bool {
+	if n.Type != html.ElementNode || n.Namespace != "" {
+		return false
+	}
+	for _, a := range n.Attr {
+		if a.Namespace == "" && a.Key == "hidden" {
+			return true
+		}
+	}
+	return false
+}
+
 func firstVisibleEPUBH1(n *html.Node) *html.Node {
+	if epubHasHiddenAttribute(n) {
+		return nil
+	}
 	if n.Type == html.ElementNode && n.Namespace == "" {
 		switch n.Data {
 		case "head", "template", "style", "script":
 			return nil
-		}
-		for _, a := range n.Attr {
-			if a.Namespace == "" && a.Key == "hidden" {
-				return nil
-			}
 		}
 		if n.Data == "h1" {
 			return n
@@ -537,6 +547,9 @@ func epubNavLabel(n *html.Node) string {
 	var b strings.Builder
 	var walk func(*html.Node)
 	walk = func(x *html.Node) {
+		if epubHasHiddenAttribute(x) {
+			return
+		}
 		if x.Type == html.ElementNode && x.Namespace == "" && x.Data == "template" {
 			return
 		}
@@ -566,6 +579,9 @@ func textOfNode(n *html.Node) string {
 	var walk func(*html.Node)
 	walk = func(x *html.Node) {
 		if x.Type == html.ElementNode && x.Namespace == "" {
+			if epubHasHiddenAttribute(x) {
+				return
+			}
 			switch x.Data {
 			case "template", "style":
 				// Template contents and stylesheets are not visible navigation labels.
