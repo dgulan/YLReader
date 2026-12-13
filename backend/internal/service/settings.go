@@ -51,6 +51,10 @@ func (s *SettingsService) Get(ctx context.Context, userID uuid.UUID) (map[string
 
 // Patch 浅合并：值为 null 表示删除，其余为写入/覆盖；返回更新后的全量设置。
 func (s *SettingsService) Patch(ctx context.Context, userID uuid.UUID, patch map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	// An empty patch has no writes to protect: one read supplies the snapshot.
+	if len(patch) == 0 {
+		return s.Get(ctx, userID)
+	}
 	keys := make([]string, 0, len(patch))
 	for key, raw := range patch {
 		if !settingsKeyRe.MatchString(key) {
