@@ -616,6 +616,17 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 func parseSearchWordCount(value string) *int {
 	// Layout whitespace at a unit boundary is not part of the number.
 	value = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), "字"))
+	// Fold only typographic digit and decimal variants, not other numeric notation.
+	value = strings.Map(func(r rune) rune {
+		switch {
+		case r >= '０' && r <= '９':
+			return r - '０' + '0'
+		case r == '．':
+			return '.'
+		default:
+			return r
+		}
+	}, value)
 	scaled, hasUnit := strings.CutSuffix(value, "万")
 	if !hasUnit {
 		scaled, hasUnit = strings.CutSuffix(value, "萬")
