@@ -38,7 +38,7 @@ func (n RuleNode) ContentPaginationLinks() []string {
 			// even when the site marks it rel=next.
 			englishLabel := strings.Join(strings.Fields(label), " ")
 			switch label {
-			case "下一章", "下章", "下一節", "下節":
+			case "下一章", "下章", "下一节", "下节", "下一節", "下節":
 				return
 			}
 			if strings.EqualFold(englishLabel, "next chapter") {
