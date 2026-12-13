@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/net/html"
 
@@ -143,9 +144,24 @@ func (s *BookService) Create(ctx context.Context, userID uuid.UUID, in CreateBoo
 		cover = s.fetchBookCover(ctx, src, bookURL)
 	}
 
-	author := strings.TrimSpace(in.Author)
-	normName := textnorm.NormalizeBook(name)
-	normAuthor := textnorm.NormalizeAuthor(author)
+	in.Name = name
+	in.Author = strings.TrimSpace(in.Author)
+	in.BookURL = bookURL
+
+	book, status, err := s.addOnlineBook(ctx, userID, in, cover)
+	var conflict *pgconn.PgError
+	if errors.Is(err, repository.ErrDuplicate) && errors.As(err, &conflict) &&
+		conflict.Code == "23505" && conflict.ConstraintName == "uq_books_user_name_author" {
+		// A competing add committed after our lookup. The failed
+		// transaction has rolled back; retry once to attach the mapping.
+		return s.addOnlineBook(ctx, userID, in, cover)
+	}
+	return book, status, err
+}
+
+func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in CreateBookInput, cover *string) (*repository.Book, int, error) {
+	normName := textnorm.NormalizeBook(in.Name)
+	normAuthor := textnorm.NormalizeAuthor(in.Author)
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -166,7 +182,7 @@ func (s *BookService) Create(ctx context.Context, userID uuid.UUID, in CreateBoo
 		m := &repository.BookSourceMapping{
 			BookID:     existing.ID,
 			SourceID:   in.SourceID,
-			BookURL:    bookURL,
+			BookURL:    in.BookURL,
 			SyncStatus: repository.MappingStatusPending,
 		}
 		if uerr := s.mappings.UpsertStandby(ctx, tx, userID, m); uerr != nil {
@@ -183,12 +199,12 @@ func (s *BookService) Create(ctx context.Context, userID uuid.UUID, in CreateBoo
 			BookType:         repository.BookTypeOnline,
 			NormalizedName:   normName,
 			NormalizedAuthor: normAuthor,
-			Name:             name,
-			Author:           author,
+			Name:             in.Name,
+			Author:           in.Author,
 			CoverURL:         cover,
 			Status:           repository.BookStatusUnknown,
 			ActiveSourceID:   &in.SourceID,
-			ActiveBookURL:    &bookURL,
+			ActiveBookURL:    &in.BookURL,
 		}
 		if cerr := s.books.Create(ctx, tx, b); cerr != nil {
 			return nil, 0, cerr
@@ -196,7 +212,7 @@ func (s *BookService) Create(ctx context.Context, userID uuid.UUID, in CreateBoo
 		m := &repository.BookSourceMapping{
 			BookID:     b.ID,
 			SourceID:   in.SourceID,
-			BookURL:    bookURL,
+			BookURL:    in.BookURL,
 			SyncStatus: repository.MappingStatusActive,
 		}
 		if uerr := s.mappings.Upsert(ctx, tx, userID, m); uerr != nil {
