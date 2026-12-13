@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +31,48 @@ const (
 )
 
 var errEPUBEntryNotFound = errors.New("epub entry not found")
+
+var epubXMLCharset = regexp.MustCompile(`encoding[ \t\r\n]*=[ \t\r\n]*['\"]([^'\"]+)['\"]`)
+
+// unmarshalEPUBXML recognizes an explicit UTF-16 byte-order mark in ordinary
+// EPUB metadata and navigation XML. It does not change XHTML or DRM parsing.
+func unmarshalEPUBXML(data []byte, dest any) error {
+	var order binary.ByteOrder
+	declaredOrder := ""
+	if len(data) >= 2 {
+		switch {
+		case data[0] == 0xFF && data[1] == 0xFE:
+			order, declaredOrder = binary.LittleEndian, "utf-16le"
+		case data[0] == 0xFE && data[1] == 0xFF:
+			order, declaredOrder = binary.BigEndian, "utf-16be"
+		}
+	}
+	if order == nil {
+		return xml.Unmarshal(data, dest)
+	}
+	value, err := decodeUTF16(data[2:], order)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(value, "<?xml") && len(value) > 5 && strings.ContainsRune(" \t\r\n", rune(value[5])) {
+		declaration, _, _ := strings.Cut(value, "?>")
+		if match := epubXMLCharset.FindStringSubmatch(declaration); len(match) != 0 {
+			label := strings.ToLower(match[1])
+			if label != "utf-16" && label != declaredOrder {
+				return fmt.Errorf("epub XML encoding does not match UTF-16 byte order")
+			}
+		}
+	}
+	decoder := xml.NewDecoder(strings.NewReader(value))
+	decoder.CharsetReader = func(label string, reader io.Reader) (io.Reader, error) {
+		label = strings.ToLower(label)
+		if label == "utf-16" || label == declaredOrder {
+			return reader, nil // The BOM-directed conversion above already decoded the stream.
+		}
+		return nil, fmt.Errorf("unsupported EPUB XML encoding after UTF-16 conversion")
+	}
+	return decoder.Decode(dest)
+}
 
 type epubReadBudget struct {
 	remaining int64
@@ -748,7 +792,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		return nil, nil, fmt.Errorf("epub: %w", classifyEPUBReadError(err))
 	}
 	var ctr epubContainer
-	if err := xml.Unmarshal(containerRaw, &ctr); err != nil {
+	if err := unmarshalEPUBXML(containerRaw, &ctr); err != nil {
 		return nil, nil, fmt.Errorf("%w: epub: invalid container.xml: %w", repository.ErrInvalidArgument, err)
 	}
 	if len(ctr.Rootfiles) == 0 || strings.TrimSpace(ctr.Rootfiles[0].FullPath) == "" {
@@ -762,7 +806,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		return nil, nil, fmt.Errorf("epub: %w", classifyEPUBReadError(err))
 	}
 	var pkg epubPackage
-	if err := xml.Unmarshal(opfRaw, &pkg); err != nil {
+	if err := unmarshalEPUBXML(opfRaw, &pkg); err != nil {
 		return nil, nil, fmt.Errorf("%w: epub: invalid opf: %w", repository.ErrInvalidArgument, err)
 	}
 
@@ -884,7 +928,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			}
 			if nerr == nil {
 				var ncx epubNCX
-				if xml.Unmarshal(data, &ncx) == nil {
+				if unmarshalEPUBXML(data, &ncx) == nil {
 					tocDir = path.Dir(ncxPath)
 					if ferr := flattenNCX(ctx, ncx.NavMap.Points, &toc); ferr != nil {
 						return nil, nil, ferr
