@@ -50,7 +50,7 @@ type epubManifestItem struct {
 
 type epubPackage struct {
 	Metadata struct {
-		Title   string   `xml:"title"`
+		Titles  []string `xml:"title"`
 		Creator []string `xml:"creator"`
 		Meta    []struct {
 			Name    string `xml:"name,attr"`
@@ -556,9 +556,14 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	}
 
 	pb := &parsedBook{}
-	pb.Title = strings.TrimSpace(pkg.Metadata.Title)
-	if pb.Title == "" {
-		pb.Title = fallbackTitle
+	pb.Title = fallbackTitle
+	// Preserve the previous last-title precedence when titles are present,
+	// but do not let an empty trailing placeholder erase a real title.
+	for i := len(pkg.Metadata.Titles) - 1; i >= 0; i-- {
+		if title := strings.TrimSpace(pkg.Metadata.Titles[i]); title != "" {
+			pb.Title = title
+			break
+		}
 	}
 	// Keep the first named creator; some EPUBs lead with an empty placeholder.
 	for _, creator := range pkg.Metadata.Creator {
