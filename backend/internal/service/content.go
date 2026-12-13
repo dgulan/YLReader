@@ -625,7 +625,7 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 		Source     json.RawMessage
 		Rules      []*repository.ReplaceRule
 		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v6", source, rules, requestHeaders})
+	}{"complete-pages-v7", source, rules, requestHeaders})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
@@ -708,7 +708,7 @@ var (
 	contentParagraphBoundaryRe = regexp.MustCompile(`(?i)(</p[ \t]*>)[ \t]*(<p[ \t\r\n\f>])`)
 	contentBRTagRe             = regexp.MustCompile(`(?is)<br\s*/?>`)
 	// Whitespace immediately after < begins prose such as a comparison, not a tag.
-	contentTagRe   = regexp.MustCompile(`(?s)<(?:[^>\t\r\n\f 0-9０-９][^>]{0,511})?>`)
+	contentTagRe   = regexp.MustCompile(`(?s)<(?:[^>\t\r\n\f =0-9０-９][^>]{0,511})?>`)
 	contentBlankRe = regexp.MustCompile(`\n{3,}`)
 )
 
