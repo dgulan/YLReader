@@ -35,7 +35,7 @@ func (n RuleNode) ContentPaginationLinks() []string {
 					return
 				}
 			}
-			label := strings.TrimSpace(link.Text())
+			label := strings.TrimSpace(contentPageLinkText(link.Get(0)))
 			if label == "" {
 				// Icon-only links can explicitly describe their navigation target.
 				label = strings.TrimSpace(link.AttrOr("aria-label", ""))
@@ -64,4 +64,27 @@ func (n RuleNode) ContentPaginationLinks() []string {
 			}
 		})
 	return links
+}
+
+// contentPageLinkText excludes inert native template descendants from the
+// default navigation label without altering explicit source selectors.
+func contentPageLinkText(root *html.Node) string {
+	var label strings.Builder
+	for node := root.FirstChild; node != nil; {
+		if node.Type == html.TextNode {
+			label.WriteString(node.Data)
+		}
+		if node.FirstChild != nil && !(node.Type == html.ElementNode && node.Namespace == "" && node.Data == "template") {
+			node = node.FirstChild
+			continue
+		}
+		for node != root && node.NextSibling == nil {
+			node = node.Parent
+		}
+		if node == root {
+			break
+		}
+		node = node.NextSibling
+	}
+	return label.String()
 }
