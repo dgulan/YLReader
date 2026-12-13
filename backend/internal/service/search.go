@@ -474,9 +474,12 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 	if cover == nil {
 		cover = extractBookCover([]byte(body), base)
 	}
+	// Search detail follows the configured nested rules first, then accepts
+	// the flat legacy introduction rule used by bookshelf detail.
+	introRule := firstNonEmpty(rule("intro"), rawText(fields, "ruleBookInfoIntro"))
 	return BookItem{
 		Name: name, Author: author, BookURL: base, TOCURL: searchTOCURL(base, eval("tocUrl"), base),
-		CoverURL: derefString(cover), Intro: eval("intro"), Kind: eval("kind"), LatestChapter: eval("lastChapter"),
+		CoverURL: derefString(cover), Intro: evalRule(introRule), Kind: eval("kind"), LatestChapter: eval("lastChapter"),
 		WordCount: parseSearchWordCount(eval("wordCount")),
 	}, true
 }
