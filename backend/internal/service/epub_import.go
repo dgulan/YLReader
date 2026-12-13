@@ -63,7 +63,8 @@ type epubPackage struct {
 	Spine struct {
 		TOC      string `xml:"toc,attr"`
 		ItemRefs []struct {
-			IDRef string `xml:"idref,attr"`
+			IDRef  string `xml:"idref,attr"`
+			Linear string `xml:"linear,attr"`
 		} `xml:"itemref"`
 	} `xml:"spine"`
 }
@@ -687,9 +688,15 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 
 	// 正文顺序：spine。
 	spineOrder := make([]string, 0, len(pkg.Spine.ItemRefs))
+	var auxiliary []string
 	for _, ref := range pkg.Spine.ItemRefs {
 		if it, ok := manifest[ref.IDRef]; ok {
-			spineOrder = append(spineOrder, resolveHref(opfDir, it.Href))
+			target := resolveHref(opfDir, it.Href)
+			if ref.Linear == "no" {
+				auxiliary = append(auxiliary, target)
+			} else {
+				spineOrder = append(spineOrder, target)
+			}
 		}
 	}
 
@@ -768,25 +775,38 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		used[target] = true
 	}
 
-	// 目录未覆盖的 spine 文档追加为章节（以文档首个标题或序号命名）。
-	for _, target := range spineOrder {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+	// Append readable, unlisted documents in the normal spine sequence.
+	appendSpine := func(order []string) error {
+		for _, target := range order {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if used[target] {
+				continue
+			}
+			text, ok, rerr := readSpineText(target)
+			if rerr != nil {
+				return rerr
+			}
+			if !ok || strings.TrimSpace(text) == "" {
+				continue
+			}
+			if len(chapters) >= epubMaxTOCEntries {
+				return fmt.Errorf("%w: epub chapter count exceeds %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
+			}
+			if err := acceptChapter(fmt.Sprintf("第 %d 节", readableChapters+1), text); err != nil {
+				return err
+			}
 		}
-		if used[target] {
-			continue
-		}
-		text, ok, rerr := readSpineText(target)
-		if rerr != nil {
-			return nil, nil, rerr
-		}
-		if !ok || strings.TrimSpace(text) == "" {
-			continue
-		}
-		if len(chapters) >= epubMaxTOCEntries {
-			return nil, nil, fmt.Errorf("%w: epub chapter count exceeds %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
-		}
-		if err := acceptChapter(fmt.Sprintf("第 %d 节", readableChapters+1), text); err != nil {
+		return nil
+	}
+	if err := appendSpine(spineOrder); err != nil {
+		return nil, nil, err
+	}
+	// Explicit TOC links remain readable; if both primary paths yielded no
+	// readable entry, preserve the legacy fallback for damaged EPUBs.
+	if readableChapters == 0 {
+		if err := appendSpine(auxiliary); err != nil {
 			return nil, nil, err
 		}
 	}
