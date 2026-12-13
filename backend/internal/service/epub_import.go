@@ -357,6 +357,11 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 			if writeEPUBRubyFallback(n, b) {
 				return
 			}
+		case "svg":
+			if value := epubSVGDescription(n); value != "" {
+				b.WriteString(value)
+				return
+			}
 		case "img":
 			// In plain text, retain the author's description without loading the image.
 			for _, attr := range n.Attr {
@@ -389,6 +394,47 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		walkEPUBText(c, b)
 	}
+}
+
+// epubSVGDescription uses an authored name only when no SVG text would survive
+// ordinary plain-text extraction. Never fetch or render the graphic itself.
+func epubSVGDescription(n *html.Node) string {
+	if n.Namespace != "svg" || epubSVGHasText(n) {
+		return ""
+	}
+	for _, a := range n.Attr {
+		if a.Namespace == "" && a.Key == "aria-label" {
+			if aria := strings.TrimSpace(a.Val); aria != "" {
+				return aria
+			}
+		}
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Namespace == "svg" && c.Data == "title" {
+			return strings.TrimSpace(textOfNode(c))
+		}
+	}
+	return ""
+}
+
+func epubSVGHasText(n *html.Node) bool {
+	if n.Type == html.TextNode {
+		return strings.TrimSpace(n.Data) != ""
+	}
+	if n.Type == html.ElementNode {
+		switch n.Data {
+		case "title", "style", "script", "head":
+			return false
+		case "img", "foreignObject":
+			return true
+		}
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if epubSVGHasText(c) {
+			return true
+		}
+	}
+	return false
 }
 
 // writeEPUBDecimalList retains semantically meaningful numeric list markers.
