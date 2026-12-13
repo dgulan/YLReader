@@ -388,7 +388,7 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 				}
 			}
 			if hasChildren && label != nil {
-				if title := strings.TrimSpace(textOfNode(label)); title != "" {
+				if title := epubNavLabel(label); title != "" {
 					if len(entries) >= epubMaxTOCEntries {
 						return fmt.Errorf("%w: epub toc entries exceed %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 					}
@@ -397,7 +397,7 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 			}
 		}
 		if n.Type == html.ElementNode && n.Data == "a" {
-			title := strings.TrimSpace(textOfNode(n))
+			title := epubNavLabel(n)
 			href := ""
 			for _, a := range n.Attr {
 				if a.Key == "href" {
@@ -423,6 +423,36 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 		return nil, err
 	}
 	return entries, nil
+}
+
+// epubNavLabel prefers the existing visible label. For image-only entries,
+// use authored alternative text without loading the image.
+func epubNavLabel(n *html.Node) string {
+	if text := strings.TrimSpace(textOfNode(n)); text != "" {
+		return text
+	}
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(x *html.Node) {
+		if x.Type == html.ElementNode && x.Data == "img" {
+			for _, a := range x.Attr {
+				if a.Key == "alt" {
+					if alt := strings.TrimSpace(a.Val); alt != "" {
+						if b.Len() > 0 {
+							b.WriteByte(' ')
+						}
+						b.WriteString(alt)
+					}
+					break
+				}
+			}
+		}
+		for c := x.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return b.String()
 }
 
 func textOfNode(n *html.Node) string {
