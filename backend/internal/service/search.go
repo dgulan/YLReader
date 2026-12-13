@@ -651,9 +651,14 @@ func parseSearchWordCount(value string) *int {
 			return r
 		}
 	}, value)
+	places := 4
 	scaled, hasUnit := strings.CutSuffix(value, "万")
 	if !hasUnit {
 		scaled, hasUnit = strings.CutSuffix(value, "萬")
+	}
+	if !hasUnit {
+		scaled, hasUnit = strings.CutSuffix(value, "千")
+		places = 3
 	}
 	if hasUnit {
 		whole, fraction, decimal := strings.Cut(strings.TrimSpace(scaled), ".")
@@ -661,12 +666,12 @@ func parseSearchWordCount(value string) *int {
 			return nil
 		}
 		fraction = strings.TrimRight(fraction, "0")
-		if len(fraction) > 4 {
+		if len(fraction) > places {
 			return nil
 		}
-		// Shift the decimal by four places with no rounding or intermediate
+		// Shift the decimal by the unit size with no rounding or intermediate
 		// integer multiplication that could overflow.
-		value = whole + fraction + strings.Repeat("0", 4-len(fraction))
+		value = whole + fraction + strings.Repeat("0", places-len(fraction))
 	} else if strings.ContainsAny(value, ",，") {
 		value = ungroupSearchWordCount(value)
 	}
