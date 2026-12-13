@@ -169,9 +169,12 @@ func (s *TOCService) resolveSource(ctx context.Context, userID uuid.UUID, book *
 func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *repository.Book, src *repository.BookSource) error {
 	ctx = sourceFetchContext(ctx, src)
 	ctx = fetcher.WithResponseCharset(ctx, derefString(src.Charset))
-	bookURL, tocURL := bookURLForSource(book, src.ID, func() (*repository.BookSourceMapping, error) {
+	bookURL, tocURL, mappingID, err := bookURLForSource(book, src.ID, func() (*repository.BookSourceMapping, error) {
 		return s.mappings.GetBySourceID(ctx, s.pool, userID, book.ID, src.ID)
 	})
+	if err != nil {
+		return err
+	}
 	if tocURL != "" {
 		bookURL = tocURL
 	}
@@ -216,13 +219,16 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	if err := s.mappings.LockForTOC(ctx, tx, userID, book.ID, src.ID); err != nil {
 		return err
 	}
-	currentURL, currentTOC := bookURLForSource(current, src.ID, func() (*repository.BookSourceMapping, error) {
+	currentURL, currentTOC, currentMappingID, err := bookURLForSource(current, src.ID, func() (*repository.BookSourceMapping, error) {
 		return s.mappings.GetBySourceID(ctx, tx, userID, book.ID, src.ID)
 	})
+	if err != nil {
+		return err
+	}
 	if currentTOC != "" {
 		currentURL = currentTOC
 	}
-	if currentURL != bookURL {
+	if currentMappingID != mappingID || currentURL != bookURL {
 		return fmt.Errorf("%w: mapping changed while fetching", ErrRelocationFailed)
 	}
 	active := current.ActiveSourceID != nil && *current.ActiveSourceID == src.ID
@@ -272,8 +278,13 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 			return err
 		}
 	}
-	if err := s.mappings.UpdateLastSyncedAt(ctx, tx, userID, book.ID, src.ID, s.now()); err != nil {
-		return err
+	if mappingID != uuid.Nil {
+		if err := s.mappings.UpdateLastSyncedAt(ctx, tx, userID, book.ID, src.ID, mappingID, s.now()); err != nil {
+			if errors.Is(err, repository.ErrNotFound) {
+				return fmt.Errorf("%w: mapping changed while fetching", ErrRelocationFailed)
+			}
+			return err
+		}
 	}
 
 	// 活跃源刷新：更新 books 统计与最新章节，并在目录缩水时标记越界覆盖。
@@ -317,10 +328,14 @@ func sameTOCSnapshot(a, b []*repository.Chapter) bool {
 	return true
 }
 
-// bookURLForSource 取书籍在目标源下的 book_url / toc_url。
-func bookURLForSource(book *repository.Book, sourceID uuid.UUID, getMapping func() (*repository.BookSourceMapping, error)) (bookURL, tocURL string) {
-	if m, err := getMapping(); err == nil && m != nil {
-		bookURL = m.BookURL
+// bookURLForSource returns the selected binding and its URLs. An active-book URL can be used without a binding.
+func bookURLForSource(book *repository.Book, sourceID uuid.UUID, getMapping func() (*repository.BookSourceMapping, error)) (bookURL, tocURL string, mappingID uuid.UUID, err error) {
+	m, err := getMapping()
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return "", "", uuid.Nil, err
+	}
+	if m != nil {
+		mappingID, bookURL = m.ID, m.BookURL
 		if m.TOCURL != nil {
 			tocURL = strings.TrimSpace(*m.TOCURL)
 		}
@@ -328,7 +343,7 @@ func bookURLForSource(book *repository.Book, sourceID uuid.UUID, getMapping func
 	if bookURL == "" && book.ActiveSourceID != nil && *book.ActiveSourceID == sourceID && book.ActiveBookURL != nil {
 		bookURL = strings.TrimSpace(*book.ActiveBookURL)
 	}
-	return bookURL, tocURL
+	return bookURL, tocURL, mappingID, nil
 }
 
 // fetchTOC 抓取目录（含多页翻页），返回有序章节行。

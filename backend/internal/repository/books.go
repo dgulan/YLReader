@@ -413,14 +413,19 @@ func (r *BookRepository) UpdateTOCMeta(ctx context.Context, q Querier, userID, b
 	return err
 }
 
-// UpdateLastSyncedAt 只更新目录同步时间，绝不触碰 sync_status
-// （避免误改状态或触发 uq_mappings_one_active 冲突）。
-func (r *MappingRepository) UpdateLastSyncedAt(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, at time.Time) error {
-	_, err := q.Exec(ctx, `UPDATE book_source_mappings m SET last_synced_at = $4
-		WHERE m.book_id = $1 AND m.source_id = $2
+// UpdateLastSyncedAt records the refresh only on the fetched binding, without changing its status.
+func (r *MappingRepository) UpdateLastSyncedAt(ctx context.Context, q Querier, userID, bookID, sourceID, mappingID uuid.UUID, at time.Time) error {
+	tag, err := q.Exec(ctx, `UPDATE book_source_mappings m SET last_synced_at = $5
+		WHERE m.id = $4 AND m.book_id = $1 AND m.source_id = $2
 		  AND EXISTS (SELECT 1 FROM books b WHERE b.id = $1 AND b.user_id = $3)`,
-		bookID, sourceID, userID, at)
-	return err
+		bookID, sourceID, userID, mappingID, at)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // Insert 新增一条「备用源」映射（pending）。冲突（同 book_id/source_id/book_url）
