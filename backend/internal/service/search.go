@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"yreader/backend/internal/engine/fetcher"
 	"yreader/backend/internal/engine/parser"
@@ -278,7 +279,9 @@ func foldSearchText(s string) string {
 	s = strings.TrimSpace(s)
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
-			return searchCaseFolder.String(s)
+			// Compare canonically equivalent spellings without erasing accents
+			// or changing the title stored or shown to the reader.
+			return norm.NFC.String(searchCaseFolder.String(norm.NFC.String(s)))
 		}
 	}
 	return strings.ToLower(s)
