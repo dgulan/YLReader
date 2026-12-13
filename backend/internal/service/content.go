@@ -660,7 +660,8 @@ func replaceBounded(re *regexp.Regexp, src, repl string, maxBytes int) (string, 
 
 var (
 	contentBRTagRe = regexp.MustCompile(`(?is)<br\s*/?>`)
-	contentTagRe   = regexp.MustCompile(`(?s)<[^>]{0,512}>`)
+	// Whitespace immediately after < begins prose such as a comparison, not a tag.
+	contentTagRe   = regexp.MustCompile(`(?s)<(?:[^>\t\r\n\f ][^>]{0,511})?>`)
 	contentBlankRe = regexp.MustCompile(`\n{3,}`)
 )
 
