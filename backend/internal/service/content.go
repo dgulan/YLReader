@@ -620,12 +620,25 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 	if len(headers) != 0 {
 		requestHeaders = headers[0]
 	}
+	// The selected rules are already enabled and sorted for the body.
+	// Only changes affecting replacement output or the reported IDs should refill it.
+	type effectiveRule struct {
+		ID                   uuid.UUID
+		Pattern, Replacement string
+	}
+	var active []effectiveRule
+	if rules != nil {
+		active = make([]effectiveRule, 0, len(rules))
+		for _, rule := range rules {
+			active = append(active, effectiveRule{ID: rule.ID, Pattern: rule.Pattern, Replacement: rule.Replacement})
+		}
+	}
 	encoded, _ := json.Marshal(struct {
 		Pagination string
 		Source     json.RawMessage
-		Rules      []*repository.ReplaceRule
+		Rules      []effectiveRule
 		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v7", source, rules, requestHeaders})
+	}{"complete-pages-v7", source, active, requestHeaders})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
