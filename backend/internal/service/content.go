@@ -388,6 +388,8 @@ func (s *ContentService) fetchAndClean(ctx context.Context, userID, bookID uuid.
 	appliedIDs := make([]uuid.UUID, 0, 8)
 	content, appliedIDs = applyRuleList(userRules, content)
 
+	// Explicit adjacent HTML paragraphs need a separator before tags are removed.
+	content = contentParagraphBoundaryRe.ReplaceAllString(content, "$1\n$2")
 	content = normalizeContent(content)
 	if strings.TrimSpace(content) == "" {
 		return "", "", nil, fmt.Errorf("%w: empty content after clean", sandbox.ErrRuleExecution)
@@ -665,7 +667,8 @@ func replaceBounded(re *regexp.Regexp, src, repl string, maxBytes int) (string, 
 }
 
 var (
-	contentBRTagRe = regexp.MustCompile(`(?is)<br\s*/?>`)
+	contentParagraphBoundaryRe = regexp.MustCompile(`(?i)(</p[ \t]*>)[ \t]*(<p[ \t\r\n\f>])`)
+	contentBRTagRe             = regexp.MustCompile(`(?is)<br\s*/?>`)
 	// Whitespace immediately after < begins prose such as a comparison, not a tag.
 	contentTagRe   = regexp.MustCompile(`(?s)<(?:[^>\t\r\n\f ][^>]{0,511})?>`)
 	contentBlankRe = regexp.MustCompile(`\n{3,}`)
