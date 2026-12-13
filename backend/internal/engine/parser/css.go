@@ -87,7 +87,7 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 	base := selector
 	var excluded *int
 	stripExclusion := func() bool {
-		if m := exclusionSuffix.FindStringSubmatch(base); m != nil {
+		if m := exclusionSuffix.FindStringSubmatch(base); m != nil && !cssEscapedAt(base, len(base)-len(m[0])) {
 			n, err := strconv.Atoi(m[1])
 			if err != nil {
 				return false
@@ -104,7 +104,7 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 	// `[*]` 在部分书源中表示「全部元素」，等价于无索引。
 	base = stripCSSWildcardSelectors(base)
 	var index *int
-	if m := trailingDotIndex.FindStringSubmatch(base); m != nil {
+	if m := trailingDotIndex.FindStringSubmatch(base); m != nil && !cssEscapedAt(base, len(base)-len(m[0])) {
 		n, err := strconv.Atoi(m[1])
 		if err != nil {
 			return root.Slice(0, 0)
@@ -158,6 +158,15 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 		return sel.Slice(0, 0)
 	}
 	return sel.Eq(idx)
+}
+
+// cssEscapedAt distinguishes literal CSS punctuation from Legado suffix markers.
+func cssEscapedAt(selector string, index int) bool {
+	backslashes := 0
+	for i := index - 1; i >= 0 && selector[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 != 0
 }
 
 // stripCSSWildcardSelectors removes the Legado all-elements marker without
