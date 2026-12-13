@@ -348,6 +348,9 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 	var entries []tocEntry
 	var findNav func(n *html.Node) *html.Node
 	findNav = func(n *html.Node) *html.Node {
+		if n.Type == html.ElementNode && n.Namespace == "" && n.Data == "template" {
+			return nil
+		}
 		if n.Type == html.ElementNode && n.Data == "nav" {
 			for _, a := range n.Attr {
 				if a.Key != "epub:type" {
@@ -375,6 +378,9 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 	walk = func(n *html.Node) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if n.Type == html.ElementNode && n.Namespace == "" && n.Data == "template" {
+			return nil
 		}
 		// EPUB 3 uses an unlinked span in a list item to label a
 		// nested division. Keep that heading as a non-readable volume.
