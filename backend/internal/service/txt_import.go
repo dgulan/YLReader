@@ -109,7 +109,7 @@ func decodeIfValid(raw []byte, enc encoding.Encoding) (string, bool) {
 
 // chapterScore 统计文本中分章标题的命中数，用于在 GBK/Big5 之间择优。
 func chapterScore(s string) int {
-	s = normalizeTXTLineEndings(s)
+	s = normalizeTXTLineEndings(normalizeTXTPageBreaks(s))
 	return len(reZhChapter.FindAllStringIndex(s, -1)) +
 		len(reZhSection.FindAllStringIndex(s, -1)) +
 		len(reVolume.FindAllStringIndex(s, -1))
@@ -146,6 +146,12 @@ func normalizeTXTLineEndings(s string) string {
 	return txtLineEndings.Replace(s)
 }
 
+// Form feeds are permitted by TXT validation and mark physical page breaks.
+// Project them before identifying headings, without changing EPUB normalization.
+func normalizeTXTPageBreaks(s string) string {
+	return strings.ReplaceAll(s, "\f", "\n\n")
+}
+
 // normalizeText 统一换行并压缩多余空行。
 func normalizeText(s string) string {
 	s = normalizeTXTLineEndings(s)
@@ -174,7 +180,7 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 	pb := &parsedBook{Title: bookTitle}
 
 	// 先统一换行，让各类输入使用同一套行首/行尾规则。
-	text = normalizeTXTLineEndings(text)
+	text = normalizeTXTLineEndings(normalizeTXTPageBreaks(text))
 
 	// 投票顺序即平票优先级：中文章节 > 卷章结构 > 中文小节 > 英文章节 > 数字标题。
 	patterns := []txtSplitPattern{
