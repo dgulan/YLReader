@@ -182,8 +182,8 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if p.re == reNumTitle && bestCount > 1 && (patterns[bestIdx].re == reZhChapter || patterns[bestIdx].re == reZhSection) {
-			// 数字标题仅作回退，避免正文编号盖过明确的中文分章。
+		if p.re == reNumTitle && bestCount > 1 && (patterns[bestIdx].re == reZhChapter || patterns[bestIdx].re == reZhSection || patterns[bestIdx].re == reEnChapter) {
+			// 数字标题仅作回退，避免正文编号盖过明确的分章。
 			continue
 		}
 		n := len(p.re.FindAllStringIndex(text, -1))
