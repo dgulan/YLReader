@@ -464,6 +464,10 @@ func textOfNode(n *html.Node) string {
 	var b strings.Builder
 	var walk func(*html.Node)
 	walk = func(x *html.Node) {
+		if x.Type == html.ElementNode && x.Namespace == "" && x.Data == "br" {
+			b.WriteByte(' ')
+			return
+		}
 		if x.Type == html.TextNode {
 			b.WriteString(x.Data)
 		}
