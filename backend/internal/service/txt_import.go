@@ -34,7 +34,7 @@ const (
 var (
 	// A separated 回 is a chapter marker, but prose such as 第一回合 is not.
 	reZhChapter = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `(?:章[^\n]*|回(?:[ \t\p{Zs}\p{P}][^\n]*)?)$`)
-	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `(?:[节節][^\n]*|[话話](?:[ \t\p{Zs}:：][^\n]*)?)$`)
+	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `(?:[节節][^\n]*|[话話](?:[ \t\p{Zs}:：][^\n]*|[・·—][ \t\p{Zs}]*[^ \t\p{Zs}\n][^\n]*)?)$`)
 	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第` + txtNum + `卷|卷[零〇一二两兩三四五六七八九十百千\d０-９]+)[^\n]*$`)
 	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?i:Chapter|Chap\.?)[ \t\p{Zs}]+(?:[\d０-９][^\n]*|(?:[IVXivx]+|[Ⅰ-Ⅻⅰ-ⅻ]|` + txtLargeRoman + `)(?:[^\p{L}\p{N}\p{M}\n][^\n]*)?)$`)
 	reNumTitle  = regexp.MustCompile(`(?m)^[ \t\p{Zs}]*\d+(?:[.、][ \t\p{Zs}]*|[ \t\p{Zs}]+)[^ \t\p{Zs}\r\n][^\r\n]{0,29}\r?$`)
