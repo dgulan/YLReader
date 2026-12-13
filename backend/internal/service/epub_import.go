@@ -230,14 +230,44 @@ func checkEPUBDRM(ctx context.Context, zr *zip.Reader, budget *epubReadBudget) e
 }
 
 // extractEPUBText 把 XHTML 正文按块级元素切分成纯文本。
-func extractEPUBText(data []byte) (string, error) {
+func extractEPUBText(data []byte) (string, string, error) {
 	doc, err := html.Parse(bytes.NewReader(data))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var b strings.Builder
 	walkEPUBText(doc, &b)
-	return normalizeText(b.String()), nil
+	var title string
+	if h := firstVisibleEPUBH1(doc); h != nil {
+		value := strings.Join(strings.Fields(textOfNode(h)), " ")
+		if len(value) <= 2048 {
+			title = value
+		}
+	}
+	return normalizeText(b.String()), title, nil
+}
+
+func firstVisibleEPUBH1(n *html.Node) *html.Node {
+	if n.Type == html.ElementNode && n.Namespace == "" {
+		switch n.Data {
+		case "head", "template", "style", "script":
+			return nil
+		}
+		for _, a := range n.Attr {
+			if a.Namespace == "" && a.Key == "hidden" {
+				return nil
+			}
+		}
+		if n.Data == "h1" {
+			return n
+		}
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if h := firstVisibleEPUBH1(c); h != nil {
+			return h
+		}
+	}
+	return nil
 }
 
 func walkEPUBText(n *html.Node, b *strings.Builder) {
@@ -733,29 +763,31 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	}
 
 	type cachedSpineText struct {
-		text string
-		ok   bool
+		text  string
+		title string
+		ok    bool
 	}
 	spineCache := make(map[string]cachedSpineText, len(spineOrder))
-	readSpineText := func(target string) (string, bool, error) {
+	readSpineText := func(target string) (cachedSpineText, error) {
 		if cached, hit := spineCache[target]; hit {
-			return cached.text, cached.ok, nil
+			return cached, nil
 		}
 		data, rerr := readZipByName(ctx, zr, target, budget)
 		if rerr != nil {
 			if errors.Is(rerr, errEPUBEntryNotFound) {
 				spineCache[target] = cachedSpineText{}
-				return "", false, nil
+				return cachedSpineText{}, nil
 			}
-			return "", false, rerr
+			return cachedSpineText{}, rerr
 		}
-		text, perr := extractEPUBText(data)
+		text, title, perr := extractEPUBText(data)
 		if perr != nil {
 			spineCache[target] = cachedSpineText{}
-			return "", false, nil
+			return cachedSpineText{}, nil
 		}
-		spineCache[target] = cachedSpineText{text: text, ok: true}
-		return text, true, nil
+		item := cachedSpineText{text: text, title: title, ok: true}
+		spineCache[target] = item
+		return item, nil
 	}
 
 	var chapters []parsedChapter
@@ -780,15 +812,15 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			return nil, nil, err
 		}
 		target := resolveHref(tocDir, entry.Href)
-		text, ok := "", false
+		var item cachedSpineText
 		if target != "" {
 			var rerr error
-			text, ok, rerr = readSpineText(target)
+			item, rerr = readSpineText(target)
 			if rerr != nil {
 				return nil, nil, rerr
 			}
 		}
-		if !ok || text == "" {
+		if !item.ok || item.text == "" {
 			// As with spine fallback, an empty extracted page is not readable.
 			// Keep a parent node as a volume heading.
 			if entry.HasChild {
@@ -801,7 +833,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			// A blank NCX label must not hide the readable chapter in the TOC.
 			title = fmt.Sprintf("第 %d 节", readableChapters+1)
 		}
-		if err := acceptChapter(title, text); err != nil {
+		if err := acceptChapter(title, item.text); err != nil {
 			return nil, nil, err
 		}
 		used[target] = true
@@ -816,17 +848,21 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			if used[target] {
 				continue
 			}
-			text, ok, rerr := readSpineText(target)
+			item, rerr := readSpineText(target)
 			if rerr != nil {
 				return rerr
 			}
-			if !ok || strings.TrimSpace(text) == "" {
+			if !item.ok || strings.TrimSpace(item.text) == "" {
 				continue
 			}
 			if len(chapters) >= epubMaxTOCEntries {
 				return fmt.Errorf("%w: epub chapter count exceeds %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 			}
-			if err := acceptChapter(fmt.Sprintf("第 %d 节", readableChapters+1), text); err != nil {
+			title := item.title
+			if title == "" {
+				title = fmt.Sprintf("第 %d 节", readableChapters+1)
+			}
+			if err := acceptChapter(title, item.text); err != nil {
 				return err
 			}
 		}
