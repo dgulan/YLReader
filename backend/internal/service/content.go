@@ -162,7 +162,8 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	if err != nil {
 		return nil, err
 	}
-	fingerprint := contentRulesFingerprint(src.Rules, userRules)
+	sourceHeaders := contentSourceHeaders(src, targetURL)
+	fingerprint := contentRulesFingerprint(src.Rules, userRules, sourceHeaders)
 	if !refresh {
 		if payload, ok := s.loadCache(ctx, key, targetSourceID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == targetURL {
 			return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, payload.Content, payload.WordCount,
@@ -171,7 +172,7 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	}
 
 	fetchStart := time.Now()
-	content, traceID, appliedIDs, err := s.fetchAndClean(ctx, userID, bookID, src, targetURL, userRules)
+	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, targetURL, userRules, sourceHeaders)
 	if err != nil {
 		s.health.RecordFailure(userID, targetSourceID, err)
 		return nil, err
@@ -202,12 +203,13 @@ func (s *ContentService) WarmChapterForSource(ctx context.Context, userID, bookI
 	if err != nil {
 		return err
 	}
-	fingerprint := contentRulesFingerprint(src.Rules, userRules)
+	sourceHeaders := contentSourceHeaders(src, ch.URL)
+	fingerprint := contentRulesFingerprint(src.Rules, userRules, sourceHeaders)
 	if payload, ok := s.loadCache(ctx, key, src.ID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == ch.URL {
 		return nil
 	}
 	fetchStart := time.Now()
-	content, traceID, appliedIDs, err := s.fetchAndClean(ctx, userID, bookID, src, ch.URL, userRules)
+	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, ch.URL, userRules, sourceHeaders)
 	if err != nil {
 		s.health.RecordFailure(userID, src.ID, err)
 		return err
@@ -231,14 +233,15 @@ func (s *ContentService) TrialFetchForOverride(ctx context.Context, userID, book
 	if err != nil {
 		return "", nil, err
 	}
-	content, traceID, appliedIDs, err := s.fetchAndClean(ctx, userID, bookID, src, targetURL, userRules)
+	sourceHeaders := contentSourceHeaders(src, targetURL)
+	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, targetURL, userRules, sourceHeaders)
 	if err != nil {
 		return "", nil, err
 	}
 	key := fmt.Sprintf("%s:%s:%s:%d", contentCachePrefix, bookID, src.ID, chapterIndex)
 	payload := cachedPayload{
 		TargetURL:             targetURL,
-		RulesFingerprint:      contentRulesFingerprint(src.Rules, userRules),
+		RulesFingerprint:      contentRulesFingerprint(src.Rules, userRules, sourceHeaders),
 		Content:               content,
 		WordCount:             utf8.RuneCountInString(content),
 		AppliedReplaceRuleIDs: appliedIDs,
@@ -367,6 +370,14 @@ func (s *ContentService) storeCache(ctx context.Context, key string, responseCha
 
 // fetchAndClean 完成抓取、多页拼接、书源正则与用户替换规则净化、段落标准化。
 func (s *ContentService) fetchAndClean(ctx context.Context, userID, bookID uuid.UUID, src *repository.BookSource, startURL string, userRules []*repository.ReplaceRule) (string, string, []uuid.UUID, error) {
+	return s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, startURL, userRules, contentSourceHeaders(src, startURL))
+}
+
+func contentSourceHeaders(src *repository.BookSource, targetURL string) http.Header {
+	return scopeHeadersForTarget(src.BookSourceURL, targetURL, parseSourceHeaders(src.Header))
+}
+
+func (s *ContentService) fetchAndCleanWithSourceHeaders(ctx context.Context, userID, bookID uuid.UUID, src *repository.BookSource, startURL string, userRules []*repository.ReplaceRule, srcHeader http.Header) (string, string, []uuid.UUID, error) {
 	ctx = sourceFetchContext(ctx, src)
 	ctx = fetcher.WithResponseCharset(ctx, derefString(src.Charset))
 	rules := parseContentRules(src.Rules)
@@ -375,7 +386,6 @@ func (s *ContentService) fetchAndClean(ctx context.Context, userID, bookID uuid.
 	loadNextChapter := func(ctx context.Context) (string, error) {
 		return s.chapters.NextReadableURL(ctx, s.pool, userID, bookID, src.ID, startURL)
 	}
-	srcHeader := scopeHeadersForTarget(src.BookSourceURL, startURL, parseSourceHeaders(src.Header))
 	content, err := s.fetchContentWithHeaders(ctx, rules, startURL, srcHeader, loadNextChapter)
 	if err != nil {
 		return "", "", nil, err
@@ -582,12 +592,17 @@ func (s *ContentService) applyUserRules(ctx context.Context, userID uuid.UUID, c
 	return applyRuleList(rules, content)
 }
 
-func contentRulesFingerprint(source json.RawMessage, rules []*repository.ReplaceRule) string {
+func contentRulesFingerprint(source json.RawMessage, rules []*repository.ReplaceRule, headers ...http.Header) string {
+	var requestHeaders http.Header
+	if len(headers) != 0 {
+		requestHeaders = headers[0]
+	}
 	encoded, _ := json.Marshal(struct {
 		Pagination string
 		Source     json.RawMessage
 		Rules      []*repository.ReplaceRule
-	}{"complete-pages-v3", source, rules})
+		Headers    http.Header `json:",omitempty"`
+	}{"complete-pages-v3", source, rules, requestHeaders})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
