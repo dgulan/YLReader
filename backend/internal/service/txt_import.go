@@ -136,8 +136,12 @@ func decodeUTF16(b []byte, order binary.ByteOrder) (string, error) {
 	return text.String(), nil
 }
 
+// Unicode line and paragraph separators occur in copied and exported TXT.
+// Normalize before scoring headings as well as before splitting the text.
+var txtLineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n\n")
+
 func normalizeTXTLineEndings(s string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	return txtLineEndings.Replace(s)
 }
 
 // normalizeText 统一换行并压缩多余空行。
