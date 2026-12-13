@@ -768,6 +768,7 @@ func replaceBounded(re *regexp.Regexp, src, repl string, maxBytes int) (string, 
 var (
 	contentParagraphBoundaryRe = regexp.MustCompile(`(?i)(</(?:p|div|li)[ \t]*>)[ \t]*(<(?:p|div|li)[ \t\r\n\f>])`)
 	contentBRTagRe             = regexp.MustCompile(`(?i)<br(?:[\t\n\f\r ][^<>]{0,500})?/?>`)
+	contentHRTagRe             = regexp.MustCompile(`(?i)<hr(?:[\t\n\f\r ][^<>]{0,500})?/?>`)
 	// Whitespace immediately after < begins prose such as a comparison, not a tag.
 	contentTagRe   = regexp.MustCompile(`(?s)<(?:[^>\t\r\n\f =0-9０-９][^>]{0,511})?>`)
 	contentBlankRe = regexp.MustCompile(`\n{3,}`)
@@ -777,6 +778,8 @@ var (
 func normalizeContent(s string) string {
 	s = normalizeContentNewlines(s)
 	s = contentBRTagRe.ReplaceAllString(s, "\n")
+	// A horizontal rule separates scenes even when adjacent markup has no newlines.
+	s = contentHRTagRe.ReplaceAllString(s, "\n\n")
 	s = contentTagRe.ReplaceAllString(s, "")
 	return normalizeContentWhitespace(s)
 }
