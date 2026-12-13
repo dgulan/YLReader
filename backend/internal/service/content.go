@@ -167,9 +167,22 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	sourceHeaders := contentSourceHeaders(src, targetURL)
 	fingerprint := contentRulesFingerprint(src.Rules, userRules, sourceHeaders)
 	if !refresh {
-		if payload, ok := s.loadCache(ctx, key, targetSourceID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == targetURL && s.matchesContentCatalogBoundary(ctx, userID, bookID, targetSourceID, targetURL, payload.CatalogNextSHA256) {
-			return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, src, payload.Content, payload.WordCount,
-				payload.AppliedReplaceRuleIDs, payload.TraceID, isOverridden, true)
+		if payload, ok := s.loadCache(ctx, key, targetSourceID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == targetURL {
+			useExistingLookups := true
+			if payload.CatalogNextSHA256 != nil && !isOverridden {
+				prev, next, nextURL, navErr := s.chapters.NeighborIndexesAndNextReadableURL(ctx, s.pool, userID, bookID, activeSourceID, curIndex, targetURL)
+				if navErr == nil {
+					useExistingLookups = false
+					if sha256Hex(contentPageURL(nextURL)) == *payload.CatalogNextSHA256 {
+						return assembleContentView(bookID, targetSourceID, chapter, src, payload.Content, payload.WordCount,
+							payload.AppliedReplaceRuleIDs, payload.TraceID, false, true, prev, next), nil
+					}
+				}
+			}
+			if useExistingLookups && s.matchesContentCatalogBoundary(ctx, userID, bookID, targetSourceID, targetURL, payload.CatalogNextSHA256) {
+				return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, src, payload.Content, payload.WordCount,
+					payload.AppliedReplaceRuleIDs, payload.TraceID, isOverridden, true)
+			}
 		}
 	}
 
@@ -321,6 +334,11 @@ func (s *ContentService) assemble(ctx context.Context, userID, bookID, activeSou
 	if err != nil {
 		return nil, err
 	}
+	return assembleContentView(bookID, targetSourceID, chapter, src, content, wordCount, appliedIDs, traceID, isOverridden, cached, prev, next), nil
+}
+
+func assembleContentView(bookID, targetSourceID uuid.UUID, chapter *repository.Chapter, src *repository.BookSource,
+	content string, wordCount int, appliedIDs []uuid.UUID, traceID string, isOverridden, cached bool, prev, next *int32) *ChapterContentView {
 	return &ChapterContentView{
 		BookID:                bookID,
 		SourceID:              targetSourceID,
@@ -334,7 +352,7 @@ func (s *ContentService) assemble(ctx context.Context, userID, bookID, activeSou
 		PrevChapterIndex:      prev,
 		NextChapterIndex:      next,
 		offsetSource:          src,
-	}, nil
+	}
 }
 
 func (s *ContentService) loadCache(ctx context.Context, key string, targetSourceID uuid.UUID, responseCharset string) (cachedPayload, bool) {

@@ -328,6 +328,30 @@ func (r *ChapterRepository) NeighborIndexes(ctx context.Context, q Querier, user
 	return p, n, nil
 }
 
+// NeighborIndexesAndNextReadableURL reads both existing navigation facts in
+// one statement for a paginated body cache hit on the active source.
+func (r *ChapterRepository) NeighborIndexesAndNextReadableURL(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, curIndex int32, currentURL string) (prev, next *int32, nextURL string, err error) {
+	err = q.QueryRow(ctx, `SELECT
+		(SELECT c.chapter_index FROM chapters c
+		 JOIN books b ON b.id = c.book_id AND b.user_id = $1
+		 WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index < $4
+		 ORDER BY c.chapter_index DESC LIMIT 1),
+		(SELECT c.chapter_index FROM chapters c
+		 JOIN books b ON b.id = c.book_id AND b.user_id = $1
+		 WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index > $4
+		 ORDER BY c.chapter_index ASC LIMIT 1),
+		COALESCE((SELECT c.url FROM chapters c
+		 JOIN books b ON b.id = c.book_id AND b.user_id = $1
+		 WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index > (
+			SELECT cur.chapter_index FROM chapters cur
+			WHERE cur.book_id = $2 AND cur.source_id = $3 AND cur.url = $5 AND cur.chapter_index IS NOT NULL
+			ORDER BY cur.chapter_index LIMIT 1
+		 )
+		 ORDER BY c.chapter_index ASC LIMIT 1), '')`,
+		userID, bookID, sourceID, curIndex, currentURL).Scan(&prev, &next, &nextURL)
+	return
+}
+
 // NextReadableURL 返回同一书源中下一可读章节的地址。
 func (r *ChapterRepository) NextReadableURL(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, currentURL string) (string, error) {
 	var next string
