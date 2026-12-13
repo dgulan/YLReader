@@ -438,7 +438,7 @@ func (s *ContentService) fetchContentWithHeaders(ctx context.Context, rules cont
 		if pages == 0 {
 			firstPage, _ = url.Parse(base)
 		}
-		if pages > 0 && base == nextChapterURL {
+		if pages > 0 && sameContentDocument(base, nextChapterURL) {
 			break
 		}
 		if base != pageURL {
@@ -485,7 +485,7 @@ func (s *ContentService) fetchContentWithHeaders(ctx context.Context, rules cont
 			nextChapterURL = contentPageURL(resolveURL(base, raw))
 			loadNextChapter = nil
 		}
-		if next == nextChapterURL {
+		if sameContentDocument(next, nextChapterURL) {
 			break
 		}
 		if next == pageURL || visited[next] || pages+1 == maxContentPages {
@@ -542,6 +542,22 @@ func standardContentNextURL(node parser.RuleNode, firstPage *url.URL, current st
 		}
 	}
 	return ""
+}
+
+// sameContentDocument recognizes host-case variants of the known next chapter
+// without conflating different paths, escaped paths, ports, or query strings.
+func sameContentDocument(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	left, lerr := url.Parse(a)
+	right, rerr := url.Parse(b)
+	return lerr == nil && rerr == nil && sameContentOrigin(left, right) &&
+		left.User.String() == right.User.String() && left.EscapedPath() == right.EscapedPath() &&
+		left.RawQuery == right.RawQuery && left.ForceQuery == right.ForceQuery
 }
 
 func contentPageURL(raw string) string {
