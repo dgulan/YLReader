@@ -444,7 +444,7 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 	}
 	return BookItem{
 		Name: name, Author: eval("author"), BookURL: base, TOCURL: searchTOCURL(base, eval("tocUrl"), base),
-		CoverURL: derefString(cover), Intro: eval("intro"), LatestChapter: eval("lastChapter"),
+		CoverURL: derefString(cover), Intro: eval("intro"), Kind: eval("kind"), LatestChapter: eval("lastChapter"),
 		WordCount: parseSearchWordCount(eval("wordCount")),
 	}, true
 }
