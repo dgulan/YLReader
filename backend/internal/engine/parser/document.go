@@ -47,7 +47,7 @@ func (n RuleNode) ContentPaginationLinks() []string {
 			case "下一章", "下章", "下一节", "下节", "下一節", "下節":
 				return
 			}
-			if strings.EqualFold(englishLabel, "next chapter") {
+			if strings.EqualFold(englishLabel, "next chapter") || strings.EqualFold(englishLabel, "next section") {
 				return
 			}
 			next := label == "下一页" || label == "下页" || label == "下一頁" || label == "下頁" || strings.EqualFold(englishLabel, "next page")
