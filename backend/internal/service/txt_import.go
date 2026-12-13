@@ -30,7 +30,8 @@ const (
 )
 
 var (
-	reZhChapter = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `章[^\n]*$`)
+	// A separated 回 is a chapter marker, but prose such as 第一回合 is not.
+	reZhChapter = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `(?:章[^\n]*|回(?:[ \t\p{Zs}\p{P}][^\n]*)?)$`)
 	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `[节節][^\n]*$`)
 	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第` + txtNum + `卷|卷[零一二三四五六七八九十百千\d０-９]+)[^\n]*$`)
 	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?i:Chapter|Chap\.?)[ \t\p{Zs}]+(?:\d[^\n]*|[IVXivx]+(?:[^\p{L}\p{N}\p{M}\n][^\n]*)?)$`)
