@@ -177,7 +177,12 @@ func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in Cr
 			if uerr := s.books.UpdateCover(ctx, tx, userID, existing.ID, *cover); uerr != nil {
 				return nil, 0, uerr
 			}
-			existing.CoverURL = cover
+			// Read back the row in this transaction: a cover update also
+			// changes the server-managed version and updated_at.
+			existing, err = s.books.Get(ctx, tx, userID, existing.ID)
+			if err != nil {
+				return nil, 0, err
+			}
 		}
 		m := &repository.BookSourceMapping{
 			BookID:     existing.ID,
