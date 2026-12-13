@@ -290,6 +290,10 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 		case "hr":
 			b.WriteString("\n\n")
 			return
+		case "sup", "sub":
+			if writeEPUBNumericScript(n, b) {
+				return
+			}
 		case "ruby":
 			if writeEPUBRubyFallback(n, b) {
 				return
@@ -326,6 +330,27 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		walkEPUBText(c, b)
 	}
+}
+
+// writeEPUBNumericScript keeps a plain numeric exponent or index distinct.
+func writeEPUBNumericScript(n *html.Node, b *strings.Builder) bool {
+	child := n.FirstChild
+	if n.Namespace != "" || child == nil || child.Type != html.TextNode || child.NextSibling != nil || child.Data == "" {
+		return false
+	}
+	for i := 0; i < len(child.Data); i++ {
+		if child.Data[i] < '0' || child.Data[i] > '9' {
+			return false
+		}
+	}
+	digits := [10]rune{'⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'}
+	if n.Data == "sub" {
+		digits = [10]rune{'₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'}
+	}
+	for i := 0; i < len(child.Data); i++ {
+		b.WriteRune(digits[child.Data[i]-'0'])
+	}
+	return true
 }
 
 // writeEPUBRubyFallback keeps base text and reading distinct when the source
