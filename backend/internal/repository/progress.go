@@ -119,6 +119,18 @@ func (r *ProgressRepository) UpdateDeferredOffset(ctx context.Context, q Querier
 	return err
 }
 
+// UpdateChapterLabel renames an existing resume point without rewriting its position or client data.
+func (r *ProgressRepository) UpdateChapterLabel(ctx context.Context, q Querier, p *ReadingProgress) error {
+	tag, err := q.Exec(ctx, `UPDATE reading_progress
+		SET chapter_title=$4, normalized_title=$5, version=version+1
+		WHERE user_id=$1 AND book_id=$2 AND chapter_index=$3 AND version=$6`,
+		p.UserID, p.BookID, p.ChapterIndex, p.ChapterTitle, p.NormalizedTitle, p.Version)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrVersionConflict
+	}
+	return err
+}
+
 // Exists 判断某用户某书是否已有持久化进度记录（用于区分「合成 version=1」与真实记录）。
 func (r *ProgressRepository) Exists(ctx context.Context, q Querier, userID, bookID uuid.UUID) (bool, error) {
 	var ok bool

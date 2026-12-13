@@ -242,6 +242,7 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	var progress *repository.ReadingProgress
 	var refs repository.TOCReferences
 	var moves []repository.BookmarkTOCMove
+	titleOnly := false
 	if active {
 		positions, err := planTOCPositions(old, chapters)
 		if err != nil {
@@ -256,6 +257,13 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 			if err != nil {
 				return err
 			}
+		} else if positions.hasLabelChanges(old) {
+			refs, err = s.chapters.LockTOCReferences(ctx, tx, userID, book.ID)
+			if err != nil {
+				return err
+			}
+			progress = positions.relabelProgress(old, refs.Progress)
+			titleOnly = progress != nil
 		}
 	}
 	newTotal, err := s.chapters.ReplaceTOC(ctx, tx, userID, book.ID, src.ID, chapters)
@@ -265,7 +273,9 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	if progress != nil {
 		progress.UserID, progress.BookID = userID, book.ID
 		progressRepo := repository.NewProgressRepository()
-		if refs.Progress == nil {
+		if titleOnly {
+			err = progressRepo.UpdateChapterLabel(ctx, tx, progress)
+		} else if refs.Progress == nil {
 			progress.ClientUpdatedAt = s.now()
 			err = progressRepo.InsertInitial(ctx, tx, progress)
 		} else {

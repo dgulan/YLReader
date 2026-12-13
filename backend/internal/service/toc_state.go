@@ -41,6 +41,44 @@ func planTOCPositions(old []*repository.Chapter, next []repository.Chapter) (toc
 	}
 	return p, nil
 }
+
+// labelChange identifies a renamed chapter at the same index and URL.
+func (p tocPositions) labelChange(before *repository.Chapter) (repository.Chapter, bool) {
+	if before.IsVolume || before.ChapterIndex == nil {
+		return repository.Chapter{}, false
+	}
+	next, exists := p.next[*before.ChapterIndex]
+	return next, exists && before.URL != "" && before.URL == next.URL &&
+		(before.Title != next.Title || before.NormalizedTitle != next.NormalizedTitle)
+}
+
+func (p tocPositions) hasLabelChanges(old []*repository.Chapter) bool {
+	for _, before := range old {
+		if _, changed := p.labelChange(before); changed {
+			return true
+		}
+	}
+	return false
+}
+
+func (p tocPositions) relabelProgress(old []*repository.Chapter, saved *repository.ReadingProgress) *repository.ReadingProgress {
+	if saved == nil {
+		return nil
+	}
+	for _, before := range old {
+		if before.ChapterIndex == nil || *before.ChapterIndex != saved.ChapterIndex ||
+			before.Title != saved.ChapterTitle || before.NormalizedTitle != saved.NormalizedTitle {
+			continue
+		}
+		if next, changed := p.labelChange(before); changed {
+			updated := *saved
+			updated.ChapterTitle, updated.NormalizedTitle = next.Title, next.NormalizedTitle
+			return &updated
+		}
+	}
+	return nil
+}
+
 func (p tocPositions) target(index int32) (repository.Chapter, error) {
 	url, ok := p.old[index]
 	if !ok || url == "" {
