@@ -37,7 +37,7 @@ var (
 	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtChapterNum + `(?:[节節][^\n]*|[话話](?:[ \t\p{Zs}:：][^\n]*|[・·—][ \t\p{Zs}]*[^ \t\p{Zs}\n][^\n]*)?)$`)
 	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第` + txtNum + `卷|卷[零〇一二两兩三四五六七八九十百千\d０-９]+)[^\n]*$`)
 	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?i:Chapter|Chap\.?)[ \t\p{Zs}]+(?:[\d０-９][^\n]*|(?:[IVXivx]+|[Ⅰ-Ⅻⅰ-ⅻ]|` + txtLargeRoman + `)(?:[^\p{L}\p{N}\p{M}\n][^\n]*)?)$`)
-	reNumTitle  = regexp.MustCompile(`(?m)^[ \t\p{Zs}]*\d+(?:[.、][ \t\p{Zs}]*|[ \t\p{Zs}]+)[^ \t\p{Zs}\r\n][^\r\n]{0,29}\r?$`)
+	reNumTitle  = regexp.MustCompile(`(?m)^[ \t\p{Zs}]*[0-9０-９]+(?:[.．、][ \t\p{Zs}]*|[ \t\p{Zs}]+)[^ \t\p{Zs}\r\n][^\r\n]{0,29}\r?$`)
 )
 
 // txtSingleChapterMaxRunes 单章切块阈值；txtMaxFileBytes 与 txtMaxChapters 防止大文件/海量章节 OOM。
