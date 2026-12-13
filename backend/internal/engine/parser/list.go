@@ -483,7 +483,7 @@ func extractGetter(node RuleNode, selector, getter string, htmlContent bool) str
 		}
 		return ""
 	default:
-		if v, ok := first.Attr(getter); ok {
+		if v, ok := cssHTMLAttribute(first, getter); ok {
 			return v
 		}
 		return ""

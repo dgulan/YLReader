@@ -351,13 +351,43 @@ func getResultLast(sel *goquery.Selection, getter string) []string {
 		var out []string
 		seen := map[string]bool{}
 		sel.Each(func(_ int, s *goquery.Selection) {
-			if v, ok := s.Attr(getter); ok && v != "" && !seen[v] {
+			if v, ok := cssHTMLAttribute(s, getter); ok && v != "" && !seen[v] {
 				seen[v] = true
 				out = append(out, v)
 			}
 		})
 		return out
 	}
+}
+
+// CSS field getters honor the same HTML case rules as direct node attributes.
+func cssHTMLAttribute(s *goquery.Selection, key string) (string, bool) {
+	if v, ok := s.Attr(key); ok {
+		return v, true
+	}
+	node := s.Get(0)
+	if node.Namespace != "" || node.Type != html.ElementNode {
+		return "", false
+	}
+	var hasUpper bool
+	for i := 0; i < len(key); i++ {
+		if key[i] > 127 {
+			return "", false
+		}
+		if key[i] >= 'A' && key[i] <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return "", false
+	}
+	lower := strings.ToLower(key)
+	for _, attr := range node.Attr {
+		if attr.Namespace == "" && attr.Key == lower {
+			return attr.Val, true
+		}
+	}
+	return "", false
 }
 
 // ownText 返回元素的直接文本节点内容。
