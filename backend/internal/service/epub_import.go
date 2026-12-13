@@ -394,7 +394,7 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 		case "dt", "dd":
 			// Compact XHTML does not include separating text between glossary entries.
 			defer b.WriteByte('\n')
-		case "dl", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr",
+		case "dl", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "caption",
 			"section", "article", "blockquote", "pre", "figure", "figcaption", "aside", "header", "footer", "address", "main":
 			b.WriteString("\n\n")
 			defer b.WriteString("\n\n")
