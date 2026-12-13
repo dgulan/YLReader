@@ -278,7 +278,8 @@ func (s *ContentService) getLocalContent(
 	}
 
 	content, appliedIDs := s.applyUserRules(ctx, userID, string(raw))
-	content = normalizeContent(content)
+	// Imported chapter objects already contain text, not source HTML.
+	content = normalizeContentWhitespace(normalizeContentNewlines(content))
 	wordCount := utf8.RuneCountInString(content)
 
 	prev, next, err := s.chapters.NeighborIndexes(ctx, s.pool, userID, book.ID, localSourceID, curIndex)
@@ -649,10 +650,17 @@ var (
 
 // normalizeContent 统一换行、剥离残留 HTML 标签、压缩连续空行并修剪行尾空白。
 func normalizeContent(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
+	s = normalizeContentNewlines(s)
 	s = contentBRTagRe.ReplaceAllString(s, "\n")
 	s = contentTagRe.ReplaceAllString(s, "")
+	return normalizeContentWhitespace(s)
+}
+
+func normalizeContentNewlines(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+}
+
+func normalizeContentWhitespace(s string) string {
 	s = contentBlankRe.ReplaceAllString(s, "\n\n")
 
 	lines := strings.Split(s, "\n")
