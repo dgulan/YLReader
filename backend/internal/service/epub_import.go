@@ -99,11 +99,16 @@ type epubPackage struct {
 			ID    string `xml:"id,attr"`
 			Value string `xml:",chardata"`
 		} `xml:"title"`
-		Creator []string `xml:"creator"`
-		Meta    []struct {
+		Creator []struct {
+			ID    string `xml:"id,attr"`
+			Role  string `xml:"http://www.idpf.org/2007/opf role,attr"`
+			Value string `xml:",chardata"`
+		} `xml:"creator"`
+		Meta []struct {
 			Name     string `xml:"name,attr"`
 			Content  string `xml:"content,attr"`
 			Property string `xml:"property,attr"`
+			Scheme   string `xml:"scheme,attr"`
 			Refines  string `xml:"refines,attr"`
 			Value    string `xml:",chardata"`
 		} `xml:"meta"`
@@ -894,10 +899,31 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	}
 	// Keep the first named creator; some EPUBs lead with an empty placeholder.
 	for _, creator := range pkg.Metadata.Creator {
-		if author := strings.TrimSpace(creator); author != "" {
+		if author := strings.TrimSpace(creator.Value); author != "" {
 			pb.Author = author
 			break
 		}
+	}
+
+	// A unique explicitly credited author takes precedence over a translator
+	// or editor that happens to appear first in the creator list.
+	authorRefs := make(map[string]bool)
+	for _, meta := range pkg.Metadata.Meta {
+		if meta.Property == "role" && meta.Scheme == "marc:relators" && strings.TrimSpace(meta.Value) == "aut" {
+			if id, ok := strings.CutPrefix(strings.TrimSpace(meta.Refines), "#"); ok && id != "" {
+				authorRefs[id] = true
+			}
+		}
+	}
+	authorCount, explicitAuthor := 0, ""
+	for _, creator := range pkg.Metadata.Creator {
+		if creator.Role == "aut" || authorRefs[creator.ID] {
+			authorCount++
+			explicitAuthor = strings.TrimSpace(creator.Value)
+		}
+	}
+	if authorCount == 1 && explicitAuthor != "" {
+		pb.Author = explicitAuthor
 	}
 
 	manifest := make(map[string]epubManifestItem, len(pkg.Manifest.Items))
