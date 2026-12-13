@@ -498,6 +498,16 @@ func (r *MappingRepository) DeleteUnmappedChapters(ctx context.Context, tx pgx.T
 	return err
 }
 
+// LockChapterCount locks the same owned book needed for updating progress, and returns only its chapter count.
+func (r *BookRepository) LockChapterCount(ctx context.Context, q Querier, userID, bookID uuid.UUID) (int32, error) {
+	var total int32
+	err := q.QueryRow(ctx, `SELECT total_chapters FROM books WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, bookID).Scan(&total)
+	if err == pgx.ErrNoRows {
+		return 0, ErrNotFound
+	}
+	return total, err
+}
+
 // Lock serializes progress and source changes using the same book-first lock order.
 func (r *BookRepository) Lock(ctx context.Context, q Querier, userID, bookID uuid.UUID) error {
 	var id uuid.UUID
