@@ -181,9 +181,6 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 
 // List 返回某本书的全部多源绑定（按 created_at 升序；无绑定返回空切片）。
 func (s *MappingService) List(ctx context.Context, userID, bookID uuid.UUID) ([]*repository.BookSourceMapping, error) {
-	if _, err := s.books.Get(ctx, s.pool, userID, bookID); err != nil {
-		return nil, err
-	}
 	return s.mappings.ListByBook(ctx, s.pool, userID, bookID)
 }
 

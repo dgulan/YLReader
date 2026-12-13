@@ -380,26 +380,37 @@ func (r *MappingRepository) UpsertStandby(ctx context.Context, q Querier, userID
 	return err
 }
 
-// ListByBook 列出某用户某本书的全部源绑定。
+// ListByBook returns an empty list for an existing book with no mappings,\n// and ErrNotFound if that book does not exist in the same snapshot.
 func (r *MappingRepository) ListByBook(ctx context.Context, q Querier, userID, bookID uuid.UUID) ([]*BookSourceMapping, error) {
 	rows, err := q.Query(ctx, `SELECT `+mappingColumns+`, s.book_source_name, s.book_source_url
-		FROM book_source_mappings m
-		JOIN books b ON b.id = m.book_id AND b.user_id = $1
+		FROM books b
+		LEFT JOIN book_source_mappings m ON m.book_id = b.id
 		LEFT JOIN book_sources s ON s.id = m.source_id AND s.user_id = $1
-		WHERE m.book_id = $2 ORDER BY m.created_at ASC, m.id`, userID, bookID)
+		WHERE b.user_id = $1 AND b.id = $2 ORDER BY m.created_at ASC, m.id`, userID, bookID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make([]*BookSourceMapping, 0, 4)
+	owned := false
 	for rows.Next() {
+		owned = true
+		if rows.RawValues()[0] == nil { // m.id is NULL only for an owned book with no mappings.
+			continue
+		}
 		m, err := scanMappingRow(rows, true)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !owned {
+		return nil, ErrNotFound
+	}
+	return out, nil
 }
 
 // UpdateTOCMeta 更新书籍目录元数据（总数 / 最新章节）。
