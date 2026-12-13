@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,6 +182,12 @@ func (s *ImportService) ImportBook(
 		}
 	} else if !errors.Is(ferr, repository.ErrNotFound) {
 		return nil, fmt.Errorf("find book: %w", ferr)
+	}
+
+	// The same readability test used by buildLocalTOC must also pass before
+	// creating the user's persistent virtual source for a rejected import.
+	if !slices.ContainsFunc(pBook.Chapters, func(ch parsedChapter) bool { return !ch.IsVolume }) {
+		return nil, fmt.Errorf("%w: no readable chapters", repository.ErrInvalidArgument)
 	}
 
 	// 解析和名称预检通过后才创建虚拟源，拒绝无效文件时不写入书库。
