@@ -677,12 +677,16 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 			active = append(active, effectiveRule{ID: rule.ID, Pattern: rule.Pattern, Replacement: rule.Replacement})
 		}
 	}
+	projected := parseContentRules(source)
+	// EvalContent trims this selected expression before interpreting it.
+	// Do not fold whitespace in ReplaceRegex: it is part of the pattern/output.
+	projected.Content = strings.TrimSpace(projected.Content)
 	encoded, _ := json.Marshal(struct {
 		Pagination string
 		Source     contentRules
 		Rules      []effectiveRule
 		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v10", parseContentRules(source), active, requestHeaders})
+	}{"complete-pages-v10", projected, active, requestHeaders})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
