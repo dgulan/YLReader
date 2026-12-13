@@ -419,7 +419,16 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 				if len(entries) >= epubMaxTOCEntries {
 					return fmt.Errorf("%w: epub toc entries exceed %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 				}
-				entries = append(entries, tocEntry{Title: title, Href: href})
+				hasChildren := false
+				if p := n.Parent; p != nil && p.Type == html.ElementNode && p.Data == "li" {
+					for c := p.FirstChild; c != nil; c = c.NextSibling {
+						if c.Type == html.ElementNode && c.Data == "ol" {
+							hasChildren = true
+							break
+						}
+					}
+				}
+				entries = append(entries, tocEntry{Title: title, Href: href, HasChild: hasChildren})
 			}
 			return nil
 		}
