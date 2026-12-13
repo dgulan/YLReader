@@ -520,14 +520,14 @@ func evalFlag(ctx context.Context, engine *parser.Engine, node parser.RuleNode, 
 	return v == "true" || v == "1" || v == "yes"
 }
 
-// parseTOCTime 依次尝试 RFC3339 / "2006-01-02 15:04:05" / "2006-01-02"；
+// parseTOCTime 支持 RFC3339、带明确时区的 HTML 分钟格式及既有日期格式；
 // 相对时间或解析失败一律返回 nil。
 func parseTOCTime(raw string) *time.Time {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
-	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02", "2006-01-02T15:04Z07:00", "2006-01-02 15:04Z07:00"} {
 		if t, err := time.Parse(layout, raw); err == nil {
 			return &t
 		}
