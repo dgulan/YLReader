@@ -691,13 +691,13 @@ func parseTOCRules(raw json.RawMessage) tocRules {
 			out.NextTocURL = rawText(m, "nextTocUrl")
 		}
 	}
-	if out.ChapterList == "" {
+	if strings.TrimSpace(out.ChapterList) == "" {
 		out.ChapterList = firstNonEmpty(rawText(obj, "ruleTocChapterList"), nestedText(obj, "ruleToc", "chapterList"))
 	}
-	if out.ChapterName == "" {
+	if strings.TrimSpace(out.ChapterName) == "" {
 		out.ChapterName = firstNonEmpty(rawText(obj, "ruleTocChapterName"), nestedText(obj, "ruleToc", "chapterName"))
 	}
-	if out.ChapterUrl == "" {
+	if strings.TrimSpace(out.ChapterUrl) == "" {
 		out.ChapterUrl = firstNonEmpty(rawText(obj, "ruleTocChapterUrl"), nestedText(obj, "ruleToc", "chapterUrl"))
 	}
 	if out.IsVolume == "" {
