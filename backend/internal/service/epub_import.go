@@ -723,10 +723,12 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 				if terr != nil {
 					return nil, nil, terr
 				}
-				toc = parsedTOC
-				tocDir = path.Dir(navPath)
+				if len(parsedTOC) != 0 {
+					toc = parsedTOC
+					tocDir = path.Dir(navPath)
+					break
+				}
 			}
-			break
 		}
 	}
 	if len(toc) == 0 {
