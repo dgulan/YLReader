@@ -905,13 +905,7 @@ func (s *ContentService) fillDeferredOffset(ctx context.Context, userID, bookID 
 	if current.ActiveSourceID == nil || *current.ActiveSourceID != source.ID {
 		return nil
 	}
-	exists, err := progress.Exists(ctx, tx, userID, bookID)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return nil
-	}
+	// The versioned update already treats a missing row as a conflict.
 	if err = progress.UpdateDeferredOffset(ctx, tx, userID, bookID, offset, p.Version); errors.Is(err, repository.ErrVersionConflict) {
 		return nil
 	} else if err != nil {
