@@ -58,6 +58,7 @@ type cachedPayload struct {
 	TargetURL             string      `json:"target_url"`
 	RulesFingerprint      string      `json:"rules_fingerprint"`
 	ResponseCharset       *string     `json:"response_charset,omitempty"`
+	CatalogNextSHA256     *string     `json:"catalog_next_sha256,omitempty"`
 	Content               string      `json:"content"`
 	WordCount             int         `json:"word_count"`
 	AppliedReplaceRuleIDs []uuid.UUID `json:"applied_replace_rule_ids"`
@@ -165,14 +166,15 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	sourceHeaders := contentSourceHeaders(src, targetURL)
 	fingerprint := contentRulesFingerprint(src.Rules, userRules, sourceHeaders)
 	if !refresh {
-		if payload, ok := s.loadCache(ctx, key, targetSourceID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == targetURL {
+		if payload, ok := s.loadCache(ctx, key, targetSourceID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == targetURL && s.matchesContentCatalogBoundary(ctx, userID, bookID, targetSourceID, targetURL, payload.CatalogNextSHA256) {
 			return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, payload.Content, payload.WordCount,
 				payload.AppliedReplaceRuleIDs, payload.TraceID, isOverridden, true)
 		}
 	}
 
 	fetchStart := time.Now()
-	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, targetURL, userRules, sourceHeaders)
+	var catalogBoundary *string
+	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, targetURL, userRules, sourceHeaders, &catalogBoundary)
 	if err != nil {
 		s.health.RecordFailure(userID, targetSourceID, err)
 		return nil, err
@@ -180,9 +182,10 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	s.health.RecordSuccess(userID, targetSourceID, time.Since(fetchStart))
 	wordCount := utf8.RuneCountInString(content)
 	s.storeCache(ctx, key, derefString(src.Charset), cachedPayload{
-		TargetURL:        targetURL,
-		RulesFingerprint: fingerprint,
-		Content:          content, WordCount: wordCount, AppliedReplaceRuleIDs: appliedIDs,
+		TargetURL:         targetURL,
+		RulesFingerprint:  fingerprint,
+		CatalogNextSHA256: catalogBoundary,
+		Content:           content, WordCount: wordCount, AppliedReplaceRuleIDs: appliedIDs,
 		SourceID: targetSourceID, TraceID: traceID,
 	})
 	return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, content, wordCount, appliedIDs, traceID, isOverridden, false)
@@ -205,11 +208,12 @@ func (s *ContentService) WarmChapterForSource(ctx context.Context, userID, bookI
 	}
 	sourceHeaders := contentSourceHeaders(src, ch.URL)
 	fingerprint := contentRulesFingerprint(src.Rules, userRules, sourceHeaders)
-	if payload, ok := s.loadCache(ctx, key, src.ID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == ch.URL {
+	if payload, ok := s.loadCache(ctx, key, src.ID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == ch.URL && s.matchesContentCatalogBoundary(ctx, userID, bookID, src.ID, ch.URL, payload.CatalogNextSHA256) {
 		return nil
 	}
 	fetchStart := time.Now()
-	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, ch.URL, userRules, sourceHeaders)
+	var catalogBoundary *string
+	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, ch.URL, userRules, sourceHeaders, &catalogBoundary)
 	if err != nil {
 		s.health.RecordFailure(userID, src.ID, err)
 		return err
@@ -218,6 +222,7 @@ func (s *ContentService) WarmChapterForSource(ctx context.Context, userID, bookI
 	s.storeCache(ctx, key, derefString(src.Charset), cachedPayload{
 		TargetURL:             ch.URL,
 		RulesFingerprint:      fingerprint,
+		CatalogNextSHA256:     catalogBoundary,
 		Content:               content,
 		WordCount:             utf8.RuneCountInString(content),
 		AppliedReplaceRuleIDs: appliedIDs,
@@ -234,7 +239,8 @@ func (s *ContentService) TrialFetchForOverride(ctx context.Context, userID, book
 		return "", nil, err
 	}
 	sourceHeaders := contentSourceHeaders(src, targetURL)
-	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, targetURL, userRules, sourceHeaders)
+	var catalogBoundary *string
+	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, targetURL, userRules, sourceHeaders, &catalogBoundary)
 	if err != nil {
 		return "", nil, err
 	}
@@ -242,6 +248,7 @@ func (s *ContentService) TrialFetchForOverride(ctx context.Context, userID, book
 	payload := cachedPayload{
 		TargetURL:             targetURL,
 		RulesFingerprint:      contentRulesFingerprint(src.Rules, userRules, sourceHeaders),
+		CatalogNextSHA256:     catalogBoundary,
 		Content:               content,
 		WordCount:             utf8.RuneCountInString(content),
 		AppliedReplaceRuleIDs: appliedIDs,
@@ -368,23 +375,37 @@ func (s *ContentService) storeCache(ctx context.Context, key string, responseCha
 	}
 }
 
+// Only a cached response that evaluated a continuation depends on the next chapter.
+func (s *ContentService) matchesContentCatalogBoundary(ctx context.Context, userID, bookID, sourceID uuid.UUID, url string, saved *string) bool {
+	if saved == nil {
+		return true
+	}
+	next, err := s.chapters.NextReadableURL(ctx, s.pool, userID, bookID, sourceID, url)
+	return err == nil && sha256Hex(contentPageURL(next)) == *saved
+}
+
 // fetchAndClean 完成抓取、多页拼接、书源正则与用户替换规则净化、段落标准化。
 func (s *ContentService) fetchAndClean(ctx context.Context, userID, bookID uuid.UUID, src *repository.BookSource, startURL string, userRules []*repository.ReplaceRule) (string, string, []uuid.UUID, error) {
-	return s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, startURL, userRules, contentSourceHeaders(src, startURL))
+	return s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, startURL, userRules, contentSourceHeaders(src, startURL), nil)
 }
 
 func contentSourceHeaders(src *repository.BookSource, targetURL string) http.Header {
 	return scopeHeadersForTarget(src.BookSourceURL, targetURL, parseSourceHeaders(src.Header))
 }
 
-func (s *ContentService) fetchAndCleanWithSourceHeaders(ctx context.Context, userID, bookID uuid.UUID, src *repository.BookSource, startURL string, userRules []*repository.ReplaceRule, srcHeader http.Header) (string, string, []uuid.UUID, error) {
+func (s *ContentService) fetchAndCleanWithSourceHeaders(ctx context.Context, userID, bookID uuid.UUID, src *repository.BookSource, startURL string, userRules []*repository.ReplaceRule, srcHeader http.Header, boundary **string) (string, string, []uuid.UUID, error) {
 	ctx = sourceFetchContext(ctx, src)
 	ctx = fetcher.WithResponseCharset(ctx, derefString(src.Charset))
 	rules := parseContentRules(src.Rules)
 	traceID := "tr_" + uuid.NewString()
 
 	loadNextChapter := func(ctx context.Context) (string, error) {
-		return s.chapters.NextReadableURL(ctx, s.pool, userID, bookID, src.ID, startURL)
+		next, err := s.chapters.NextReadableURL(ctx, s.pool, userID, bookID, src.ID, startURL)
+		if err == nil && boundary != nil {
+			digest := sha256Hex(contentPageURL(next))
+			*boundary = &digest
+		}
+		return next, err
 	}
 	content, err := s.fetchContentWithHeaders(ctx, rules, startURL, srcHeader, loadNextChapter)
 	if err != nil {
@@ -602,7 +623,7 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 		Source     json.RawMessage
 		Rules      []*repository.ReplaceRule
 		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v3", source, rules, requestHeaders})
+	}{"complete-pages-v4", source, rules, requestHeaders})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
