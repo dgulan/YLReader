@@ -296,8 +296,9 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 			return err
 		}
 	}
+	latestTitle, latestAt := lastReadable(chapters)
 	if mappingID != uuid.Nil {
-		if err := s.mappings.UpdateLastSyncedAt(ctx, tx, userID, book.ID, src.ID, mappingID, s.now()); err != nil {
+		if err := s.mappings.UpdateCatalogSummary(ctx, tx, userID, book.ID, src.ID, mappingID, s.now(), newTotal, latestTitle); err != nil {
 			if errors.Is(err, repository.ErrNotFound) {
 				return fmt.Errorf("%w: mapping changed while fetching", ErrRelocationFailed)
 			}
@@ -307,7 +308,6 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 
 	// 活跃源刷新：更新 books 统计与最新章节，并在目录缩水时标记越界覆盖。
 	if active {
-		latestTitle, latestAt := lastReadable(chapters)
 		if err := s.books.UpdateTOCMeta(ctx, tx, userID, book.ID, newTotal, latestTitle, latestAt); err != nil {
 			return err
 		}

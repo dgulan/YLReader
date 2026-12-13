@@ -413,12 +413,13 @@ func (r *BookRepository) UpdateTOCMeta(ctx context.Context, q Querier, userID, b
 	return err
 }
 
-// UpdateLastSyncedAt records the refresh only on the fetched binding, without changing its status.
-func (r *MappingRepository) UpdateLastSyncedAt(ctx context.Context, q Querier, userID, bookID, sourceID, mappingID uuid.UUID, at time.Time) error {
-	tag, err := q.Exec(ctx, `UPDATE book_source_mappings m SET last_synced_at = $5
+// UpdateCatalogSummary records the fetched catalogue only on its binding, without changing its status.
+func (r *MappingRepository) UpdateCatalogSummary(ctx context.Context, q Querier, userID, bookID, sourceID, mappingID uuid.UUID, at time.Time, total int, latestTitle string) error {
+	tag, err := q.Exec(ctx, `UPDATE book_source_mappings m SET last_synced_at = $5,
+		total_chapters = $6, latest_chapter_title = NULLIF($7, '')
 		WHERE m.id = $4 AND m.book_id = $1 AND m.source_id = $2
 		  AND EXISTS (SELECT 1 FROM books b WHERE b.id = $1 AND b.user_id = $3)`,
-		bookID, sourceID, userID, mappingID, at)
+		bookID, sourceID, userID, mappingID, at, total, latestTitle)
 	if err != nil {
 		return err
 	}
