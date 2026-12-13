@@ -638,7 +638,7 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 		Source     json.RawMessage
 		Rules      []effectiveRule
 		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v7", source, active, requestHeaders})
+	}{"complete-pages-v8", source, active, requestHeaders})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
@@ -733,8 +733,10 @@ func normalizeContent(s string) string {
 	return normalizeContentWhitespace(s)
 }
 
+var contentNewlineReplacer = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n\n")
+
 func normalizeContentNewlines(s string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	return contentNewlineReplacer.Replace(s)
 }
 
 func normalizeContentWhitespace(s string) string {
