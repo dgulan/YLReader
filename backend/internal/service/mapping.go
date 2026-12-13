@@ -235,6 +235,9 @@ func (s *MappingService) Add(ctx context.Context, userID, bookID, sourceID uuid.
 	if err := s.mappings.Insert(ctx, s.pool, userID, m); err != nil {
 		return nil, err
 	}
+	// The reader uses this newly created mapping before reloading the list.
+	m.SourceName = &src.BookSourceName
+	m.SourceURL = &src.BookSourceURL
 	return m, nil
 }
 
