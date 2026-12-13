@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	jsonPathToken = regexp.MustCompile(`"(?:\\.|[^"\\])*"|\[(?:\*|\d+)\]`)
+	jsonPathToken = regexp.MustCompile(`"(?:\\.|[^"\\])*"|\["[A-Za-z0-9_][A-Za-z0-9_.-]*"\]|\[(?:\*|\d+)\]`)
 )
 
 // evalJSON 用 gjson 求值 JSONPath 规则（@Json: 或 `$.`/`$[` 前缀），支持
@@ -77,6 +77,9 @@ func toGJSONPath(rule string) string {
 		switch {
 		case token[0] == '"':
 			return token
+		case strings.HasPrefix(token, `["`):
+			// These restricted quoted members are literal keys, not dot paths.
+			return "." + strings.ReplaceAll(token[2:len(token)-2], ".", `\.`)
 		case token == "[*]":
 			return ".#"
 		default:
