@@ -261,6 +261,13 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 			// Let the existing summary update compare persisted fields before
 			// changing its version; bookmark moves still publish in this transaction.
 			if refs.Progress != nil && progress.ChapterIndex == refs.Progress.ChapterIndex {
+				// Apply the same label ownership rule as a rename with no reorder.
+				// Moving other chapters does not make a reader-supplied label ours to replace.
+				labels := refs.Progress
+				if relabeled := positions.relabelProgress(old, refs.Progress); relabeled != nil {
+					labels = relabeled
+				}
+				progress.ChapterTitle, progress.NormalizedTitle = labels.ChapterTitle, labels.NormalizedTitle
 				summaryOnly, appendedTotal = true, positions.total
 			}
 		} else if positions.hasLabelChanges(old) || (len(positions.old) > 0 && positions.total > len(positions.old)) {
