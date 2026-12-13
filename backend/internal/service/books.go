@@ -423,7 +423,7 @@ func extractBookCover(body []byte, base string) *string {
 		}
 		switch tag.Data {
 		case "meta":
-			switch strings.ToLower(firstNonEmpty(attrs["property"], attrs["name"])) {
+			switch strings.ToLower(strings.TrimSpace(firstNonEmpty(attrs["property"], attrs["name"]))) {
 			case "og:image", "og:image:url", "og:image:secure_url", "twitter:image":
 				if cover := normalizeCoverURL(attrs["content"], base); cover != nil {
 					return cover
