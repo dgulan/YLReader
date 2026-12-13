@@ -57,6 +57,7 @@ type ChapterContentView struct {
 type cachedPayload struct {
 	TargetURL             string      `json:"target_url"`
 	RulesFingerprint      string      `json:"rules_fingerprint"`
+	ResponseCharset       *string     `json:"response_charset,omitempty"`
 	Content               string      `json:"content"`
 	WordCount             int         `json:"word_count"`
 	AppliedReplaceRuleIDs []uuid.UUID `json:"applied_replace_rule_ids"`
@@ -163,7 +164,7 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	}
 	fingerprint := contentRulesFingerprint(src.Rules, userRules)
 	if !refresh {
-		if payload, ok := s.loadCache(ctx, key, targetSourceID); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == targetURL {
+		if payload, ok := s.loadCache(ctx, key, targetSourceID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == targetURL {
 			return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, payload.Content, payload.WordCount,
 				payload.AppliedReplaceRuleIDs, payload.TraceID, isOverridden, true)
 		}
@@ -177,7 +178,7 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	}
 	s.health.RecordSuccess(userID, targetSourceID, time.Since(fetchStart))
 	wordCount := utf8.RuneCountInString(content)
-	s.storeCache(ctx, key, cachedPayload{
+	s.storeCache(ctx, key, derefString(src.Charset), cachedPayload{
 		TargetURL:        targetURL,
 		RulesFingerprint: fingerprint,
 		Content:          content, WordCount: wordCount, AppliedReplaceRuleIDs: appliedIDs,
@@ -202,7 +203,7 @@ func (s *ContentService) WarmChapterForSource(ctx context.Context, userID, bookI
 		return err
 	}
 	fingerprint := contentRulesFingerprint(src.Rules, userRules)
-	if payload, ok := s.loadCache(ctx, key, src.ID); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == ch.URL {
+	if payload, ok := s.loadCache(ctx, key, src.ID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == ch.URL {
 		return nil
 	}
 	fetchStart := time.Now()
@@ -212,7 +213,7 @@ func (s *ContentService) WarmChapterForSource(ctx context.Context, userID, bookI
 		return err
 	}
 	s.health.RecordSuccess(userID, src.ID, time.Since(fetchStart))
-	s.storeCache(ctx, key, cachedPayload{
+	s.storeCache(ctx, key, derefString(src.Charset), cachedPayload{
 		TargetURL:             ch.URL,
 		RulesFingerprint:      fingerprint,
 		Content:               content,
@@ -245,7 +246,7 @@ func (s *ContentService) TrialFetchForOverride(ctx context.Context, userID, book
 		TraceID:               traceID,
 	}
 	writeCache := func(cacheCtx context.Context) {
-		s.storeCache(cacheCtx, key, payload)
+		s.storeCache(cacheCtx, key, derefString(src.Charset), payload)
 	}
 	return content, writeCache, nil
 }
@@ -324,7 +325,7 @@ func (s *ContentService) assemble(ctx context.Context, userID, bookID, activeSou
 	}, nil
 }
 
-func (s *ContentService) loadCache(ctx context.Context, key string, targetSourceID uuid.UUID) (cachedPayload, bool) {
+func (s *ContentService) loadCache(ctx context.Context, key string, targetSourceID uuid.UUID, responseCharset string) (cachedPayload, bool) {
 	if s.cache == nil {
 		return cachedPayload{}, false
 	}
@@ -340,16 +341,21 @@ func (s *ContentService) loadCache(ctx context.Context, key string, targetSource
 		return cachedPayload{}, false
 	}
 	// 一致性校验：payload 来源必须与本次目标源一致，否则视为异常回源重抓。
-	if p.SourceID != targetSourceID {
+	// Legacy cache entries lack the charset that was used to decode the body.
+	// Refill on demand rather than showing text decoded with an unknown setting.
+	if p.SourceID != targetSourceID || p.ResponseCharset == nil ||
+		*p.ResponseCharset != strings.ToLower(responseCharset) {
 		return cachedPayload{}, false
 	}
 	return p, true
 }
 
-func (s *ContentService) storeCache(ctx context.Context, key string, p cachedPayload) {
+func (s *ContentService) storeCache(ctx context.Context, key string, responseCharset string, p cachedPayload) {
 	if s.cache == nil || strings.TrimSpace(p.Content) == "" {
 		return
 	}
+	charset := strings.ToLower(responseCharset)
+	p.ResponseCharset = &charset
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return
