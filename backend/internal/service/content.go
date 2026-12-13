@@ -635,10 +635,10 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 	}
 	encoded, _ := json.Marshal(struct {
 		Pagination string
-		Source     json.RawMessage
+		Source     contentRules
 		Rules      []effectiveRule
 		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v9", source, active, requestHeaders})
+	}{"complete-pages-v9", parseContentRules(source), active, requestHeaders})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
