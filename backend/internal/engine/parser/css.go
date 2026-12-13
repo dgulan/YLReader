@@ -220,7 +220,14 @@ func findBySelector(root *goquery.Selection, sel string) *goquery.Selection {
 		case "tag":
 			return root.Find(sel[i+1:])
 		case "id":
-			return root.Find("#" + sel[i+1:])
+			id := sel[i+1:]
+			found := root.Find("#" + id)
+			// A qualified element ID may contain literal colons. Retain
+			// successful legacy selectors before trying the literal form.
+			if found.Length() == 0 && qualifiedHTMLID.MatchString(id) {
+				return root.Find("#" + strings.ReplaceAll(id, ":", `\:`))
+			}
+			return found
 		case "text":
 			return root.Find(":contains(" + sel[i+1:] + ")")
 		}
@@ -235,8 +242,9 @@ func findBySelector(root *goquery.Selection, sel string) *goquery.Selection {
 }
 
 var (
-	bareIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
-	htmlTags  = map[string]bool{
+	bareIdent       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+	qualifiedHTMLID = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)+$`)
+	htmlTags        = map[string]bool{
 		"a": true, "abbr": true, "article": true, "aside": true, "b": true, "big": true,
 		"blockquote": true, "body": true, "br": true, "button": true, "center": true,
 		"code": true, "dd": true, "div": true, "dl": true, "dt": true, "em": true,
