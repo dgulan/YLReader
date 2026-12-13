@@ -173,7 +173,7 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 				prev, next, nextURL, navErr := s.chapters.NeighborIndexesAndNextReadableURL(ctx, s.pool, userID, bookID, activeSourceID, curIndex, targetURL)
 				if navErr == nil {
 					useExistingLookups = false
-					if sha256Hex(contentPageURL(nextURL)) == *payload.CatalogNextSHA256 {
+					if contentCatalogBoundaryDigest(nextURL) == *payload.CatalogNextSHA256 {
 						return assembleContentView(bookID, targetSourceID, chapter, src, payload.Content, payload.WordCount,
 							payload.AppliedReplaceRuleIDs, payload.TraceID, false, true, prev, next), nil
 					}
@@ -414,7 +414,7 @@ func (s *ContentService) matchesContentCatalogBoundary(ctx context.Context, user
 		return true
 	}
 	next, err := s.chapters.NextReadableURL(ctx, s.pool, userID, bookID, sourceID, url)
-	return err == nil && sha256Hex(contentPageURL(next)) == *saved
+	return err == nil && contentCatalogBoundaryDigest(next) == *saved
 }
 
 // fetchAndClean 完成抓取、多页拼接、书源正则与用户替换规则净化、段落标准化。
@@ -435,7 +435,7 @@ func (s *ContentService) fetchAndCleanWithSourceHeaders(ctx context.Context, use
 	loadNextChapter := func(ctx context.Context) (string, error) {
 		next, err := s.chapters.NextReadableURL(ctx, s.pool, userID, bookID, src.ID, startURL)
 		if err == nil && boundary != nil {
-			digest := sha256Hex(contentPageURL(next))
+			digest := contentCatalogBoundaryDigest(next)
 			*boundary = &digest
 		}
 		return next, err
@@ -632,6 +632,19 @@ func sameContentDocument(a, b string) bool {
 		left.RawQuery == right.RawQuery && left.ForceQuery == right.ForceQuery
 }
 
+// Keep DNS host case out of the known-next digest, preserving the exact
+// escaped path, query, port and non-DNS authority bytes.
+func contentCatalogBoundaryDigest(raw string) string {
+	clean := contentPageURL(raw)
+	if u, err := url.Parse(clean); err == nil && u.Host != "" && u.User == nil &&
+		(u.Scheme == "http" || u.Scheme == "https") && !strings.ContainsAny(u.Hostname(), ":%") {
+		if scheme, rest, ok := strings.Cut(clean, "://"); ok && strings.HasPrefix(rest, u.Host) {
+			clean = scheme + "://" + strings.ToLower(u.Host) + rest[len(u.Host):]
+		}
+	}
+	return sha256Hex(clean)
+}
+
 func contentPageURL(raw string) string {
 	return strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
 }
@@ -669,7 +682,7 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 		Source     contentRules
 		Rules      []effectiveRule
 		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v9", parseContentRules(source), active, requestHeaders})
+	}{"complete-pages-v10", parseContentRules(source), active, requestHeaders})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
