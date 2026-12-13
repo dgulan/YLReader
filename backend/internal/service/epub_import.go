@@ -436,19 +436,48 @@ func writeEPUBRubyFallback(n *html.Node, b *strings.Builder) bool {
 		}
 	}
 	for child := n.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && child.Namespace == "" && child.Data == "rtc" && writeEPUBRubyContainer(child, b) {
+			continue
+		}
 		if child.Type != html.ElementNode || child.Data != "rt" {
 			walkEPUBText(child, b)
 			continue
 		}
-		var reading strings.Builder
-		walkEPUBText(child, &reading)
-		if label := strings.TrimSpace(reading.String()); label != "" {
-			b.WriteByte('(')
-			b.WriteString(label)
-			b.WriteByte(')')
+		writeEPUBReading(child, b)
+	}
+	return true
+}
+
+func writeEPUBRubyContainer(n *html.Node, b *strings.Builder) bool {
+	hasReading := false
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.TextNode && strings.TrimSpace(c.Data) == "" || c.Type == html.CommentNode {
+			continue
+		}
+		if c.Type != html.ElementNode || c.Namespace != "" || c.Data != "rt" {
+			return false
+		}
+		hasReading = true
+	}
+	if !hasReading {
+		return false
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode {
+			writeEPUBReading(c, b)
 		}
 	}
 	return true
+}
+
+func writeEPUBReading(n *html.Node, b *strings.Builder) {
+	var reading strings.Builder
+	walkEPUBText(n, &reading)
+	if label := strings.TrimSpace(reading.String()); label != "" {
+		b.WriteByte('(')
+		b.WriteString(label)
+		b.WriteByte(')')
+	}
 }
 
 // flattenNCX 先序打平 NCX 目录。
