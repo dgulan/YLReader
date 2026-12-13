@@ -346,10 +346,8 @@ func (s *BookService) fetchBookCover(ctx context.Context, src *repository.BookSo
 		engine := parser.New(s.sb)
 		engine.SetVariable("baseUrl", base)
 		if raw, eerr := engine.Eval(fetchCtx, rule, string(resp.Body)); eerr == nil {
-			for _, candidate := range strings.Split(raw, "\n") {
-				if cover := normalizeCoverURL(candidate, base); cover != nil {
-					return cover
-				}
+			if cover := firstCoverRuleURL(raw, base); cover != nil {
+				return cover
 			}
 		}
 	}
@@ -516,6 +514,16 @@ func (s *BookService) FetchCover(ctx context.Context, userID, bookID uuid.UUID) 
 		return nil, "", repository.ErrNotFound
 	}
 	return resp.Body, contentType, nil
+}
+
+// firstCoverRuleURL maintains rule result order while filtering each candidate.
+func firstCoverRuleURL(raw, base string) *string {
+	for candidate := range strings.SplitSeq(raw, "\n") {
+		if cover := normalizeCoverURL(candidate, base); cover != nil {
+			return cover
+		}
+	}
+	return nil
 }
 
 // normalizeCoverURL 规范化详情页封面：过滤占位/内联值，把相对路径与协议相对

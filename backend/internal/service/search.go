@@ -467,7 +467,7 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 	if coverRule == "" {
 		coverRule = parseBookInfoCoverRule(raw)
 	}
-	cover := normalizeCoverURL(evalRule(coverRule), base)
+	cover := firstCoverRuleURL(evalRule(coverRule), base)
 	if cover == nil {
 		cover = extractBookCover([]byte(body), base)
 	}
