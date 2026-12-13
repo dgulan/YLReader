@@ -114,7 +114,7 @@ func (s *TOCService) GetChapters(ctx context.Context, userID, bookID uuid.UUID, 
 		}
 	}
 
-	items, err := s.chapters.ListWithOverrides(ctx, s.pool, userID, bookID, src.ID)
+	items, refreshedAt, err := s.chapters.ListWithOverridesAndRefreshTime(ctx, s.pool, userID, bookID, src.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -124,13 +124,6 @@ func (s *TOCService) GetChapters(ctx context.Context, userID, bookID uuid.UUID, 
 		if item.ChapterIndex != nil {
 			total++
 		}
-	}
-
-	var refreshedAt *time.Time
-	if m, err := s.mappings.GetBySourceID(ctx, s.pool, userID, bookID, src.ID); err == nil {
-		refreshedAt = m.LastSyncedAt
-	} else if !errors.Is(err, repository.ErrNotFound) {
-		return nil, err
 	}
 
 	return &ChapterListView{

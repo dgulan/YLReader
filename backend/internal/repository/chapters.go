@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"sort"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -175,7 +176,23 @@ type TOCChapter struct {
 // chapter_source_overrides 与 book_sources，供 ChapterList 组装覆盖字段。
 // 仅活跃源目录按 (book_id, chapter_index) 关联覆盖；卷名行 chapter_index 为 NULL 不参与关联。
 func (r *ChapterRepository) ListWithOverrides(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) ([]*TOCChapter, error) {
-	rows, err := q.Query(ctx, `SELECT `+chapterColumns+`,
+	items, _, err := r.ListWithOverridesAndRefreshTime(ctx, q, userID, bookID, sourceID)
+	return items, err
+}
+
+// ListWithOverridesAndRefreshTime keeps the directory and its freshness marker
+// in one read snapshot. Match GetBySourceID's active-first mapping precedence.
+func (r *ChapterRepository) ListWithOverridesAndRefreshTime(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) ([]*TOCChapter, *time.Time, error) {
+	rows, err := q.Query(ctx, `SELECT stamp.last_synced_at, toc.*
+		FROM (SELECT (
+			SELECT m.last_synced_at FROM book_source_mappings m
+			JOIN books b ON b.id = m.book_id AND b.user_id = $1
+			WHERE m.book_id = $2 AND m.source_id = $3
+			ORDER BY (m.sync_status = 'active') DESC, m.updated_at DESC
+			LIMIT 1
+		) AS last_synced_at) stamp
+		LEFT JOIN LATERAL (
+		SELECT `+chapterColumns+`,
 			(o.id IS NOT NULL) AS is_overridden,
 			o.status,
 			o.source_id,
@@ -188,28 +205,33 @@ func (r *ChapterRepository) ListWithOverrides(ctx context.Context, q Querier, us
 			AND c.source_id = b.active_source_id
 		LEFT JOIN book_sources s ON s.id = o.source_id AND s.user_id = $1
 		WHERE c.book_id = $2 AND c.source_id = $3
-		ORDER BY c.sort_order`, userID, bookID, sourceID)
+		) toc ON TRUE
+		ORDER BY toc.sort_order`, userID, bookID, sourceID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 
 	out := make([]*TOCChapter, 0, 256)
+	var refreshedAt *time.Time
 	for rows.Next() {
 		var row TOCChapter
-		var overrideStatus *string
-		err := rows.Scan(
-			&row.ID, &row.BookID, &row.SourceID, &row.ChapterIndex, &row.SortOrder, &row.Title, &row.NormalizedTitle,
-			&row.URL, &row.URLHash, &row.IsVolume, &row.IsVIP, &row.WordCount, &row.PublishedAt, &row.CreatedAt, &row.UpdatedAt,
-			&row.IsOverridden, &overrideStatus, &row.OverrideSourceID, &row.OverrideURL, &row.OverrideSourceName,
-		)
-		if err != nil {
-			return nil, err
+		targets := append([]any{&refreshedAt}, chapterScanTargets(&row.Chapter)...)
+		targets = append(targets, &row.IsOverridden, &row.OverrideStatus,
+			&row.OverrideSourceID, &row.OverrideURL, &row.OverrideSourceName)
+		// A TOC with no rows still carries the possibly null mapping timestamp.
+		hasChapter := rows.RawValues()[1] != nil
+		if !hasChapter {
+			clear(targets[1:])
 		}
-		row.OverrideStatus = overrideStatus
-		out = append(out, &row)
+		if err := rows.Scan(targets...); err != nil {
+			return nil, nil, err
+		}
+		if hasChapter {
+			out = append(out, &row)
+		}
 	}
-	return out, rows.Err()
+	return out, refreshedAt, rows.Err()
 }
 
 const readableChapterScope = ` FROM chapters c
