@@ -42,15 +42,15 @@ func (n RuleNode) ContentPaginationLinks() []string {
 			}
 			// A section label is chapter navigation, not continuation,
 			// even when the site marks it rel=next.
-			englishLabel := strings.Join(strings.Fields(label), " ")
-			switch label {
-			case "下一章", "下章", "下一节", "下节", "下一節", "下節":
+			navigationLabel := strings.Join(strings.Fields(label), " ")
+			switch navigationLabel {
+			case "下一章", "下章", "下一节", "下节", "下一節", "下節", "次の章", "다음 장":
 				return
 			}
-			if strings.EqualFold(englishLabel, "next chapter") || strings.EqualFold(englishLabel, "next section") {
+			if strings.EqualFold(navigationLabel, "next chapter") || strings.EqualFold(navigationLabel, "next section") {
 				return
 			}
-			next := label == "下一页" || label == "下页" || label == "下一頁" || label == "下頁" || strings.EqualFold(englishLabel, "next page")
+			next := label == "下一页" || label == "下页" || label == "下一頁" || label == "下頁" || navigationLabel == "次のページ" || navigationLabel == "다음 페이지" || strings.EqualFold(navigationLabel, "next page")
 			if !next {
 				for token := range strings.FieldsSeq(strings.ToLower(link.AttrOr("rel", ""))) {
 					if token == "next" {
