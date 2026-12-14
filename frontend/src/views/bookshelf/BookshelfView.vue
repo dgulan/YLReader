@@ -10,7 +10,7 @@ import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
 import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
 import { isCacheJobId } from '@/views/admin/cacheTask'
-import { groupSearchResults } from './searchResults'
+import { groupSearchResults, searchBookIdentity } from './searchResults'
 import { detectHorizontalSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
@@ -51,7 +51,7 @@ async function remove(book: Model<'Book'>) {
     catch { cacheFailed = true }
     if (disposed || getSession()?.user.id !== owner) return
     if (books.value?.items.length === 1 && page.value > 1) page.value--
-    if (book.active_book_url) delete addedUrls.value[book.active_book_url]
+    if (book.active_source_id && book.active_book_url) delete addedUrls.value[searchBookIdentity(book.active_source_id, book.active_book_url)]
     notice.value = cacheFailed ? '书籍已删除，本机缓存清理失败' : '书籍已删除'
     if (recoveryOpen.value) void loadRecovery()
     await load()
@@ -102,9 +102,9 @@ watch(query, (next, prev) => {
   }
 })
 function isBookInShelf(item: Model<'SearchBook'>): boolean {
-  if (addedUrls.value[item.book_url]) return true
+  if (addedUrls.value[searchBookIdentity(item.source_id, item.book_url)]) return true
   const list = books.value?.items ?? []
-  return list.some(b => b.active_book_url === item.book_url || (b.name.trim() === item.name.trim() && (b.author || '').trim() === (item.author || '').trim()))
+  return list.some(b => (b.active_source_id === item.source_id && b.active_book_url === item.book_url) || (b.name.trim() === item.name.trim() && (b.author || '').trim() === (item.author || '').trim()))
 }
 let listOwner = getSession()?.user.id
 let loadSerial = 0
@@ -229,7 +229,7 @@ async function findBooks() {
   }
 }
 
-async function add(book: Model<'SearchBook'>) { adding.value = book.book_url; error.value = ''; try { const added = await api.addBook(book); addedUrls.value[book.book_url] = true; notice.value = `《${added.name}》已加入书架`; await load() } catch (e) { error.value = errorText(e) } finally { adding.value = '' } }
+async function add(book: Model<'SearchBook'>) { const identity = searchBookIdentity(book.source_id, book.book_url); adding.value = identity; error.value = ''; try { const added = await api.addBook(book); addedUrls.value[identity] = true; notice.value = `《${added.name}》已加入书架`; await load() } catch (e) { error.value = errorText(e) } finally { adding.value = '' } }
 function read(book: Model<'Book'>) { void router.push(`/reader/${book.id}`) }
 onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
 onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
@@ -309,7 +309,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
             </select>
             <small v-else class="muted">{{ result.current.source }}</small>
           </div>
-          <ElButton :loading="adding === result.current.book.book_url" :disabled="!!adding || isBookInShelf(result.current.book)" @click="add(result.current.book)">{{ isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
+          <ElButton :loading="adding === result.current.key" :disabled="!!adding || isBookInShelf(result.current.book)" @click="add(result.current.book)">{{ isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
         </article>
       </section>
     </ElTabPane></ElTabs>
