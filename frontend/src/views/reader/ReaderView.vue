@@ -284,7 +284,7 @@ const saveProgressTask = singleFlight(async (): Promise<boolean> => {
         return false
       }
       if (!current()) return false
-      baseProgress.value = next; dirty.value = revision !== sentRevision; saveError.value = ''; offline.value = false; uncertain.value = false
+      baseProgress.value = next; dirty.value = revision !== sentRevision; saveError.value = ''; uncertain.value = false
       // The server has acknowledged this version. A local failure cannot undo it.
       try { await persistLocal() }
       catch { if (current()) saveError.value = dirty.value ? '上次进度已同步，但新位置及本机记录仍待保存，请保持页面打开并重试' : '进度已同步，但本机记录更新失败，请保持页面打开并重试保存'; return false }
