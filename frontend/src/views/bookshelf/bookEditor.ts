@@ -79,12 +79,18 @@ export function useBookEditor(bookId: Ref<string>) {
     if (!/^https?:\/\//i.test(trimmedUrl)) { mappingError.value = '书籍详情地址必须以 http:// 或 https:// 开头'; return false }
     mappingBusy.value = true
     try {
-      await api.addMapping(id, { source_id: sourceId, book_url: trimmedUrl })
+      const saved = await api.addMapping(id, { source_id: sourceId, book_url: trimmedUrl })
       if (!valid(token)) return false
-      const list = await api.mappings(id)
-      if (!valid(token)) return false
-      mappings.value = list
-      mappingNotice.value = '已添加备用书源绑定'
+      try {
+        const list = await api.mappings(id)
+        if (!valid(token)) return false
+        mappings.value = list
+        mappingNotice.value = '已添加备用书源绑定'
+      } catch {
+        if (!valid(token)) return false
+        mappings.value = [...mappings.value.filter(mapping => mapping.id !== saved.id), saved]
+        mappingNotice.value = '已添加备用书源绑定，但列表未能刷新；可重新加载书籍查看最新列表'
+      }
       return true
     } catch (e) { if (valid(token)) mappingError.value = errorText(e); return false }
     finally { if (valid(token)) mappingBusy.value = false }
