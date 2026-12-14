@@ -30,6 +30,8 @@ function readingChapter(book: Model<'Book'>) {
 function readChapters(book: Model<'Book'>) {
   if (!book.progress) return 0
   const { chapter_index, chapter_ratio } = book.progress
+  // A count cannot rank a sparse or stale index; don't represent it as a finished book.
+  if (chapter_index >= book.total_chapters) return undefined
   const fraction = Number.isFinite(chapter_ratio) ? Math.max(0, Math.min(1, chapter_ratio)) : 0
   return Math.max(0, Math.min(book.total_chapters, chapter_index + fraction))
 }

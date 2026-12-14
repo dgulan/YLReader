@@ -391,6 +391,19 @@ async function reloadChapter() {
   if (chapterChanged) { dirty.value = true; revision++ }
   await flush()
 }
+function restoreReadableIndex(requested: number, total: number) {
+  const known = readableChapterIndices.value
+  if (known.has(requested)) return requested
+  const fallback = Math.min(requested, Math.max(0, total - 1))
+  // A complete readable roster lets us clamp a removed trailing chapter to an actual chapter,
+  // without guessing identities in an incomplete or unavailable directory.
+  if (total > 0 && known.size === total && toc.value?.total === total) {
+    let last = -1
+    for (const chapter of known) last = Math.max(last, chapter)
+    if (last >= 0 && requested > last) return last
+  }
+  return fallback
+}
 async function boot(refresh = false) {
   resetQuickCache()
   directoryQuery.value = ''
@@ -428,7 +441,7 @@ async function boot(refresh = false) {
     if (!toc.value.total) throw new Error('目录中没有可读章节，请检查书源或导入内容')
     const restored = reconcileProgress(current, local)
     let confirmedBase = restored.base
-    const initialChapter = Math.min(restored.index, Math.max(0, book.value.total_chapters - 1))
+    const initialChapter = restoreReadableIndex(restored.index, book.value.total_chapters)
     const initialOffset = !restored.dirty && initialChapter !== restored.index ? 0 : restored.offset
     if (!await openChapter(initialChapter, initialOffset, {
       refresh: refresh && book.value.book_type === 'online',
@@ -438,7 +451,7 @@ async function boot(refresh = false) {
       const adjusted = await api.progress(requestedBook, signal)
       check()
       if (adjusted.version !== confirmedBase.version) {
-        const adjustedChapter = Math.min(adjusted.chapter_index, Math.max(0, bootstrap.book.total_chapters - 1))
+        const adjustedChapter = restoreReadableIndex(adjusted.chapter_index, bootstrap.book.total_chapters)
         if (!await openChapter(adjustedChapter, adjustedChapter === adjusted.chapter_index ? adjusted.char_offset : 0)) return
         confirmedBase = adjusted
       }
