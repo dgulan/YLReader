@@ -18,7 +18,13 @@ const formDisabled = computed(() => loading.value || busy.value || blocksSubmit.
 const recovering = computed(() => selectedJob.value !== undefined || (!book.value && !loading.value))
 let session = getSessionGeneration()
 let generation = 0, directoryGeneration = 0
-const options = computed(() => mappings.value.map(m => ({ value: m.source_id, label: m.source_name || m.book_url })))
+const options = computed(() => {
+  const bySource = new Map<string, { value: string; label: string }>()
+  for (const mapping of mappings.value) {
+    if (!bySource.has(mapping.source_id)) bySource.set(mapping.source_id, { value: mapping.source_id, label: mapping.source_name || mapping.book_url })
+  }
+  return [...bySource.values()]
+})
 const sourceName = computed(() => mappings.value.find(m => m.source_id === job.value?.target_source_id)?.source_name || job.value?.target_source_id || '未知书源')
 async function directory() {
   if (!book.value || recovering.value || !source.value) return
