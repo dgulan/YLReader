@@ -206,8 +206,15 @@ const sourceRows = computed(() => {
 const hasAmbiguousSameSource = computed(() => sourceRows.value.some(row => row.ambiguous))
 const uniqueSourceCount = computed(() => new Set(sourceRows.value.map(row => row.sourceId)).size)
 const alternatives = computed(() => sourceRows.value.filter(row => !row.current).length)
-const fastCount = computed(() => sourceRows.value.filter(row => row.elapsedMs !== undefined && row.elapsedMs < fastLimit).length)
-const slowCount = computed(() => sourceRows.value.filter(row => row.elapsedMs !== undefined && row.elapsedMs >= fastLimit).length)
+const measuredSources = computed(() => {
+  const latency = new Map<string, number>()
+  for (const row of sourceRows.value) {
+    if (row.elapsedMs !== undefined) latency.set(row.sourceId, row.elapsedMs)
+  }
+  return [...latency.values()]
+})
+const fastCount = computed(() => measuredSources.value.filter(elapsed => elapsed < fastLimit).length)
+const slowCount = computed(() => measuredSources.value.filter(elapsed => elapsed >= fastLimit).length)
 const countSummary = computed(() => {
   const base = `快 ${fastCount.value} · 慢 ${slowCount.value} · 共 ${uniqueSourceCount.value} 源`
   return rows.value.length > uniqueSourceCount.value ? `${base}（${rows.value.length} 候选）` : base
