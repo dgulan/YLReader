@@ -89,6 +89,7 @@ const restoring = ref(false)
 const immersive = ref(false)
 // 本章阅读进度（0–100）：按正文容器的实际滚动位置实时计算，内容不足一屏视为 100%。
 const scrollPercent = ref(0), atChapterBottom = ref(false)
+const chapterProgressVisible = computed(() => Boolean(content.value) && !loading.value && !restoring.value && !error.value)
 const article = ref<HTMLElement>()
 let scrollObserver: ResizeObserver | undefined
 function updateScrollPercent() {
@@ -597,10 +598,10 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
       </div>
     </section>
     <footer v-show="!immersive || atChapterBottom" class="reader-footer">
-      <div class="reader-chapter-track" role="progressbar" aria-label="本章阅读进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="scrollPercent"><span :style="{ width: scrollPercent + '%' }" /></div>
+      <div v-if="chapterProgressVisible" class="reader-chapter-track" role="progressbar" aria-label="本章阅读进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="scrollPercent"><span :style="{ width: scrollPercent + '%' }" /></div>
       <div class="reader-nav">
         <button class="reader-nav-button" :disabled="loading || restoring || Boolean(conflict) || !content || content.prev_chapter_index == null" @click="changeChapter(content!.prev_chapter_index!)">上一章</button>
-        <span class="reader-progress">阅读进度 {{ scrollPercent }}%</span>
+        <span v-if="chapterProgressVisible" class="reader-progress">阅读进度 {{ scrollPercent }}%</span><span v-else class="reader-progress">阅读进度暂不可用</span>
         <button class="reader-nav-button" :disabled="loading || restoring || Boolean(conflict) || !content || content.next_chapter_index == null" @click="changeChapter(content!.next_chapter_index!)">下一章</button>
       </div>
       <span class="reader-status" role="status">{{ status }}</span>
