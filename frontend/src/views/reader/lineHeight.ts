@@ -5,11 +5,11 @@ export function clampLineHeight(value: unknown): number {
   if (typeof n !== 'number' || !Number.isFinite(n)) return LINE_HEIGHT_DEFAULT
   return Math.round(Math.min(LINE_HEIGHT_MAX, Math.max(LINE_HEIGHT_MIN, n)) * 10) / 10
 }
-export function loadLineHeight(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): number {
-  try { const raw = storage?.getItem(KEY); return raw == null ? LINE_HEIGHT_DEFAULT : clampLineHeight(raw) } catch { return LINE_HEIGHT_DEFAULT }
+export function loadLineHeight(storage?: Pick<Storage, 'getItem'>): number {
+  try { const raw = (storage === undefined ? globalThis.localStorage : storage)?.getItem(KEY); return raw == null ? LINE_HEIGHT_DEFAULT : clampLineHeight(raw) } catch { return LINE_HEIGHT_DEFAULT }
 }
-export function saveLineHeight(value: number, storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage) {
-  try { storage?.setItem(KEY, String(clampLineHeight(value))) } catch { /* Best effort: preference stays in memory. */ }
+export function saveLineHeight(value: number, storage?: Pick<Storage, 'setItem'>) {
+  try { (storage === undefined ? globalThis.localStorage : storage)?.setItem(KEY, String(clampLineHeight(value))) } catch { /* Best effort: preference stays in memory. */ }
 }
 export function chapterPercent(index: number, total: number): number {
   if (!Number.isFinite(index) || !Number.isFinite(total) || total <= 0) return 0
