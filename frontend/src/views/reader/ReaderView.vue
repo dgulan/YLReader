@@ -420,7 +420,9 @@ async function boot(refresh = false) {
     if (!toc.value.total) throw new Error('目录中没有可读章节，请检查书源或导入内容')
     const restored = reconcileProgress(current, local)
     let confirmedBase = restored.base
-    if (!await openChapter(Math.min(restored.index, Math.max(0, book.value.total_chapters - 1)), restored.offset, {
+    const initialChapter = Math.min(restored.index, Math.max(0, book.value.total_chapters - 1))
+    const initialOffset = !restored.dirty && initialChapter !== restored.index ? 0 : restored.offset
+    if (!await openChapter(initialChapter, initialOffset, {
       refresh: refresh && book.value.book_type === 'online',
     })) return
     check()
@@ -428,7 +430,8 @@ async function boot(refresh = false) {
       const adjusted = await api.progress(requestedBook, signal)
       check()
       if (adjusted.version !== confirmedBase.version) {
-        if (!await openChapter(Math.min(adjusted.chapter_index, Math.max(0, bootstrap.book.total_chapters - 1)), adjusted.char_offset)) return
+        const adjustedChapter = Math.min(adjusted.chapter_index, Math.max(0, bootstrap.book.total_chapters - 1))
+        if (!await openChapter(adjustedChapter, adjustedChapter === adjusted.chapter_index ? adjusted.char_offset : 0)) return
         confirmedBase = adjusted
       }
     }
