@@ -1,6 +1,6 @@
 import { getSession, requestBookCover, sessionEvents } from '@/api/client'
 
-type Entry = { owner: string; raw: string; controller: AbortController; url?: string; pending?: Promise<string> }
+type Entry = { owner: string; raw: string; base: string; controller: AbortController; url?: string; pending?: Promise<string> }
 const covers = new Map<string, Entry>()
 const queue: (() => void)[] = []
 let active = 0
@@ -21,6 +21,10 @@ function schedule<T>(work: () => Promise<T>): Promise<T> {
 
 function key(owner: string, id: string) { return JSON.stringify([owner, id]) }
 
+export function coverBase(raw: string, base?: string | null) {
+  return /^[a-z][a-z0-9+.-]*:/i.test(raw) ? '' : base ?? ''
+}
+
 function releaseCover(slot: string, entry: Entry) {
   covers.delete(slot)
   entry.controller.abort()
@@ -38,24 +42,24 @@ sessionEvents.addEventListener('change', () => {
   }
 })
 
-export function invalidateBookCover(owner: string, id: string, next?: string) {
+export function invalidateBookCover(owner: string, id: string, next?: string, base?: string) {
   const slot = key(owner, id)
   const current = covers.get(slot)
-  if (current && current.raw !== next) releaseCover(slot, current)
+  if (current && (current.raw !== next || (base !== undefined && current.base !== base))) releaseCover(slot, current)
 }
 
-export function cachedBookCover(owner: string, id: string, raw: string): string | undefined {
+export function cachedBookCover(owner: string, id: string, raw: string, base = ''): string | undefined {
   const entry = covers.get(key(owner, id))
-  if (entry?.raw === raw) return entry.url
+  if (entry?.raw === raw && entry.base === base) return entry.url
 }
 
-export function loadBookCover(owner: string, id: string, raw: string): Promise<string> {
-  invalidateBookCover(owner, id, raw)
+export function loadBookCover(owner: string, id: string, raw: string, base = ''): Promise<string> {
+  invalidateBookCover(owner, id, raw, base)
   const slot = key(owner, id)
   const current = covers.get(slot)
   if (current?.url) return Promise.resolve(current.url)
   if (current?.pending) return current.pending
-  const entry: Entry = { owner, raw, controller: new AbortController() }
+  const entry: Entry = { owner, raw, base, controller: new AbortController() }
   covers.set(slot, entry)
   const signal = entry.controller.signal
   entry.pending = schedule(async () => {

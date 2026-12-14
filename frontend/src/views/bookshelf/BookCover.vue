@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getSession, sessionEvents } from '@/api/client'
-import { cachedBookCover, invalidateBookCover, loadBookCover } from './coverCache'
+import { cachedBookCover, coverBase, invalidateBookCover, loadBookCover } from './coverCache'
 
 const props = defineProps<{ title: string; bookId?: string; url?: string | null; base?: string | null; local?: boolean }>()
 const host = ref<HTMLElement>(), visible = ref(false), src = ref('')
@@ -44,13 +44,14 @@ function onImageError(event: Event) {
   if (proxy.value) showDirect()
   else { src.value = ''; failed.value = true }
 }
-watch(() => [visible.value, props.bookId, props.url, owner.value, props.base] as const, async ([shown, id, raw, user], _, cleanup) => {
+watch(() => [visible.value, props.bookId, props.url, owner.value, props.base] as const, async ([shown, id, raw, user, base], _, cleanup) => {
+  const context = coverBase(raw ?? '', base)
   src.value = ''
   proxy.value = false
   failed.value = !raw
   if (id && user) {
-    invalidateBookCover(user, id, raw || undefined)
-    const cached = raw ? cachedBookCover(user, id, raw) : undefined
+    invalidateBookCover(user, id, raw || undefined, context)
+    const cached = raw ? cachedBookCover(user, id, raw, context) : undefined
     if (cached) { proxy.value = true; src.value = cached; return }
   }
   if (!shown || !raw) return
@@ -59,7 +60,7 @@ watch(() => [visible.value, props.bookId, props.url, owner.value, props.base] as
   let current = true
   cleanup(() => { current = false })
   try {
-    const url = await loadBookCover(user, id, raw)
+    const url = await loadBookCover(user, id, raw, context)
     if (!current || getSession()?.user.id !== user) return
     proxy.value = true
     src.value = url
