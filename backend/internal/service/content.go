@@ -695,7 +695,7 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 		Source     contentRules
 		Rules      []effectiveRule
 		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v10", projected, active, requestHeaders})
+	}{"complete-pages-v11", projected, active, requestHeaders})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
