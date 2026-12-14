@@ -47,7 +47,13 @@ async function navigate(event: KeyboardEvent) {
   if (event.key === 'End') from = props.items.length - 1
   if (event.key === 'PageDown') from = Math.min(props.items.length - 1, active.value + page)
   if (event.key === 'PageUp') from = Math.max(0, active.value - page)
-  const target = enabledRow(props.items, from, direction)
+  let target = enabledRow(props.items, from, direction)
+  if (target < 0 && (event.key === 'PageDown' || event.key === 'PageUp')) {
+    // The page boundary may be a disabled volume. Move as far as possible,
+    // but never cross the original focused row or wrap to the other end.
+    const boundary = enabledRow(props.items, from, direction === 1 ? -1 : 1)
+    if (boundary >= 0 && (boundary - active.value) * direction > 0) target = boundary
+  }
   if (target < 0) return
   active.value = target
   reveal(target)
