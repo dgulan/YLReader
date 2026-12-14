@@ -256,10 +256,10 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
         </ul>
       </template>
     </section>
-    <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row" @submit.prevent="page = 1; load()"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable @clear="page = 1; load()" /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books?.total ?? 0 }} 本藏书</span></form>
+    <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row" @submit.prevent="page = 1; load()"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable @clear="page = 1; load()" /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books ? `${books.total} 本藏书` : busy ? '正在读取藏书…' : '藏书数量暂不可用' }}</span></form>
       <ElSkeleton v-if="busy && !books" :rows="6" animated />
-      <ElEmpty v-else-if="!books?.items.length" description="书架还很安静。导入一本书，或去找书吧。" />
-      <section v-else ref="bookGrid" class="book-grid" aria-label="书架">
+      <ElEmpty v-else-if="books && !books.items.length" description="书架还很安静。导入一本书，或去找书吧。" />
+      <section v-else-if="books" ref="bookGrid" class="book-grid" aria-label="书架">
         <article v-for="book in books.items" :key="book.id" class="book-card">
           <div class="cover-frame">
             <button type="button" class="book-open" :aria-label="book.progress ? '继续阅读' : '开始阅读'" :aria-description="book.name" @click="read(book)">
