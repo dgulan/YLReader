@@ -27,6 +27,12 @@ const editor = ref<InstanceType<typeof BookEditorView>>(), editorOpen = ref(fals
 function readingChapter(book: Model<'Book'>) {
   return book.progress ? Math.min(book.progress.chapter_index + 1, book.total_chapters || Infinity) : 0
 }
+function readChapters(book: Model<'Book'>) {
+  if (!book.progress) return 0
+  const { chapter_index, chapter_ratio } = book.progress
+  const fraction = Number.isFinite(chapter_ratio) ? Math.max(0, Math.min(1, chapter_ratio)) : 0
+  return Math.max(0, Math.min(book.total_chapters, chapter_index + fraction))
+}
 async function remove(book: Model<'Book'>) {
   if (removing.value) return
   const owner = getSession()?.user.id
@@ -275,7 +281,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
             <span v-else-if="book.progress">第 {{ readingChapter(book) }} 章 / 共 {{ book.total_chapters }} 章</span>
             <span v-else>共 {{ book.total_chapters }} 章</span>
           </div>
-          <progress v-if="book.total_chapters" class="shelf-progress" :max="book.total_chapters" :value="readingChapter(book)" :aria-label="book.name + ' 的阅读进度'" />
+          <progress v-if="book.total_chapters" class="shelf-progress" :max="book.total_chapters" :value="readChapters(book)" :aria-label="book.name + ' 的阅读进度'" />
         </article>
       </section>
       <ElPagination v-if="books && books.total > 20" v-model:current-page="page" :page-size="20" :total="books.total" layout="prev, pager, next" @current-change="load" />
