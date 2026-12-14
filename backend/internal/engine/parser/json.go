@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	jsonPathToken = regexp.MustCompile(`"(?:\\.|[^"\\])*"|\["[\p{Han}\p{L}0-9_][\p{Han}\p{L}\p{M}0-9_.-]*(?: +[\p{Han}\p{L}\p{M}0-9_.-]+)*"\]|\[(?:\*|\d+)\]`)
+	jsonPathToken = regexp.MustCompile(`"(?:\\.|[^"\\])*"|\[[ \t]*"[\p{Han}\p{L}0-9_][\p{Han}\p{L}\p{M}0-9_.-]*(?: +[\p{Han}\p{L}\p{M}0-9_.-]+)*"[ \t]*\]|\[[ \t]*(?:\*|\d+)[ \t]*\]`)
 )
 
 // evalJSON 用 gjson 求值 JSONPath 规则（@Json: 或 `$.`/`$[` 前缀），支持
@@ -71,19 +71,22 @@ func toGJSONPath(rule string) string {
 	if !strings.Contains(rule, "[") {
 		return strings.TrimPrefix(rule, ".")
 	}
-	terminalWildcard := strings.HasSuffix(rule, "[*]")
+	lastBracket := strings.LastIndexByte(rule, '[')
+	terminalWildcard := strings.HasSuffix(rule, "]") && lastBracket >= 0 && strings.Trim(rule[lastBracket+1:len(rule)-1], " \t") == "*"
 	// Quoted filter operands are literal values, not array path operators.
 	rule = jsonPathToken.ReplaceAllStringFunc(rule, func(token string) string {
-		switch {
-		case token[0] == '"':
+		if token[0] == '"' {
 			return token
-		case strings.HasPrefix(token, `["`):
+		}
+		inner := strings.Trim(token[1:len(token)-1], " \t")
+		switch {
+		case inner[0] == '"':
 			// These restricted quoted members are literal keys, not dot paths.
-			return "." + strings.ReplaceAll(token[2:len(token)-2], ".", `\.`)
-		case token == "[*]":
+			return "." + strings.ReplaceAll(inner[1:len(inner)-1], ".", `\.`)
+		case inner == "*":
 			return ".#"
 		default:
-			return "." + token[1:len(token)-1]
+			return "." + inner
 		}
 	})
 	if terminalWildcard {
