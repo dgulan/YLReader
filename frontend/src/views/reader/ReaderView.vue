@@ -5,6 +5,8 @@ import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vu
 import { api } from '@/api/reader'
 import { getSession, getSessionGeneration, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
 import { db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache } from '@/db/chapters'
+import { useReaderDeviceAppearance } from '@/stores/readerDeviceAppearance'
+import ReaderFontPicker from './ReaderFontPicker.vue'
 import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
 import VirtualList from '@/components/VirtualList.vue'
 import SourceSwitcher from './SourceSwitcher.vue'
@@ -73,6 +75,7 @@ function toggleToolbar(event: MouseEvent) {
 }
 const route = useRoute(), router = useRouter(), config = useReaderConfig()
 const owner = getSession()?.user.id ?? ''
+const fontAppearance = useReaderDeviceAppearance(changeAppearance, owner)
 const cacheOwnerActive = ref(Boolean(owner))
 const cacheSourceChanging = ref(false)
 function cacheSessionChanged() {
@@ -527,7 +530,7 @@ async function boot(refresh = false) {
   recoveryDraft.value = undefined; recoveryTrusted.value = false
   try {
     check()
-    await config.initialize(owner)
+    await Promise.all([config.initialize(owner), fontAppearance.ready()])
     check()
     const local = await db.positions.get(bookKey(owner, requestedBook)).catch(() => {
       throw new Error('本机缓存不可用')
@@ -674,7 +677,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', cacheSession
 onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; stopCheckpoint(); clearTimeout(timer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
 </script>
 <template>
-  <main class="reader" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight }">
+  <main class="reader" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), '--reader-family': fontAppearance.family.value, '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight }">
     <header v-show="!immersive" class="reader-header">
       <RouterLink to="/bookshelf" aria-label="返回书架">← 书架</RouterLink>
       <span class="reader-book-title">{{ book?.name ?? '阅读器' }}</span>
@@ -748,6 +751,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
             <select :value="config.theme" :disabled="config.loading || loading || restoring" aria-label="阅读主题" @change="changeAppearance(() => config.setTheme(($event.target as HTMLSelectElement).value))"><option value="day">日间</option><option value="night">夜间</option><option value="paper">羊皮纸</option><option value="green">护眼</option><option value="scroll">书卷</option></select>
           </div>
         </div>
+        <ReaderFontPicker :appearance="fontAppearance" :disabled="config.loading || loading || restoring" />
         <div class="reader-setting-group">
           <span class="reader-setting-label">书签与进度</span>
           <div class="reader-setting-actions">
@@ -801,7 +805,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 .reader[data-theme=day] { --reader-bg: #fbfbf7; --reader-ink: #303930; --reader-muted: #7c897c; }.reader[data-theme=night] { --reader-bg: #1d2422; --reader-ink: #c6cfc7; --reader-muted: #849187; }.reader[data-theme=green] { --reader-bg: #dce8d8; --reader-ink: #334831; --reader-muted: #778d72; }.reader[data-theme=paper] { --reader-bg: rgb(246, 241, 231); --reader-ink: #423c30; --reader-muted: #8b816d; }
 .reader button,.reader select { background: transparent; color: inherit; border: 1px solid #8884; border-radius: 5px; padding: 7px 12px; cursor: pointer; font-size: 12px; }.reader button:disabled { opacity: .35; cursor: default; }.reader-header { display: flex; justify-content: space-between; align-items: center; gap: 20px; height: 64px; flex-shrink: 0; padding: 0 32px; border-bottom: 1px solid #8882; font-size: 13px; }.reader-header button,.reader-header a { flex-shrink: 0; white-space: nowrap; }.reader-header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.reader-viewport { overflow-y: auto; flex: 1; min-height: 0; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; scroll-behavior: auto; }
 .reader { overscroll-behavior-y: contain; }
-.immersive-restore { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); z-index: 20; background: var(--reader-bg); opacity: .9; }.cache-picker { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; font-size: 12px; }.reader-progress { color: var(--reader-muted); font-size: 12px; white-space: nowrap; }.reader-article { width: min(100%, 800px); padding: 54px 42px 70px; margin: auto; }.reader-kicker { color: var(--reader-muted); font-size: 11px; letter-spacing: 2px; }.reader h1 { font-size: 29px; line-height: 1.5; margin: 20px 0 42px; }.chapter-body { font-family: 'Noto Serif SC','Songti SC',SimSun,serif; font-size: var(--reader-size); line-height: var(--reader-line-height, 1.7); overflow-wrap: anywhere; word-break: normal; margin: 0; }.chapter-paragraph { text-indent: 2em; margin: 0 0 0.9em; }.chapter-paragraph:last-child { margin-bottom: 0; }.chapter-end { text-align: center; font-size: 12px; color: var(--reader-muted); padding: 40px; }.reader-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 14px 28px; border-top: 1px solid #8882; flex-shrink: 0; font-size: 10px; }.reader-options,.reader-nav { display: flex; align-items: center; gap: 8px; }.reader-options label { display: flex; align-items: center; gap: 8px; }.reader-nav { margin: auto; }.reader-status { color: var(--reader-muted); }.reader-state { text-align: center; padding: 90px 24px; }.reader-state a { display: block; margin: 20px; }.reader-notice,.reader-conflict { padding: 12px 24px; margin: 0; font-size: 12px; background: #b9842720; }.reader-conflict p { margin: 0 0 8px; }.reader-conflict button { margin-right: 12px; }.toc-dialog { width: min(520px,95vw); border: 1px solid #8884; border-radius: 10px; color: var(--reader-ink); background: var(--reader-bg); padding: 18px; }.toc-dialog::backdrop { background: #10282077; }.toc-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }.toc-heading h2 { font-size: 18px; font-weight: 500; }
+.immersive-restore { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); z-index: 20; background: var(--reader-bg); opacity: .9; }.cache-picker { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; font-size: 12px; }.reader-progress { color: var(--reader-muted); font-size: 12px; white-space: nowrap; }.reader-article { width: min(100%, 800px); padding: 54px 42px 70px; margin: auto; }.reader-kicker { color: var(--reader-muted); font-size: 11px; letter-spacing: 2px; }.reader h1 { font-family: var(--reader-family, system-ui); font-size: 29px; line-height: 1.5; margin: 20px 0 42px; }.chapter-body { font-family: var(--reader-family, system-ui); font-size: var(--reader-size); line-height: var(--reader-line-height, 1.7); overflow-wrap: anywhere; word-break: normal; margin: 0; }.chapter-paragraph { text-indent: 2em; margin: 0 0 0.9em; }.chapter-paragraph:last-child { margin-bottom: 0; }.chapter-end { text-align: center; font-size: 12px; color: var(--reader-muted); padding: 40px; }.reader-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 14px 28px; border-top: 1px solid #8882; flex-shrink: 0; font-size: 10px; }.reader-options,.reader-nav { display: flex; align-items: center; gap: 8px; }.reader-options label { display: flex; align-items: center; gap: 8px; }.reader-nav { margin: auto; }.reader-status { color: var(--reader-muted); }.reader-state { text-align: center; padding: 90px 24px; }.reader-state a { display: block; margin: 20px; }.reader-notice,.reader-conflict { padding: 12px 24px; margin: 0; font-size: 12px; background: #b9842720; }.reader-conflict p { margin: 0 0 8px; }.reader-conflict button { margin-right: 12px; }.toc-dialog { width: min(520px,95vw); border: 1px solid #8884; border-radius: 10px; color: var(--reader-ink); background: var(--reader-bg); padding: 18px; }.toc-dialog::backdrop { background: #10282077; }.toc-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }.toc-heading h2 { font-size: 18px; font-weight: 500; }
 @media(max-width:650px) { .reader-header { height: 54px; padding: 0 18px; }.reader-article { padding: 32px 22px 50px; }.reader-footer { padding: 10px 14px max(10px,env(safe-area-inset-bottom)); gap: 10px; }.reader-nav { margin: auto; }.reader-status { width: 1px; height: 1px; text-align: left; }.reader h1 { font-size: 25px; margin-bottom: 28px; } }
 .reader { color-scheme: light; }
 .reader[data-theme=night] { color-scheme: dark; }

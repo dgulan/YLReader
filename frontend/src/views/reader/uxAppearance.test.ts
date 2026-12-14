@@ -78,6 +78,7 @@ it('applies the locally saved 书卷 palette through ReaderView without syncing 
   const initial = pos(0, 0, 3); const run = await setup({ initial })
   const patch = vi.spyOn(api, 'patchSettings').mockResolvedValue({ 'reader.theme': 'night' })
   await vi.waitFor(() => expect(visibleTitle()).toContain('0'))
+  await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
   byLabel('设置')!.click()
   await vi.waitFor(() => expect(host!.querySelector('select[aria-label="阅读主题"]')).not.toBeNull())
   const select = host!.querySelector<HTMLSelectElement>('select[aria-label="阅读主题"]')!
@@ -125,4 +126,114 @@ it('shows the matching palette in the actual settings preview while leaving othe
       expect(card.style.getPropertyValue('--reader-ink')).toBe('#313131')
     })
   } finally { preview.unmount(); mount.remove() }
+})
+
+it('uses the system family by default and preserves the chapter when a preset changes', async () => {
+  const {content, save} = await setup({initial:pos(0,0,3)})
+  await vi.waitFor(() => expect(visibleTitle()).toContain('0'))
+  expect(host!.querySelector<HTMLElement>('.reader')!.style.getPropertyValue('--reader-family')).toContain('system-ui')
+  await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
+  byLabel('设置')!.click()
+  await vi.waitFor(() => expect(host!.querySelector('select[aria-label="正文字体"]')).not.toBeNull())
+  const select = host!.querySelector<HTMLSelectElement>('select[aria-label="正文字体"]')!
+  select.value = 'serif'; select.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(host!.querySelector<HTMLElement>('.reader')!.style.getPropertyValue('--reader-family')).toContain('Songti'))
+  expect(visibleTitle()).toContain('0')
+  expect(content.mock.calls[0]?.[1]).toBe(0)
+  expect(save.mock.calls.every(call => call[1].chapter_index === 0)).toBe(true)
+})
+
+it('imports, reopens, and removes a local font; decoder or quota failure preserves the prior selection', async () => {
+  const load = vi.fn(async function(this: { family: string }) { return this })
+  const add = vi.fn(), del = vi.fn()
+  const descriptor = Object.getOwnPropertyDescriptor(document, 'fonts')
+  Object.defineProperty(document, 'fonts', { configurable: true, value: { add, delete: del } })
+  vi.stubGlobal('FontFace', class { constructor(public family: string) {} load = load })
+  const make = (tag: number[], size = 16) => ({ size, arrayBuffer: vi.fn(async () => Uint8Array.from([...tag, ...Array(12).fill(0)]).buffer) })
+  async function choose(file: ReturnType<typeof make>) {
+    const pick = host!.querySelector<HTMLInputElement>('input[aria-label="导入自定义字体"]')!
+    Object.defineProperty(pick,'files',{configurable:true,value:[file]}); pick.dispatchEvent(new Event('change'))
+  }
+  try {
+    await setup({initial:pos(0,0,3)})
+    await vi.waitFor(() => expect(visibleTitle()).toContain('0'))
+  await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
+    byLabel('设置')!.click()
+    await vi.waitFor(() => expect(host!.querySelector('input[aria-label="导入自定义字体"]')).not.toBeNull())
+    await choose(make([0x77,0x4f,0x46,0x32]))
+    const family = () => host!.querySelector<HTMLElement>('.reader')!.style.getPropertyValue('--reader-family')
+    await vi.waitFor(() => expect(family()).toContain('YLReaderLocal'))
+    const prior = family()
+    const oversized = make([0,1,0,0], 3*1024*1024)
+    await choose(oversized)
+    expect(oversized.arrayBuffer).not.toHaveBeenCalled()
+    await choose(make([0x3c,0x73,0x76,0x67]))
+    expect(family()).toBe(prior)
+    load.mockRejectedValueOnce(new Error('synthetic decode failure'))
+    await choose(make([0x4f,0x54,0x54,0x4f]))
+    await vi.waitFor(() => expect(host!.textContent).toContain('字体无法读取或解码'))
+    expect(family()).toBe(prior)
+    const fail = vi.spyOn(Storage.prototype,'setItem').mockImplementationOnce(() => {throw new DOMException('full','QuotaExceededError')})
+    await choose(make([0x77,0x4f,0x46,0x46]))
+    await vi.waitFor(() => expect(host!.textContent).toContain('本机字体未能保存'))
+    fail.mockRestore()
+    expect(family()).toBe(prior)
+    close()
+    await setup({initial:pos(0,0,3)})
+    await vi.waitFor(() => expect(family()).toContain('YLReaderLocal'))
+    await vi.waitFor(() => expect(visibleTitle()).toContain('0'))
+  await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
+    byLabel('设置')!.click()
+    await vi.waitFor(() => expect(byLabel('移除自定义字体')).toBeDefined())
+    byLabel('移除自定义字体')!.click()
+    await vi.waitFor(() => expect(family()).toContain('system-ui'))
+    expect(family()).not.toContain('YLReaderLocal')
+    expect(del).toHaveBeenCalled()
+  } finally {
+    if (descriptor) Object.defineProperty(document, 'fonts', descriptor)
+    else Reflect.deleteProperty(document,'fonts')
+  }
+})
+
+it('validates all four supported signatures with a synthetic decoder, ignores duplicate loads, and drops a late file after logout', async () => {
+  const load=vi.fn(async function(this:{family:string}) { return this })
+  const old=Object.getOwnPropertyDescriptor(document,'fonts')
+  const add=vi.fn(), remove=vi.fn()
+  Object.defineProperty(document,'fonts',{configurable:true,value:{add,delete:remove}})
+  vi.stubGlobal('FontFace',class { constructor(public family:string) {} load=load })
+  try {
+    await setup({initial:pos(0,0,3)})
+    await vi.waitFor(()=>expect(visibleTitle()).toContain('0'))
+  await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
+    byLabel('设置')!.click()
+    const input=()=>host!.querySelector<HTMLInputElement>('input[aria-label="导入自定义字体"]')!
+    await vi.waitFor(()=>expect(input()).not.toBeNull())
+    function choose(bytes: number[], wait?: Promise<void>) {
+      const read=vi.fn(async ()=>{ await wait; return Uint8Array.from([...bytes,...Array(12).fill(0)]).buffer })
+      Object.defineProperty(input(),'files',{configurable:true,value:[{size:16,arrayBuffer:read}]})
+      input().dispatchEvent(new Event('change')); return read
+    }
+    for (const [i,t] of [[0,[0,1,0,0]],[1,[79,84,84,79]],[2,[119,79,70,70]],[3,[119,79,70,50]]] as const) {
+      choose([...t])
+      await vi.waitFor(()=>expect(load).toHaveBeenCalledTimes(i+1))
+      await vi.waitFor(()=>expect(input().disabled).toBe(false))
+    }
+    choose([119,79,70,50])
+    await vi.waitFor(()=>expect(input().disabled).toBe(false))
+    expect(load).toHaveBeenCalledTimes(4)
+    let release!:()=>void
+    const delayed=new Promise<void>(done=>{release=done})
+    const read=choose([79,84,84,79],delayed)
+    await vi.waitFor(()=>expect(read).toHaveBeenCalledOnce())
+    const persisted=localStorage.getItem('ylreader-device-font:'+owner)
+    setSession(null); release()
+    await vi.waitFor(()=>expect(host!.querySelector<HTMLElement>('.reader')?.style.getPropertyValue('--reader-family')).not.toContain('YLReaderLocal'))
+    expect(localStorage.getItem('ylreader-device-font:'+owner)).toBe(persisted)
+    expect(load).toHaveBeenCalledTimes(4)
+    expect(add).toHaveBeenCalled()
+    expect(remove).toHaveBeenCalled()
+  } finally {
+    if(old) Object.defineProperty(document,'fonts',old)
+    else Reflect.deleteProperty(document,'fonts')
+  }
 })

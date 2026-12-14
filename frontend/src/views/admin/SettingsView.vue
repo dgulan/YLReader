@@ -2,9 +2,12 @@
 import 'element-plus/dist/index.css'
 import { onMounted } from 'vue'
 import { ElAlert, ElButton, ElForm, ElFormItem, ElInputNumber, ElOption, ElSelect, ElMessageBox, ElDescriptions, ElDescriptionsItem } from 'element-plus'
+import { useReaderDeviceAppearance } from '@/stores/readerDeviceAppearance'
+import ReaderFontPicker from '@/views/reader/ReaderFontPicker.vue'
 import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
 import { useAccountProfile } from './settingsProfile'
 const config = useReaderConfig()
+const fontAppearance = useReaderDeviceAppearance()
 const account = useAccountProfile()
 function formatTime(raw?: string | null) {
   if (!raw) return '—'
@@ -33,8 +36,9 @@ async function reset() { try { await ElMessageBox.confirm('恢复默认主题和
     <ElAlert v-if="config.error" :title="config.error" type="warning" :closable="false" />
     <section class="surface"><div class="section-heading"><h2>阅读外观</h2><ElButton :disabled="config.loading || config.saving || config.dirty" @click="config.reload">重新读取设置</ElButton></div>
       <ElForm label-position="top" :disabled="config.loading"><ElFormItem label="阅读主题"><ElSelect :model-value="config.theme" aria-label="阅读主题" @update:model-value="config.setTheme"><ElOption label="日间" value="day" /><ElOption label="夜间" value="night" /><ElOption label="羊皮纸" value="paper" /><ElOption label="护眼" value="green" /><ElOption label="书卷" value="scroll" /></ElSelect></ElFormItem><ElFormItem label="正文字号"><ElInputNumber :model-value="config.fontSize" aria-label="正文字号" :min="14" :max="32" :step="1" :precision="0" @update:model-value="value => value != null && config.setFont(value)" /></ElFormItem></ElForm>
+      <ReaderFontPicker :appearance="fontAppearance" />
       <p role="status" class="muted">{{ config.saveStatus }}</p><div class="button-row"><ElButton v-if="config.error || config.dirty" :disabled="config.loading || config.saving" @click="config.retry">重试设置同步</ElButton><ElButton :disabled="config.loading || config.saving" @click="reset">恢复默认阅读设置</ElButton></div>
-    </section><section class="appearance-preview" :data-theme="config.theme" :style="config.theme === 'scroll' ? scrollPalette : undefined" aria-label="阅读外观预览"><p>外观预览</p><h2>山间来信</h2><p :style="{ fontSize: `${config.fontSize}px` }">翻开书页，让文字按照你喜欢的方式呈现。风穿过山林，故事在下一页继续。</p></section>
+    </section><section class="appearance-preview" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), fontFamily: fontAppearance.family.value }" aria-label="阅读外观预览"><p>外观预览</p><h2>山间来信</h2><p :style="{ fontSize: `${config.fontSize}px` }">翻开书页，让文字按照你喜欢的方式呈现。风穿过山林，故事在下一页继续。</p></section>
   </main>
 </template>
 <style scoped>
