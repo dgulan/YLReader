@@ -204,6 +204,9 @@ const entries = computed(() => {
 })
 const directoryUnavailable = computed(() => Boolean(toc.value && toc.value.total > 0 && toc.value.items.length === 0))
 const readableChapterCount = computed(() => (toc.value?.items ?? []).filter(chapter => !chapter.is_volume).length)
+const readableChapterIndices = computed(() => new Set((toc.value?.items ?? []).flatMap(chapter =>
+  !chapter.is_volume && chapter.chapter_index != null ? [chapter.chapter_index] : [],
+)))
 const matchedChapterCount = computed(() => entries.value.filter(entry => typeof entry.id === 'number').length)
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
 const status = computed(() => conflict.value ? '进度有冲突' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
@@ -451,7 +454,7 @@ async function changeChapter(i: string | number, at = 0) {
   capture(); await flush(); if (conflict.value) return
   drawer.value?.close()
   const target = Number(i)
-  const knownChapter = Boolean(toc.value?.items.some(chapter => !chapter.is_volume && chapter.chapter_index === target))
+  const knownChapter = readableChapterIndices.value.has(target)
   if (!Number.isInteger(target) || target < 0 || (target >= (book.value?.total_chapters ?? 0) && !knownChapter)) return
   if (!await openChapter(target, at)) return
   dirty.value = true; revision++; await flush()
@@ -608,7 +611,7 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
       <span class="reader-status" role="status">{{ status }}</span>
     </footer>
     <SourceSwitcher ref="switcher" :book-id="bookId" :active-source="book?.active_source_id" :active-book-url="book?.active_book_url" :book-name="book?.name" :book-author="book?.author" :active-latest-chapter="book?.latest_chapter_title" :active-total-chapters="book?.total_chapters" @switched="switched" />
-    <BookmarksPanel ref="bookmarks" :book-id="bookId" :total="book?.total_chapters ?? 0" @navigate="visitBookmark" />
+    <BookmarksPanel ref="bookmarks" :book-id="bookId" :total="book?.total_chapters ?? 0" :readable-indices="readableChapterIndices" @navigate="visitBookmark" />
     <ChapterOverrideDialog ref="overrideDialog" :book-id="bookId" :chapter-index="index" :chapter-title="title" :is-overridden="Boolean(content?.is_overridden)" @updated="overrideUpdated" />
     <dialog id="reader-directory" ref="drawer" class="toc-dialog" aria-labelledby="toc-title" @close="onDirectoryClose">
       <div class="toc-heading"><h2 id="toc-title">章节目录</h2><button type="button" autofocus @click="drawer?.close()">关闭</button></div>

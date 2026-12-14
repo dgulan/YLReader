@@ -3,7 +3,7 @@ import { computed, onScopeDispose, ref, toRef, watch } from 'vue'
 import { getSession, sessionEvents, type Model } from '@/api/client'
 import VirtualList from '@/components/VirtualList.vue'
 import { useBookmarks } from './bookmarks'
-const props = defineProps<{ bookId: string; total: number }>()
+const props = defineProps<{ bookId: string; total: number; readableIndices?: ReadonlySet<number> }>()
 const emit = defineEmits<{ navigate: [bookmark: Model<'Bookmark'>] }>()
 const { items, busy, error, message, load, create, remove, reset } = useBookmarks(toRef(props, 'bookId'))
 const dialog = ref<HTMLDialogElement>(), position = ref<Model<'BookmarkCreate'>>(), note = ref(''), selected = ref(''), deleting = ref(false)
@@ -11,7 +11,7 @@ const noteLimit = 4096
 const noteTooLong = computed(() => Array.from(note.value).length > noteLimit)
 const active = computed(() => items.value.find(b => b.id === selected.value))
 const entries = computed(() => items.value.map(b => ({ id: b.id, label: `第 ${b.chapter_index + 1} 章 · ${b.chapter_title || '未命名章节'} · ${b.note || b.excerpt || `字符 ${b.char_offset}`}`, disabled: busy.value })))
-const invalid = computed(() => !!active.value && active.value.chapter_index >= props.total)
+const invalid = computed(() => !!active.value && active.value.chapter_index >= props.total && !props.readableIndices?.has(active.value.chapter_index))
 let lastTrigger: HTMLElement | null = null
 let openedOwner: string | undefined
 function restoreFocus() {
