@@ -214,7 +214,7 @@ const countSummary = computed(() => {
 })
 const maximumTotal = computed(() => sourceRows.value.reduce((max, row) => Math.max(max, row.total ?? 0), 0))
 const latestRanks = computed(() => {
-  const chapterNumbers = sourceRows.value.map(row => Number(row.latestChapter?.normalize('NFKC').match(/^第\s*(\d+)\s*(?:[章节節回]|[话話](?=$|[\s:：·・—]))/)?.[1] ?? 0))
+  const chapterNumbers = sourceRows.value.map(row => Number(row.latestChapter?.normalize('NFKC').trimStart().match(/^第\s*(\d+)\s*(?:[章节節回]|[话話](?=$|[\s:：·・—]))/)?.[1] ?? 0))
   const useNumbers = chapterNumbers.some(Boolean)
   return new Map(sourceRows.value.map((row, index) => [row.id, useNumbers ? chapterNumbers[index]! : row.total ?? 0]))
 })
