@@ -377,5 +377,14 @@ func (s *ImportService) parseTXT(ctx context.Context, file *os.File, size int64,
 	}) >= 0 {
 		return nil, nil, fmt.Errorf("%w: TXT is empty or contains binary control characters", repository.ErrInvalidArgument)
 	}
-	return parseTXTRaw(ctx, text, bookTitle)
+	parsed, warnings, err := parseTXTRaw(ctx, text, bookTitle)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, chapter := range parsed.Chapters {
+		if !chapter.IsVolume && strings.TrimSpace(chapter.Content) != "" {
+			return parsed, warnings, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("%w: TXT contains no readable chapter body", repository.ErrInvalidArgument)
 }
