@@ -95,6 +95,9 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
   let toc: Model<'ChapterList'>
   if (tocResult.status === 'fulfilled') {
     toc = tocResult.value
+    if (liveBook.book_type === 'online' && liveBook.active_source_id && toc.source_id !== liveBook.active_source_id) {
+      throw new Error('书源已变化，请重新打开这本书')
+    }
     liveBook = { ...liveBook, total_chapters: toc.total }
     await io.writeCachedBook({
       key: io.bookKey(owner, bookId),
