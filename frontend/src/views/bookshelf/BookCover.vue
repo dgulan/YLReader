@@ -3,11 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getSession, sessionEvents } from '@/api/client'
 import { cachedBookCover, coverBase, invalidateBookCover, loadBookCover } from './coverCache'
 
-const props = defineProps<{ title: string; bookId?: string; url?: string | null; base?: string | null; local?: boolean }>()
+const props = defineProps<{ title: string; bookId?: string; shelfOwner?: string; url?: string | null; base?: string | null; local?: boolean }>()
 const host = ref<HTMLElement>(), visible = ref(false), src = ref('')
-const failed = ref(false), proxy = ref(false)
+const proxy = ref(false)
 const owner = ref(getSession()?.user.id)
 let observer: IntersectionObserver | undefined
+let foreground = false
 const label = computed(() => props.local ? '私人藏书' : '在线阅读')
 const shortTitle = computed(() => Array.from(props.title).slice(0, 6).join(''))
 
@@ -17,7 +18,10 @@ onMounted(() => {
   syncOwner()
   if (!host.value || typeof IntersectionObserver === 'undefined') { visible.value = true; return }
   observer = new IntersectionObserver(entries => {
-    if (entries.some(entry => entry.isIntersecting)) {
+    const observed = entries.find(entry => entry.isIntersecting)
+    if (observed) {
+      const rect = observed.boundingClientRect
+      foreground = Boolean(rect && rect.top < window.innerHeight && rect.bottom > 0 && rect.left < window.innerWidth && rect.right > 0)
       visible.value = true
       observer?.disconnect()
     }
@@ -38,18 +42,17 @@ function showDirect() {
     const url = new URL(raw.startsWith('//') && !base ? 'https:' + raw : raw, base)
     if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) src.value = url.href
   } catch { /* Invalid external cover. */ }
-  failed.value = !src.value
 }
 function onImageError(event: Event) {
   if ((event.currentTarget as HTMLImageElement).getAttribute('src') !== src.value) return
   if (proxy.value) showDirect()
-  else { src.value = ''; failed.value = true }
+  else src.value = ''
 }
-watch(() => [visible.value, props.bookId, props.url, owner.value, props.base] as const, async ([shown, id, raw, user, base], _, cleanup) => {
+watch(() => [visible.value, props.bookId, props.url, owner.value, props.base, props.shelfOwner] as const, async ([shown, id, raw, user, base, shelfOwner], _, cleanup) => {
   const context = coverBase(raw ?? '', base)
   src.value = ''
   proxy.value = false
-  failed.value = !raw
+  if (shelfOwner !== undefined && shelfOwner !== user) return
   if (id && user) {
     invalidateBookCover(user, id, raw || undefined, context)
     const cached = raw ? cachedBookCover(user, id, raw, context) : undefined
@@ -61,7 +64,7 @@ watch(() => [visible.value, props.bookId, props.url, owner.value, props.base] as
   let current = true
   cleanup(() => { current = false })
   try {
-    const url = await loadBookCover(user, id, raw, context)
+    const url = await loadBookCover(user, id, raw, context, foreground)
     if (!current || getSession()?.user.id !== user) return
     proxy.value = true
     src.value = url
@@ -72,6 +75,6 @@ watch(() => [visible.value, props.bookId, props.url, owner.value, props.base] as
 <template>
   <span ref="host" class="book-cover" :class="{ local, 'has-image': Boolean(src) }">
     <img v-if="src" class="book-cover-img" :src="src" :alt="title" referrerpolicy="no-referrer" @error="onImageError" :key="src" />
-    <template v-else-if="failed"><span>{{ shortTitle }}</span><small v-if="bookId">{{ label }}</small></template>
+    <template v-else><span>{{ shortTitle }}</span><small v-if="bookId">{{ label }}</small></template>
   </span>
 </template>

@@ -265,7 +265,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
         <article v-for="book in books.items" :key="book.id" class="book-card">
           <div class="cover-frame">
             <button type="button" class="book-open" :aria-label="book.progress ? '继续阅读' : '开始阅读'" :aria-description="book.name" @click="read(book)">
-              <BookCover :title="book.name" :book-id="book.id" :base="book.active_book_url" :url="book.custom_cover_url || book.cover_url" :local="book.book_type === 'local'" />
+              <BookCover :title="book.name" :book-id="book.id" :shelf-owner="listOwner" :base="book.active_book_url" :url="book.custom_cover_url || book.cover_url" :local="book.book_type === 'local'" />
             </button>
             <details name="shelf-book-actions" class="book-menu" @click.stop @keydown.esc.stop.prevent="($event.currentTarget as HTMLDetailsElement).querySelector('summary')?.focus(); ($event.currentTarget as HTMLDetailsElement).open = false">
               <summary :aria-label="'书籍操作 ' + book.name">⋯</summary>
