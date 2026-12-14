@@ -35,6 +35,26 @@ func NewReadingDocumentNode(rule, body string) (RuleNode, error) {
 	return NewHTMLDocumentNode(body)
 }
 
+func contentPagingImageLabel(link *goquery.Selection) string {
+	if _, hidden := link.Attr("hidden"); hidden || strings.EqualFold(strings.TrimSpace(link.AttrOr("aria-hidden", "")), "true") {
+		return ""
+	}
+	label, ambiguous := "", false
+	link.ChildrenFiltered("img[alt]").Each(func(_ int, img *goquery.Selection) {
+		if _, hidden := img.Attr("hidden"); hidden || strings.EqualFold(strings.TrimSpace(img.AttrOr("aria-hidden", "")), "true") {
+			return
+		}
+		if alt := strings.TrimSpace(img.AttrOr("alt", "")); alt != "" {
+			ambiguous = ambiguous || label != "" && label != alt
+			label = alt
+		}
+	})
+	if ambiguous {
+		return ""
+	}
+	return label
+}
+
 // ContentPaginationLinks returns explicit next-page links for the service's URL checks.
 func (n RuleNode) ContentPaginationLinks() []string {
 	if n.Kind != NodeHTML || n.docNode == nil {
@@ -53,6 +73,9 @@ func (n RuleNode) ContentPaginationLinks() []string {
 			if label == "" {
 				// Icon-only links can explicitly describe their navigation target.
 				label = strings.TrimSpace(link.AttrOr("aria-label", ""))
+			}
+			if label == "" {
+				label = contentPagingImageLabel(link)
 			}
 			// A section label is chapter navigation, not continuation,
 			// even when the site marks it rel=next.
