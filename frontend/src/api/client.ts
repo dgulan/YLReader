@@ -140,6 +140,34 @@ export async function request<T>(path: string, options: RequestInit = {}, retry 
   if (authenticated) assertSessionGeneration(generation)
   return data
 }
+const originalDocuments = new WeakMap<object, string>()
+
+export function originalJsonDocument(value: object): string | undefined {
+  return originalDocuments.get(value)
+}
+
+// Retain the validated response for export without passing its numbers
+// through a second JavaScript JSON encoding.
+export async function requestJsonDocument<T extends object>(path: string, options: RequestInit = {}): Promise<T> {
+  const generation = sessionGeneration
+  const authenticated = Boolean(getSession())
+  const response = await requestResponse(path, options, true, generation)
+  if (authenticated) assertSessionGeneration(generation)
+  let raw: string, data: T
+  try {
+    raw = await response.text()
+    data = JSON.parse(raw) as T
+  } catch {
+    options.signal?.throwIfAborted()
+    if (authenticated) assertSessionGeneration(generation)
+    throw new ApiError(response.status, 'invalid_json', null)
+  }
+  options.signal?.throwIfAborted()
+  if (authenticated) assertSessionGeneration(generation)
+  if (typeof data === 'object' && data !== null) originalDocuments.set(data, raw)
+  return data
+}
+
 type SearchEvent =
   | { type: 'group'; group: Model<'SearchGroup'> }
   | { type: 'probe'; searched: number }

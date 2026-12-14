@@ -1,5 +1,5 @@
 import { api } from '@/api/reader'
-import { ApiError, type Model } from '@/api/client'
+import { ApiError, originalJsonDocument, type Model } from '@/api/client'
 import { jsonObject } from './sourceDraft'
 
 export interface NewSourceInput {
@@ -53,7 +53,7 @@ export async function exportSourcesBundle(ids?: string[]) {
   return {
     count: items.length,
     filename: exportFilename(),
-    json: JSON.stringify(items, null, 2),
+    json: originalJsonDocument(items) ?? JSON.stringify(items, null, 2),
   }
 }
 

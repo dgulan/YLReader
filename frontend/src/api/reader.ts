@@ -1,4 +1,4 @@
-import { request, requestSearchStream, jsonBody, type Model } from './client'
+import { request, requestJsonDocument, requestSearchStream, jsonBody, type Model } from './client'
 const id = encodeURIComponent
 export const api = {
   replaceRules: () => request<Model<'ReplaceRule'>[]>('/replace-rules'),
@@ -19,7 +19,7 @@ export const api = {
   importBook: (file: File) => request<Model<'BookImportResult'>>(`/books/import?filename=${id(file.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file }),
   source: (sourceId: string, signal?: AbortSignal) => request<Model<'Source'>>(`/sources/${id(sourceId)}`, { signal }),
   createSource: (data: Model<'SourceCreate'>) => request<Model<'Source'>>('/sources', { method: 'POST', ...jsonBody(data) }),
-  exportSources: (ids?: string[]) => request<Model<'Source'>[]>(`/sources/export${ids?.length ? `?ids=${ids.map(id).join(',')}` : ''}`),
+  exportSources: (ids?: string[]) => requestJsonDocument<Model<'Source'>[]>(`/sources/export${ids?.length ? `?ids=${ids.map(id).join(',')}` : ''}`),
   updateSource: (sourceId: string, data: Model<'SourceUpdate'>) => request<Model<'Source'>>(`/sources/${id(sourceId)}`, { method: 'PUT', ...jsonBody(data) }),
   deleteSource: (sourceId: string) => request<void>(`/sources/${id(sourceId)}`, { method: 'DELETE' }),
   debugSource: (sourceId: string, data: Model<'DebugRequest'>) => request<Model<'DebugResult'>>(`/sources/${id(sourceId)}/debug`, { method: 'POST', ...jsonBody(data) }),
