@@ -49,7 +49,7 @@ async function boot() {
     source.value = list.find(m => m.source_id === value.active_source_id)?.source_id || list[0]?.source_id || ''
     if (source.value) await directory()
   } catch (e) {
-    if (current() && book.value) problem.value = errorText(e)
+    if (current()) problem.value = errorText(e)
   } finally {
     if (current()) loading.value = false
   }
