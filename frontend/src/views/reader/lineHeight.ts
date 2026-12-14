@@ -1,6 +1,7 @@
 export const LINE_HEIGHT_MIN = 1.4, LINE_HEIGHT_MAX = 2.4, LINE_HEIGHT_DEFAULT = 1.7
 const KEY = 'yreader.reader.line_height'
 export function clampLineHeight(value: unknown): number {
+  if (typeof value === 'string' && !value.trim()) return LINE_HEIGHT_DEFAULT
   const n = typeof value === 'string' ? Number(value) : value
   if (typeof n !== 'number' || !Number.isFinite(n)) return LINE_HEIGHT_DEFAULT
   return Math.round(Math.min(LINE_HEIGHT_MAX, Math.max(LINE_HEIGHT_MIN, n)) * 10) / 10
