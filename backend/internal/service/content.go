@@ -775,7 +775,7 @@ func replaceBounded(re *regexp.Regexp, src, repl string, maxBytes int) (string, 
 }
 
 var (
-	contentParagraphBoundaryRe = regexp.MustCompile(`(?i)(</(?:p|div|li)[ \t]*>)[ \t]*(<(?:p|div|li)[ \t\r\n\f>])`)
+	contentParagraphBoundaryRe = regexp.MustCompile(`(?i)(</(?:p|div|li|h[1-6])[ \t]*>)[ \t]*(<(?:p|div|li|h[1-6])[ \t\r\n\f>])`)
 	contentBRTagRe             = regexp.MustCompile(`(?i)<br(?:[\t\n\f\r ][^<>]{0,500})?/?>`)
 	contentHRTagRe             = regexp.MustCompile(`(?i)<hr(?:[\t\n\f\r ][^<>]{0,500})?/?>`)
 	// Whitespace immediately after < begins prose such as a comparison, not a tag.
