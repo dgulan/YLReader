@@ -202,6 +202,7 @@ const entries = computed(() => {
   const rows = directoryEntries(toc.value?.items ?? [], directoryQuery.value, directoryNewestFirst.value)
   return conflict.value ? rows.map(row => ({ ...row, disabled: true })) : rows
 })
+const directoryUnavailable = computed(() => Boolean(toc.value && toc.value.total > 0 && toc.value.items.length === 0))
 const readableChapterCount = computed(() => (toc.value?.items ?? []).filter(chapter => !chapter.is_volume).length)
 const matchedChapterCount = computed(() => entries.value.filter(entry => typeof entry.id === 'number').length)
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
@@ -615,14 +616,14 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
         <input v-model="directoryQuery" class="toc-search" type="search" aria-label="搜索章节" placeholder="按章节名称搜索">
         <button v-if="directoryQuery" type="button" class="toc-clear" @click="clearDirectoryQuery">清空</button>
       </div>
-      <p class="toc-count" role="status">{{ directoryQuery.trim() ? `匹配 ${matchedChapterCount} / ${readableChapterCount} 章` : `共 ${readableChapterCount} 章` }}{{ offline ? '（离线模式：仅搜索当前已加载目录）' : '' }}</p>
+      <p class="toc-count" role="status">{{ directoryUnavailable ? `目录暂不可用，已知共 ${toc?.total} 章` : directoryQuery.trim() ? `匹配 ${matchedChapterCount} / ${readableChapterCount} 章` : `共 ${readableChapterCount} 章` }}{{ offline ? '（离线模式：仅搜索当前已加载目录）' : '' }}</p>
       <p v-if="conflict" role="status">请先处理阅读进度冲突，再切换章节。</p>
       <div class="toc-actions">
         <button type="button" @click="directoryNewestFirst = !directoryNewestFirst">{{ directoryNewestFirst ? '倒序' : '正序' }}</button>
         <button type="button" @click="locateCurrentChapter">定位当前</button>
       </div>
       <VirtualList v-if="entries.length" ref="directory" :items="entries" :selected="index" label="章节目录列表" @select="changeChapter" />
-      <p v-else role="status">没有匹配的章节</p>
+      <p v-else role="status">{{ directoryUnavailable ? '当前正文仍可阅读，联网后可重新打开书籍查看目录。' : '没有匹配的章节' }}</p>
     </dialog>
   </main>
 </template>
