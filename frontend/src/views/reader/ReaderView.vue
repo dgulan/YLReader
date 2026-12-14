@@ -5,7 +5,7 @@ import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vu
 import { api } from '@/api/reader'
 import { getSession, getSessionGeneration, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
 import { db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache } from '@/db/chapters'
-import { useReaderConfig } from '@/stores/readerConfig'
+import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
 import VirtualList from '@/components/VirtualList.vue'
 import SourceSwitcher from './SourceSwitcher.vue'
 import { directoryEntries } from './directoryEntries'
@@ -674,7 +674,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', cacheSession
 onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; stopCheckpoint(); clearTimeout(timer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
 </script>
 <template>
-  <main class="reader" :data-theme="config.theme" :style="{ '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight }">
+  <main class="reader" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight }">
     <header v-show="!immersive" class="reader-header">
       <RouterLink to="/bookshelf" aria-label="返回书架">← 书架</RouterLink>
       <span class="reader-book-title">{{ book?.name ?? '阅读器' }}</span>
@@ -745,7 +745,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
         <div class="reader-setting-group">
           <span class="reader-setting-label">主题</span>
           <div class="reader-setting-actions">
-            <select :value="config.theme" :disabled="config.loading || loading || restoring" aria-label="阅读主题" @change="changeAppearance(() => config.setTheme(($event.target as HTMLSelectElement).value))"><option value="day">日间</option><option value="night">夜间</option><option value="paper">羊皮纸</option><option value="green">护眼</option></select>
+            <select :value="config.theme" :disabled="config.loading || loading || restoring" aria-label="阅读主题" @change="changeAppearance(() => config.setTheme(($event.target as HTMLSelectElement).value))"><option value="day">日间</option><option value="night">夜间</option><option value="paper">羊皮纸</option><option value="green">护眼</option><option value="scroll">书卷</option></select>
           </div>
         </div>
         <div class="reader-setting-group">

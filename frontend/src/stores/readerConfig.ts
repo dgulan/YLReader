@@ -5,6 +5,8 @@ import { errorText, getSession, sessionEvents } from '@/api/client'
 import { RequestDeadlineError, withDeadline } from '@/api/deadline'
 import { db } from '@/db/chapters'
 import { defaultPreferences, parsePreferences, type PreferencePatch, type ReaderTheme } from './readerPreferences'
+export const scrollPalette = { '--reader-bg': '#EAE4DA', '--reader-ink': '#313131', '--reader-muted': '#60594F' }
+const themeKey = (owner: string) => 'ylreader-device-theme:' + owner
 export const useReaderConfig = defineStore('readerConfig', () => {
   const values = ref(defaultPreferences()), pending = ref<PreferencePatch>({}), loading = ref(false), saving = ref(false)
   const syncError = ref(''), cacheError = ref('')
@@ -12,14 +14,15 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   const saveStatus = computed(() => loading.value ? '正在读取设置…' : saving.value ? '正在同步设置…' : dirty.value
     ? (cacheError.value ? '设置尚未同步，本机也未确认保存，请保持页面打开并重试' : '设置已保存在本机，等待同步')
     : syncError.value ? '暂未确认云端设置' : cacheError.value ? '云端已同步，本机缓存不可用' : '阅读设置已同步')
-  const theme = computed(() => values.value.theme), fontSize = computed(() => values.value.fontSize), dirty = computed(() => Object.keys(pending.value).length > 0)
+  const useScroll = ref(false)
+  const theme = computed(() => useScroll.value ? 'scroll' : values.value.theme), fontSize = computed(() => values.value.fontSize), dirty = computed(() => Object.keys(pending.value).length > 0)
   let owner: string | undefined, generation = 0, initial: Promise<void> | undefined, task: Promise<void> | undefined
   const requests = new Set<AbortController>()
   function reset() {
     generation++
     for (const controller of requests) controller.abort()
     requests.clear()
-    owner = undefined; initial = undefined; task = undefined; values.value = defaultPreferences(); pending.value = {}; loading.value = false; saving.value = false; syncError.value = ''; cacheError.value = ''
+    useScroll.value = false; owner = undefined; initial = undefined; task = undefined; values.value = defaultPreferences(); pending.value = {}; loading.value = false; saving.value = false; syncError.value = ''; cacheError.value = ''
   }
   async function ownedRequest<T>(request: (signal: AbortSignal) => Promise<T>) {
     const controller = new AbortController()
@@ -69,6 +72,9 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   function initialize(userId: string): Promise<void> {
     if (owner === userId && initial) return initial
     reset(); owner = userId; const token = generation; loading.value = true
+    if (same(token)) {
+      try { useScroll.value = localStorage.getItem(themeKey(userId)) === 'scroll' } catch { /* Existing theme still works. */ }
+    }
     initial = (async () => {
       try {
         const local = await db.preferences.get(userId).catch(() => undefined)
@@ -97,10 +103,28 @@ export const useReaderConfig = defineStore('readerConfig', () => {
     values.value = parsePreferences({ 'reader.theme': values.value.theme, 'reader.font_size': values.value.fontSize, ...patch })
     void cache(generation); void sync()
   }
-  function setTheme(value: string) { if (['day', 'night', 'paper', 'green'].includes(value)) update({ 'reader.theme': value as ReaderTheme }) }
+  function setDeviceTheme(scroll: boolean) {
+    if (!owner || !same(generation) || loading.value) return false
+    if (useScroll.value === scroll) return true
+    try {
+      if (scroll) localStorage.setItem(themeKey(owner), 'scroll')
+      else localStorage.removeItem(themeKey(owner))
+      useScroll.value = scroll
+      return true
+    } catch {
+      cacheError.value = '无法在本机保存阅读主题，原设置已保留'
+      return false
+    }
+  }
+  function setTheme(value: string) {
+    if (value === 'scroll') { setDeviceTheme(true); return }
+    if (['day', 'night', 'paper', 'green'].includes(value) && setDeviceTheme(false)) {
+      update({ 'reader.theme': value as ReaderTheme })
+    }
+  }
   function setFont(value: number) { if (Number.isFinite(value)) update({ 'reader.font_size': Math.max(14, Math.min(32, Math.round(value))) }) }
   function changeFont(delta: number) { setFont(fontSize.value + delta) }
-  function restoreDefaults() { update({ 'reader.theme': null, 'reader.font_size': null }) }
+  function restoreDefaults() { if (setDeviceTheme(false)) update({ 'reader.theme': null, 'reader.font_size': null }) }
   async function reload() { if (!owner || loading.value || saving.value || dirty.value) return; const userId = owner; initial = undefined; await initialize(userId) }
   async function retry() { if (dirty.value) await sync(); else await reload() }
   function sessionChanged() { if (owner && getSession()?.user.id !== owner) reset() }
