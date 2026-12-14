@@ -9,6 +9,9 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   const values = ref(defaultPreferences()), pending = ref<PreferencePatch>({}), loading = ref(false), saving = ref(false)
   const syncError = ref(''), cacheError = ref('')
   const error = computed(() => [syncError.value, cacheError.value].filter(Boolean).join('。'))
+  const saveStatus = computed(() => loading.value ? '正在读取设置…' : saving.value ? '正在同步设置…' : dirty.value
+    ? (cacheError.value ? '设置尚未同步，本机也未确认保存，请保持页面打开并重试' : '设置已保存在本机，等待同步')
+    : syncError.value ? '暂未确认云端设置' : cacheError.value ? '云端已同步，本机缓存不可用' : '阅读设置已同步')
   const theme = computed(() => values.value.theme), fontSize = computed(() => values.value.fontSize), dirty = computed(() => Object.keys(pending.value).length > 0)
   let owner: string | undefined, generation = 0, initial: Promise<void> | undefined, task: Promise<void> | undefined
   const requests = new Set<AbortController>()
@@ -104,5 +107,5 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   function online() { void retry() }
   sessionEvents.addEventListener('change', sessionChanged); window.addEventListener('online', online)
   onScopeDispose(() => { reset(); sessionEvents.removeEventListener('change', sessionChanged); window.removeEventListener('online', online) })
-  return { theme, fontSize, loading, saving, dirty, error, initialize, sync, retry, reload, setTheme, setFont, changeFont, restoreDefaults }
+  return { theme, fontSize, loading, saving, dirty, error, saveStatus, initialize, sync, retry, reload, setTheme, setFont, changeFont, restoreDefaults }
 })
