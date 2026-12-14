@@ -196,7 +196,7 @@ async function switched() {
   } finally { cacheSourceChanging.value = false }
 }
 const bookId = computed(() => String(route.params.bookId))
-const canQuickCache = computed(() => cacheOwnerActive.value && !cacheSourceChanging.value && book.value?.id === bookId.value && book.value.book_type === 'online')
+const canQuickCache = computed(() => cacheOwnerActive.value && !cacheSourceChanging.value && book.value?.id === bookId.value && book.value.book_type === 'online' && book.value.total_chapters > 0)
 const canSwitchSource = computed(() => book.value?.book_type === 'online')
 const entries = computed(() => {
   const rows = directoryEntries(toc.value?.items ?? [], directoryQuery.value, directoryNewestFirst.value)
