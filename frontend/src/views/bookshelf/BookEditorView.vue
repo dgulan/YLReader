@@ -23,8 +23,15 @@ const percent = computed(() => total.value
   ? Math.min(100, Math.round(((progress.value?.chapter_index ?? 0) + (progress.value?.chapter_ratio ?? 0)) / total.value * 1000) / 10)
   : 0)
 const remaining = computed(() => total.value - chapter.value)
-const latestChapter = computed(() => book.value?.latest_chapter_title
-  || mappings.value.find(mapping => mapping.source_id === book.value?.active_source_id)?.latest_chapter_title)
+const activeMapping = computed(() => {
+  const activeSource = book.value?.active_source_id
+  if (!activeSource) return undefined
+  const activeUrl = book.value?.active_book_url
+  const matches = mappings.value.filter(mapping => mapping.source_id === activeSource
+    && (activeUrl ? mapping.book_url === activeUrl : mapping.sync_status === 'active'))
+  return matches.length === 1 ? matches[0] : undefined
+})
+const latestChapter = computed(() => book.value?.latest_chapter_title || activeMapping.value?.latest_chapter_title)
 const newMappingSourceId = ref(''), newMappingBookUrl = ref('')
 async function submitMapping() { if (await addBackupMapping(newMappingSourceId.value, newMappingBookUrl.value)) newMappingBookUrl.value = '' }
 async function discard() { if (!dirty.value) return true; try { await ElMessageBox.confirm('放弃尚未保存的书籍修改？', '书籍信息', { confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', type: 'warning' }); return true } catch { return false } }
@@ -104,7 +111,7 @@ defineExpose({ canClose })
         <div v-for="m in mappings" :key="m.id" class="mapping-row">
           <div>
             <strong>{{ m.source_name || m.source_id }}</strong>
-            <ElTag v-if="m.source_id === book.active_source_id" size="small">当前激活</ElTag>
+            <ElTag v-if="m.id === activeMapping?.id" size="small">当前激活</ElTag>
             <p class="muted">{{ m.book_url }} · 状态：{{ m.sync_status }}</p>
           </div>
           <ElButton type="danger" plain size="small" :disabled="mappingBusy || m.source_id === book.active_source_id" @click="removeBackupMapping(m)">移除</ElButton>
