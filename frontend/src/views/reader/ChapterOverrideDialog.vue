@@ -43,7 +43,7 @@ function close() {
   dialog.value?.close()
 }
 
-watch(() => props.bookId, close, { flush: 'sync' })
+watch([() => props.bookId, () => props.chapterIndex], close, { flush: 'sync' })
 function sessionChanged() { if (openedOwner && openedOwner !== getSession()?.user.id) close() }
 sessionEvents.addEventListener('change', sessionChanged)
 onScopeDispose(() => { sessionEvents.removeEventListener('change', sessionChanged); close() })
@@ -63,6 +63,7 @@ function snapshot() {
       owner === getSession()?.user.id &&
       token === generation &&
       book === props.bookId &&
+      index === props.chapterIndex &&
       !signal.aborted,
   }
 }
