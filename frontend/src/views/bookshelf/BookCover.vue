@@ -9,6 +9,7 @@ const failed = ref(false), proxy = ref(false)
 const owner = ref(getSession()?.user.id)
 let observer: IntersectionObserver | undefined
 const label = computed(() => props.local ? '私人藏书' : '在线阅读')
+const shortTitle = computed(() => Array.from(props.title).slice(0, 6).join(''))
 
 function syncOwner() { owner.value = getSession()?.user.id }
 onMounted(() => {
@@ -71,6 +72,6 @@ watch(() => [visible.value, props.bookId, props.url, owner.value, props.base] as
 <template>
   <span ref="host" class="book-cover" :class="{ local, 'has-image': Boolean(src) }">
     <img v-if="src" class="book-cover-img" :src="src" :alt="title" referrerpolicy="no-referrer" @error="onImageError" :key="src" />
-    <template v-else-if="failed"><span>{{ title.slice(0, 6) }}</span><small v-if="bookId">{{ label }}</small></template>
+    <template v-else-if="failed"><span>{{ shortTitle }}</span><small v-if="bookId">{{ label }}</small></template>
   </span>
 </template>
