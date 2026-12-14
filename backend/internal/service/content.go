@@ -521,7 +521,7 @@ func (s *ContentService) fetchContentWithHeaders(ctx context.Context, rules cont
 		}
 		engine.SetVariable("baseUrl", base)
 		body := string(resp.Body)
-		node, err := parser.NewHTMLDocumentNode(body)
+		node, err := parser.NewReadingDocumentNode(rules.Content, body)
 		if err != nil {
 			return "", fmt.Errorf("%w: parse content page: %v", sandbox.ErrRuleExecution, err)
 		}

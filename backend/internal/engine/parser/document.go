@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -19,6 +20,19 @@ func NewHTMLDocumentNode(body string) (RuleNode, error) {
 		return RuleNode{}, fmt.Errorf("empty html document")
 	}
 	return RuleNode{Kind: NodeHTML, docNode: doc.Nodes[0]}, nil
+}
+
+// NewReadingDocumentNode keeps explicitly configured JSON chapter data in
+// its original format and leaves the normal HTML path unchanged.
+func NewReadingDocumentNode(rule, body string) (RuleNode, error) {
+	if mode, _ := detectFieldMode(rule); mode == ModeJSON {
+		raw := json.RawMessage(body)
+		if !json.Valid(raw) {
+			return RuleNode{}, fmt.Errorf("invalid json chapter document")
+		}
+		return RuleNode{Kind: NodeJSON, raw: raw}, nil
+	}
+	return NewHTMLDocumentNode(body)
 }
 
 // ContentPaginationLinks returns explicit next-page links for the service's URL checks.
