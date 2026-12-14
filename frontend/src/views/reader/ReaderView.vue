@@ -197,9 +197,12 @@ async function switched() {
 const bookId = computed(() => String(route.params.bookId))
 const canQuickCache = computed(() => cacheOwnerActive.value && !cacheSourceChanging.value && book.value?.id === bookId.value && book.value.book_type === 'online')
 const canSwitchSource = computed(() => book.value?.book_type === 'online')
-const entries = computed(() => directoryEntries(toc.value?.items ?? [], directoryQuery.value, directoryNewestFirst.value))
+const entries = computed(() => {
+  const rows = directoryEntries(toc.value?.items ?? [], directoryQuery.value, directoryNewestFirst.value)
+  return conflict.value ? rows.map(row => ({ ...row, disabled: true })) : rows
+})
 const readableChapterCount = computed(() => (toc.value?.items ?? []).filter(chapter => !chapter.is_volume).length)
-const matchedChapterCount = computed(() => entries.value.filter(entry => !entry.disabled).length)
+const matchedChapterCount = computed(() => entries.value.filter(entry => typeof entry.id === 'number').length)
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
 const status = computed(() => conflict.value ? '进度有冲突' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
 async function persistLocal(selectedRemote?: Model<'Progress'>) {
@@ -442,8 +445,9 @@ async function boot(refresh = false) {
   } catch (e) { if (!signal.aborted && !(e instanceof DOMException && e.name === 'AbortError')) { error.value = errorText(e); loading.value = false } }
 }
 async function changeChapter(i: string | number, at = 0) {
-  if (!baseProgress.value) return
-  drawer.value?.close(); capture(); await flush(); if (conflict.value) return
+  if (!baseProgress.value || conflict.value) return
+  capture(); await flush(); if (conflict.value) return
+  drawer.value?.close()
   const target = Number(i)
   const knownChapter = Boolean(toc.value?.items.some(chapter => !chapter.is_volume && chapter.chapter_index === target))
   if (!Number.isInteger(target) || target < 0 || (target >= (book.value?.total_chapters ?? 0) && !knownChapter)) return
@@ -595,9 +599,9 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
     <footer v-show="!immersive || atChapterBottom" class="reader-footer">
       <div class="reader-chapter-track" role="progressbar" aria-label="本章阅读进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="scrollPercent"><span :style="{ width: scrollPercent + '%' }" /></div>
       <div class="reader-nav">
-        <button class="reader-nav-button" :disabled="loading || restoring || !content || content.prev_chapter_index == null" @click="changeChapter(content!.prev_chapter_index!)">上一章</button>
+        <button class="reader-nav-button" :disabled="loading || restoring || Boolean(conflict) || !content || content.prev_chapter_index == null" @click="changeChapter(content!.prev_chapter_index!)">上一章</button>
         <span class="reader-progress">阅读进度 {{ scrollPercent }}%</span>
-        <button class="reader-nav-button" :disabled="loading || restoring || !content || content.next_chapter_index == null" @click="changeChapter(content!.next_chapter_index!)">下一章</button>
+        <button class="reader-nav-button" :disabled="loading || restoring || Boolean(conflict) || !content || content.next_chapter_index == null" @click="changeChapter(content!.next_chapter_index!)">下一章</button>
       </div>
       <span class="reader-status" role="status">{{ status }}</span>
     </footer>
@@ -611,6 +615,7 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
         <button v-if="directoryQuery" type="button" class="toc-clear" @click="clearDirectoryQuery">清空</button>
       </div>
       <p class="toc-count" role="status">{{ directoryQuery.trim() ? `匹配 ${matchedChapterCount} / ${readableChapterCount} 章` : `共 ${readableChapterCount} 章` }}{{ offline ? '（离线模式：仅搜索当前已加载目录）' : '' }}</p>
+      <p v-if="conflict" role="status">请先处理阅读进度冲突，再切换章节。</p>
       <div class="toc-actions">
         <button type="button" @click="directoryNewestFirst = !directoryNewestFirst">{{ directoryNewestFirst ? '倒序' : '正序' }}</button>
         <button type="button" @click="locateCurrentChapter">定位当前</button>
