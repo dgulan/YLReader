@@ -20,11 +20,14 @@ import (
 	"yreader/backend/internal/service"
 )
 
-type opt11TOCStatements struct{ total atomic.Int32 }
+type opt11TOCStatements struct{ snapshots, publicationCounts atomic.Int32 }
 
 func (q *opt11TOCStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(d.SQL, "SELECT count(*) FROM chapters c") || strings.Contains(d.SQL, "SELECT stamp.last_synced_at, toc.*") {
-		q.total.Add(1)
+	if strings.Contains(d.SQL, "SELECT count(*) FROM chapters c") {
+		q.publicationCounts.Add(1)
+	}
+	if strings.Contains(d.SQL, "SELECT stamp.last_synced_at, toc.*") {
+		q.snapshots.Add(1)
 	}
 	return ctx
 }
@@ -87,7 +90,7 @@ func TestOPT11ExistingCatalogUsesOneSnapshotQuery(t *testing.T) {
 				}
 				expected = append([]byte(nil), data...)
 			}
-			beforeSQL, beforeFetch := tracer.total.Load(), mock.Count()
+			beforeSnapshots, beforeCounts, beforeFetch := tracer.snapshots.Load(), tracer.publicationCounts.Load(), mock.Count()
 			status, raw := doJSON(t, http.MethodGet, url, token, nil)
 			var tc api.ChapterList
 			if err := json.Unmarshal(raw, &tc); err != nil || status != http.StatusOK || len(tc.Items) != int(c.wantRows) || tc.Total != int(c.total) {
@@ -96,16 +99,19 @@ func TestOPT11ExistingCatalogUsesOneSnapshotQuery(t *testing.T) {
 			if expected != nil && !bytes.Equal(expected, raw) {
 				t.Fatalf("warm snapshot changed %q %q", expected, raw)
 			}
-			wantQueries, wantFetch := int32(1), 0
-			// Cold publication itself does one count as part of rebuilding the catalogue.
+			wantSnapshots, wantFetch := int32(1), 0
+			// The first read checks the snapshot before and after publication; publication
+			// no longer recounts the rows it successfully inserted.
 			if c.cold {
-				wantQueries, wantFetch = 3, 1
+				wantSnapshots, wantFetch = 2, 1
 			}
 			if mock.Count()-beforeFetch != wantFetch {
 				t.Fatalf("refetch %d expected %d", mock.Count()-beforeFetch, wantFetch)
 			}
-			if calls := tracer.total.Load() - beforeSQL; calls != wantQueries {
-				t.Fatalf("OPT11_DOUBLE_CATALOG_QUERY: got %d wanted %d", calls, wantQueries)
+			snapshots, counts := tracer.snapshots.Load()-beforeSnapshots, tracer.publicationCounts.Load()-beforeCounts
+			t.Logf("OPT11_CATALOG_WINDOW snapshots=%d publication_count=%d refetch=%d", snapshots, counts, mock.Count()-beforeFetch)
+			if snapshots != wantSnapshots || counts != 0 {
+				t.Fatalf("R2_OPT11_CATALOG_WINDOW: snapshots=%d want=%d publication_count=%d want=0", snapshots, wantSnapshots, counts)
 			}
 		})
 	}
