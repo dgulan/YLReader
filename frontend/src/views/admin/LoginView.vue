@@ -32,7 +32,7 @@ async function submit() {
 </script>
 <template>
   <main class="login-layout">
-    <section class="login-intro"><span class="eyebrow">YREADER · 私人书房</span><h1>把时间，<br>留给好故事。</h1><p>你的书架、你的书源，<br>还有随时可以继续的一页。</p></section>
+    <section class="login-intro"><span class="eyebrow">YLReader · 私人书房</span><h1>把时间，<br>留给好故事。</h1><p>你的书架、你的书源，<br>还有随时可以继续的一页。</p></section>
     <section class="login-panel"><span class="eyebrow">欢迎回来</span><h2>走进你的书房</h2><p class="muted">使用自托管实例的账户登录</p>
       <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
       <ElForm label-position="top" @submit.prevent="submit">
