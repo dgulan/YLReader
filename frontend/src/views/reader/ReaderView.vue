@@ -83,6 +83,8 @@ function cacheSessionChanged() {
 }
 const book = ref<Model<'Book'>>(), toc = ref<Model<'ChapterList'>>(), content = ref<Model<'ChapterContent'>>()
 const baseProgress = ref<Model<'Progress'>>(), conflict = ref<Model<'Progress'>>()
+const liveDirectory = ref(false)
+const recovery = ref<{ draft: boolean }>()
 const index = ref(0), offset = ref(0), dirty = ref(false), loading = ref(true), saving = ref(false), offline = ref(false), error = ref(''), saveError = ref('')
 const viewport = ref<HTMLElement>(), body = ref<HTMLElement>(), drawer = ref<HTMLDialogElement>()
 const restoring = ref(false)
@@ -205,14 +207,20 @@ const entries = computed(() => {
 const directoryUnavailable = computed(() => Boolean(toc.value && toc.value.total > 0 && toc.value.items.length === 0))
 const readableChapterCount = computed(() => (toc.value?.items ?? []).filter(chapter => !chapter.is_volume).length)
 const readableChapterIndices = computed(() => new Set((toc.value?.items ?? []).flatMap(chapter =>
-  !chapter.is_volume && chapter.chapter_index != null ? [chapter.chapter_index] : [],
+  !chapter.is_volume && typeof chapter.chapter_index === 'number' && Number.isSafeInteger(chapter.chapter_index)
+    && chapter.chapter_index >= 0 ? [chapter.chapter_index] : [],
 )))
+const directoryComplete = computed(() => liveDirectory.value && !!toc.value && toc.value.total > 0 &&
+  toc.value.total === book.value?.total_chapters && readableChapterCount.value === toc.value.total &&
+  readableChapterIndices.value.size === toc.value.total)
+const remoteChapterAvailable = computed(() => !directoryComplete.value ||
+  (conflict.value != null && readableChapterIndices.value.has(conflict.value.chapter_index)))
 const matchedChapterCount = computed(() => entries.value.filter(entry => typeof entry.id === 'number').length)
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
-const status = computed(() => conflict.value ? '进度有冲突' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
+const status = computed(() => conflict.value ? '进度有冲突' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
 async function persistLocal(selectedRemote?: Model<'Progress'>) {
   const base = selectedRemote ?? baseProgress.value
-  if (!base || getSession()?.user.id !== owner || disposed) return
+  if ((!selectedRemote && recovery.value) || !base || getSession()?.user.id !== owner || disposed) return
   // A checkpoint must not queue the old position behind an in-flight remote selection.
   if (!selectedRemote && remotePositionWrite) return remotePositionWrite
   const book = bookId.value, epoch = saveEpoch
@@ -241,7 +249,7 @@ function readingOffset() {
 }
 function capture() {
   // A previewed remote chapter must not replace the unresolved local position.
-  if (!baseProgress.value || localBeforeRemote || error.value || loading.value || restoring.value || !body.value || !viewport.value) return
+  if (!baseProgress.value || recovery.value || localBeforeRemote || error.value || loading.value || restoring.value || !body.value || !viewport.value) return
   const next = readingOffset()
   if (offset.value !== next) { offset.value = next; dirty.value = true; revision++ }
 }
@@ -256,7 +264,7 @@ function conflictProgress(e: ApiError) {
   return current && current.version > 0 ? current : undefined
 }
 const saveProgressTask = singleFlight(async (): Promise<boolean> => {
-  if (reviewing.value) return false
+  if (reviewing.value || recovery.value) return false
   if (disposed || getSession()?.user.id !== owner || !baseProgress.value || !book.value) return true
   const requestedBook = bookId.value, epoch = saveEpoch
   const current = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner
@@ -382,7 +390,7 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean } = {
   } finally { if (current()) { loading.value = false; restoring.value = false } }
 }
 async function reloadChapter() {
-  if (!baseProgress.value || !book.value || (!content.value && !failedChapter)) return boot(true)
+  if (recovery.value || !baseProgress.value || !book.value || (!content.value && !failedChapter)) return boot(true)
   clearTimeout(timer)
   capture()
   const target = failedChapter ?? { index: index.value, offset: offset.value }
@@ -391,18 +399,24 @@ async function reloadChapter() {
   if (chapterChanged) { dirty.value = true; revision++ }
   await flush()
 }
-function restoreReadableIndex(requested: number, total: number) {
+function restoreReadableIndex(requested: number, total: number, hasDraft = false) {
   const known = readableChapterIndices.value
   if (known.has(requested)) return requested
-  const fallback = Math.min(requested, Math.max(0, total - 1))
-  // A complete readable roster lets us clamp a removed trailing chapter to an actual chapter,
-  // without guessing identities in an incomplete or unavailable directory.
-  if (total > 0 && known.size === total && toc.value?.total === total) {
-    let last = -1
-    for (const chapter of known) last = Math.max(last, chapter)
-    if (last >= 0 && requested > last) return last
-  }
-  return fallback
+  // Without the live full directory, keep legacy range fallback for synced positions,
+  // but never transplant a draft and its character offset to a different chapter.
+  if (!directoryComplete.value) return hasDraft ? requested : Math.min(requested, Math.max(0, total - 1))
+  if (hasDraft) return undefined
+  let last = -1
+  for (const chapter of known) last = Math.max(last, chapter)
+  // Preserve the existing synchronized tail rule; interior gaps require a user choice.
+  return requested > last ? last : undefined
+}
+function askForChapter(base: Model<'Progress'>, draft: boolean, remote?: Model<'Progress'>) {
+  recovery.value = { draft }
+  baseProgress.value = base
+  dirty.value = draft
+  conflict.value = remote
+  loading.value = false
 }
 async function boot(refresh = false) {
   resetQuickCache()
@@ -414,6 +428,7 @@ async function boot(refresh = false) {
   function check() { signal.throwIfAborted(); if (!owner || getSession()?.user.id !== owner) throw new DOMException('Aborted', 'AbortError') }
   loading.value = true; restoring.value = false; offline.value = false; content.value = undefined; error.value = ''; conflict.value = undefined; dirty.value = false; saveError.value = ''
   book.value = undefined; toc.value = undefined; baseProgress.value = undefined; failedChapter = undefined
+  recovery.value = undefined; liveDirectory.value = false
   try {
     check()
     await config.initialize(owner)
@@ -422,12 +437,13 @@ async function boot(refresh = false) {
       throw new Error('本机缓存不可用')
     })
     check()
+    let liveTOC: Model<'ChapterList'> | undefined
     const bootstrap = await loadBookBootstrap(
       { owner, bookId: requestedBook, local, signal },
       {
         fetchBook: (id, sig) => api.book(id, sig),
         onBookLoaded: metadata => { check(); book.value = metadata },
-        fetchChapters: (id, sig) => api.chapters(id, false, undefined, sig),
+        fetchChapters: async (id, sig) => { liveTOC = await api.chapters(id, false, undefined, sig); return liveTOC },
         fetchProgress: (id, sig) => api.progress(id, sig),
         readCachedBook: (userId, id) => db.books.get(bookKey(userId, id)),
         writeCachedBook: entry => db.books.put(entry),
@@ -437,12 +453,14 @@ async function boot(refresh = false) {
     )
     check()
     book.value = bootstrap.book; toc.value = bootstrap.toc; offline.value = bootstrap.offline
+    liveDirectory.value = liveTOC === bootstrap.toc
     const current = bootstrap.progress
     if (!toc.value.total) throw new Error('目录中没有可读章节，请检查书源或导入内容')
     const restored = reconcileProgress(current, local)
     let confirmedBase = restored.base
-    const initialChapter = restoreReadableIndex(restored.index, book.value.total_chapters)
-    const initialOffset = !restored.dirty && initialChapter !== restored.index ? 0 : restored.offset
+    const initialChapter = restoreReadableIndex(restored.index, book.value.total_chapters, restored.dirty)
+    if (initialChapter === undefined) return askForChapter(restored.base, restored.dirty, restored.conflict)
+    const initialOffset = initialChapter !== restored.index ? 0 : restored.offset
     if (!await openChapter(initialChapter, initialOffset, {
       refresh: refresh && book.value.book_type === 'online',
     })) return
@@ -452,6 +470,7 @@ async function boot(refresh = false) {
       check()
       if (adjusted.version !== confirmedBase.version) {
         const adjustedChapter = restoreReadableIndex(adjusted.chapter_index, bootstrap.book.total_chapters)
+        if (adjustedChapter === undefined) return askForChapter(adjusted, false)
         if (!await openChapter(adjustedChapter, adjustedChapter === adjusted.chapter_index ? adjusted.char_offset : 0)) return
         confirmedBase = adjusted
       }
@@ -464,16 +483,22 @@ async function boot(refresh = false) {
 }
 async function changeChapter(i: string | number, at = 0) {
   if (!baseProgress.value || conflict.value) return
-  capture(); await flush(); if (conflict.value) return
-  drawer.value?.close()
   const target = Number(i)
   const knownChapter = readableChapterIndices.value.has(target)
-  if (!Number.isInteger(target) || target < 0 || (target >= (book.value?.total_chapters ?? 0) && !knownChapter)) return
-  if (!await openChapter(target, at)) return
+  if (!Number.isSafeInteger(target) || target < 0 ||
+      (!knownChapter && (directoryComplete.value || target >= (book.value?.total_chapters ?? 0)))) return
+  const pending = recovery.value, epoch = saveEpoch
+  if (!pending) { capture(); await flush() }
+  if (epoch !== saveEpoch || conflict.value || getSession()?.user.id !== owner) return
+  drawer.value?.close()
+  if (!await openChapter(target, at) || epoch !== saveEpoch || recovery.value !== pending) return
+  // A reader may preview a valid chapter without discarding a missing unsynced draft.
+  if (pending?.draft) return
+  recovery.value = undefined
   dirty.value = true; revision++; await flush()
 }
 async function keepMine() {
-  if (!conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
+  if (recovery.value?.draft || !conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
   const remote = conflict.value, local = localBeforeRemote
   if (local) {
     const epoch = saveEpoch, requestedBook = bookId.value, session = getSessionGeneration()
@@ -486,14 +511,14 @@ async function keepMine() {
   await flush()
 }
 async function useRemote() {
-  if (!conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
+  if (!remoteChapterAvailable.value || !conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
   const remote = conflict.value, epoch = saveEpoch, requestedBook = bookId.value, session = getSessionGeneration()
   const sameReader = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value
   const current = () => sameReader() && session === getSessionGeneration() && getSession()?.user.id === owner && conflict.value === remote
   if (remote.book_id !== requestedBook || !current()) return
   const previousError = saveError.value
   clearTimeout(timer)
-  localBeforeRemote ??= { index: index.value, offset: offset.value }
+  if (!recovery.value) localBeforeRemote ??= { index: index.value, offset: offset.value }
   reviewing.value = true
   try {
     if (!await openChapter(remote.chapter_index, remote.char_offset) || !current()) return
@@ -501,7 +526,7 @@ async function useRemote() {
     await remotePositionWrite
     if (!current()) return
     baseProgress.value = remote; dirty.value = false; uncertain.value = false
-    conflict.value = undefined; localBeforeRemote = undefined
+    conflict.value = undefined; localBeforeRemote = undefined; recovery.value = undefined
     if (saveError.value === previousError) saveError.value = ''
   } catch {
     if (current()) saveError.value = '本机记录更新失败，请保持页面打开并重试选择'
@@ -554,7 +579,11 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
       </div>
     </header>
     <div class="reader-messages" :class="{ 'without-header': immersive }">
-    <div v-if="conflict" class="reader-conflict" role="alert"><p>服务器当前位于第 {{ conflict.chapter_index + 1 }} 章。请选择要保留的位置。</p><button :disabled="reviewing || saving || loading || restoring" @click="keepMine">保留本机位置</button><button :disabled="reviewing || saving || loading || restoring" @click="useRemote">使用另一端位置</button></div>
+    <div v-if="conflict" class="reader-conflict" role="alert"><p>服务器当前位于第 {{ conflict.chapter_index + 1 }} 章。请选择要保留的位置。</p><button :disabled="reviewing || saving || loading || restoring || recovery?.draft" @click="keepMine">保留本机位置</button><button :disabled="reviewing || saving || loading || restoring || !remoteChapterAvailable" @click="useRemote">使用另一端位置</button></div>
+    <p v-if="recovery" class="reader-notice" role="status">
+      原章节不在当前目录中。{{ conflict ? '请从目录选择可读章节前，先处理阅读进度冲突；原草稿未改动。' : recovery.draft ? '请从目录选择可读章节预览；原草稿不会被覆盖或同步。' : '请从目录选择可读章节；选择前不会改动原进度。' }}
+      <button type="button" @click="openDirectory">打开目录</button>
+    </p>
     <p v-if="uncertain && !conflict" class="reader-notice" role="status">保存结果待确认 <button :disabled="reviewing || saving || loading || restoring" @click="reviewProgress">{{ reviewing ? '正在核对…' : '核对服务器进度' }}</button></p>
     <p v-if="cacheNotice" class="reader-notice" role="status">{{ cacheNotice }} <button type="button" @click="cacheNotice = ''">知道了</button></p>
     <p v-if="saveError" class="reader-notice" role="status">{{ saveError }}</p>
@@ -570,7 +599,7 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
         </div>
         <RouterLink to="/bookshelf">返回书架</RouterLink>
       </div>
-      <article ref="article" v-show="!loading && !error" class="reader-article"><span class="reader-kicker">{{ offline ? '离线缓存' : '正文' }} · 第 {{ index + 1 }} 章<template v-if="content?.is_overridden"> · 已单章换源</template></span><h1>{{ title }}</h1><div ref="body" class="chapter-body"><p v-for="(para, i) in paragraphs" :key="i + ':' + para.start" class="chapter-paragraph" :data-start="para.start">{{ para.text }}</p></div><p class="chapter-end">本章完</p></article>
+      <article ref="article" v-show="!loading && !error && (!recovery || content)" class="reader-article"><span class="reader-kicker">{{ offline ? '离线缓存' : '正文' }} · 第 {{ index + 1 }} 章<template v-if="content?.is_overridden"> · 已单章换源</template></span><h1>{{ title }}</h1><div ref="body" class="chapter-body"><p v-for="(para, i) in paragraphs" :key="i + ':' + para.start" class="chapter-paragraph" :data-start="para.start">{{ para.text }}</p></div><p class="chapter-end">本章完</p></article>
     </section>
     <p v-if="immersive" class="reader-chapter-mark" aria-hidden="true">{{ title }}</p>
     <section v-if="settingsOpen && !immersive" id="reader-settings" class="reader-settings" aria-label="阅读设置">
@@ -624,7 +653,7 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
       <span class="reader-status" role="status">{{ status }}</span>
     </footer>
     <SourceSwitcher ref="switcher" :book-id="bookId" :active-source="book?.active_source_id" :active-book-url="book?.active_book_url" :book-name="book?.name" :book-author="book?.author" :active-latest-chapter="book?.latest_chapter_title" :active-total-chapters="book?.total_chapters" @switched="switched" />
-    <BookmarksPanel ref="bookmarks" :book-id="bookId" :total="book?.total_chapters ?? 0" :readable-indices="readableChapterIndices" @navigate="visitBookmark" />
+    <BookmarksPanel ref="bookmarks" :book-id="bookId" :total="book?.total_chapters ?? 0" :readable-indices="readableChapterIndices" :directory-complete="directoryComplete" @navigate="visitBookmark" />
     <ChapterOverrideDialog ref="overrideDialog" :book-id="bookId" :chapter-index="index" :chapter-title="title" :is-overridden="Boolean(content?.is_overridden)" @updated="overrideUpdated" />
     <dialog id="reader-directory" ref="drawer" class="toc-dialog" aria-labelledby="toc-title" @close="onDirectoryClose">
       <div class="toc-heading"><h2 id="toc-title">章节目录</h2><button type="button" autofocus @click="drawer?.close()">关闭</button></div>
