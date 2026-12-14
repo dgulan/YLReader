@@ -38,7 +38,7 @@ export function useReplaceRules() {
       const result = id ? await api.updateReplaceRule(id, input) : await api.createReplaceRule(input)
       if (!valid(token)) return false
       savedId.value = result.id
-      items.value = [...items.value.filter(item => item.id !== result.id), result].sort((a, b) => a.order_index - b.order_index)
+      items.value = [...items.value.filter(item => item.id !== result.id), result].sort((a, b) => a.order_index - b.order_index || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       await changed(token); return true
     } catch (e) { if (valid(token)) error.value = e instanceof ApiError && (e.status === 400 || e.status === 422) ? '服务端拒绝规则，请检查表达式与输入；草稿已保留' : errorText(e); return false }
     finally { if (valid(token)) busy.value = false }
