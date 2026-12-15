@@ -155,13 +155,33 @@ func TestWave39EPUBOutputBudget(t *testing.T) {
 
 	t.Run("navigation_volume_empty", func(t *testing.T) {
 		f, n := wave39Book(t, volumeNav, emptyB)
-		book, _, err := wave39Parse(t, f, n, 3)
-		titles, bodies, volumes := wave39Summarize(t, book, err)
-		if !slices.Equal(titles, []string{"Volume", "First", "Empty"}) ||
-			!slices.Equal(bodies, []string{"礼", ""}) || volumes != 1 {
-			t.Fatalf("ordinary TOC order, volume marker or allowed empty chapter changed: titles=%v volumes=%d", titles, volumes)
+		check := func(book *parsedBook, err error) {
+			t.Helper()
+			titles, bodies, volumes := wave39Summarize(t, book, err)
+			// OPT-06 excludes blank leaves; the parent keeps its volume
+			// marker and the readable UTF-8 body consumes exactly 3 bytes.
+			if !slices.Equal(titles, []string{"Volume", "First"}) ||
+				!slices.Equal(bodies, []string{"礼"}) || volumes != 1 ||
+				!book.Chapters[0].IsVolume || book.Chapters[1].IsVolume {
+				t.Fatalf("expected volume, readable chapter and no blank leaf: titles=%v bodies=%q volumes=%d", titles, bodies, volumes)
+			}
 		}
-		t.Log("normal TOC: one volume plus exact UTF-8 and zero-byte body")
+		book, _, err := (&ImportService{}).parseByType(t.Context(), f, n, "epub", "fallback")
+		check(book, err)
+		book, _, err = wave39Parse(t, f, n, 3)
+		check(book, err)
+		wave39AtomicRejection(t, f, n, 2)
+	})
+
+	t.Run("navigation_volume_readable", func(t *testing.T) {
+		f, n := wave39Book(t, strings.Replace(volumeNav, "<text>Empty</text>", "<text>Second</text>", 1), normalB)
+		book, _, err := (&ImportService{}).parseByType(t.Context(), f, n, "epub", "fallback")
+		titles, bodies, volumes := wave39Summarize(t, book, err)
+		if !slices.Equal(titles, []string{"Volume", "First", "Second"}) ||
+			!slices.Equal(bodies, []string{"礼", "Go"}) || volumes != 1 ||
+			!book.Chapters[0].IsVolume || book.Chapters[1].IsVolume || book.Chapters[2].IsVolume {
+			t.Fatalf("expected ordered volume and both readable chapters: titles=%v bodies=%q volumes=%d", titles, bodies, volumes)
+		}
 	})
 
 	t.Run("navigation_spine_shared_budget", func(t *testing.T) {
