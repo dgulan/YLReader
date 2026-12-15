@@ -54,6 +54,7 @@ type wave08DB struct {
 	begins, commits    int
 	overrideWrites     int
 	jobResult          map[string]any
+	jobClaim           repository.JobClaim
 	locked             bool
 	ruleQueries        []string
 }
@@ -79,7 +80,13 @@ func (db *wave08DB) Commit(context.Context) error   { db.commits++; return nil }
 func (db *wave08DB) Rollback(context.Context) error { return nil }
 
 func (db *wave08DB) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if db.jobClaim.ID != uuid.Nil && sql == "SELECT set_config('statement_timeout', $1, true)" {
+		return pgconn.NewCommandTag("SELECT 1"), nil
+	}
 	if strings.Contains(sql, "UPDATE jobs SET status = 'succeeded'") {
+		if len(args) != 5 || args[0] != db.jobClaim.ID || args[3] != db.jobClaim.WorkerID || args[4] != db.jobClaim.Attempts {
+			db.t.Fatalf("completion did not carry the exact claim: %v", args)
+		}
 		return pgconn.NewCommandTag("UPDATE 1"), json.Unmarshal(args[2].([]byte), &db.jobResult)
 	}
 	db.t.Fatalf("unexpected statement %s", sql)
@@ -107,6 +114,11 @@ func (db *wave08DB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, er
 func (db *wave08DB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
 	notFound := legacyMatchRow(func(...any) error { return pgx.ErrNoRows })
 	switch {
+	case strings.Contains(sql, "SELECT status FROM jobs"):
+		if len(args) != 3 || args[0] != db.jobClaim.ID || args[1] != db.jobClaim.WorkerID || args[2] != db.jobClaim.Attempts {
+			db.t.Fatalf("probe did not check the exact running claim: %v", args)
+		}
+		return legacyMatchRow(func(d ...any) error { *d[0].(*string) = "running"; return nil })
 	case strings.Contains(sql, "FROM books WHERE") && strings.Contains(sql, "FOR UPDATE"):
 		db.locked = true
 		return legacyMatchRow(func(d ...any) error { *d[0].(*uuid.UUID) = db.book; return nil })
@@ -362,7 +374,12 @@ func TestWave08HTTPStatusClassification(t *testing.T) {
 						if marshalErr != nil {
 							t.Fatal(marshalErr)
 						}
-						err = jobs.executeSourceHealth(t.Context(), &repository.Job{ID: uuid.New(), UserID: db.user, Payload: payload})
+						// Only the TOC/content fixtures use a failed Begin to stop before persistence.
+						db.beginErr = nil
+						wp := NewWorkerPool(nil, 1, nil)
+						job := &repository.Job{ID: uuid.New(), UserID: db.user, Type: "source_health", Payload: payload}
+						db.jobClaim = repository.JobClaim{ID: job.ID, WorkerID: wp.workerID, Attempts: 1}
+						err = jobs.executeSourceHealth(t.Context(), &jobExecution{pool: wp, job: job, claim: db.jobClaim})
 					}
 					if calls != 1 {
 						t.Fatalf("fetch calls=%d", calls)

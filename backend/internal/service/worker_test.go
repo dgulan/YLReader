@@ -143,7 +143,7 @@ func TestWorkerReaperLoop_DoesNotTouchActiveCrossNode(t *testing.T) {
 }
 
 // TestWorkerReaperLoop_NoGoroutineLeak 验证 Shutdown 无阻塞、无残留：
-// 双通道等待返回后 isShutdown=true；退出后的协程归零由 TestMain 的 goleak 统一校验。
+// 关闭后不再接收工作，且 done 已关闭；退出后的协程归零由 TestMain 的 goleak 统一校验。
 func TestWorkerReaperLoop_NoGoroutineLeak(t *testing.T) {
 	pool := testutil.TestPool(t)
 
@@ -164,9 +164,14 @@ func TestWorkerReaperLoop_NoGoroutineLeak(t *testing.T) {
 	}
 
 	wp.mu.Lock()
-	shutdown := wp.isShutdown
+	stopping := wp.stopping
 	wp.mu.Unlock()
-	if !shutdown {
-		t.Fatal("isShutdown = false after Shutdown")
+	if !stopping {
+		t.Fatal("worker pool still accepts work after Shutdown")
+	}
+	select {
+	case <-wp.done:
+	default:
+		t.Fatal("Shutdown returned before workers and observer exited")
 	}
 }
