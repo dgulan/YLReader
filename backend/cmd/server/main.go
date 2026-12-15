@@ -349,6 +349,7 @@ func runVariant(v2 bool) error {
 		Import:             service.NewImportService(pool, storageProvider, log),
 		ImportTimeout:      importTimeout,
 		BoundImportStaging: v2,
+		ReportOverdueJobs:  v2,
 		Settings:           service.NewSettingsService(pool, log),
 		Bookmarks:          service.NewBookmarkService(pool, log),
 		ReplaceRules:       service.NewReplaceRuleService(pool, log),

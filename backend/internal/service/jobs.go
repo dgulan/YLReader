@@ -313,6 +313,21 @@ func (s *JobService) executableKinds() []string {
 	return kinds
 }
 
+// JobExecutionWindow is the execution budget, not evidence of a
+// completed or abandoned claim. Unknown kinds must not be inferred safe.
+func JobExecutionWindow(kind string) time.Duration {
+	switch kind {
+	case "full_cache", "chapter_prefetch":
+		return 60 * time.Minute
+	case "toc_refresh":
+		return 2 * time.Minute
+	case "source_health":
+		return 15 * time.Second
+	default:
+		return 0
+	}
+}
+
 // ExecuteJob only accepts the snapshot delivered by the local successful
 // WorkerPool claim. A job ID alone does not confer execution authority.
 func (s *JobService) ExecuteJob(ctx context.Context, jobID uuid.UUID) error {
@@ -323,15 +338,8 @@ func (s *JobService) ExecuteJob(ctx context.Context, jobID uuid.UUID) error {
 	if err := checkJobExecution(ctx, s.jobs, s.pool, x); err != nil {
 		return err
 	}
-	var window time.Duration
-	switch x.job.Type {
-	case "full_cache", "chapter_prefetch":
-		window = 60 * time.Minute
-	case "toc_refresh":
-		window = 2 * time.Minute
-	case "source_health":
-		window = 15 * time.Second
-	default:
+	window := JobExecutionWindow(x.job.Type)
+	if window == 0 {
 		return repository.ErrJobOwnership
 	}
 	jobCtx, expire := context.WithTimeout(ctx, window)

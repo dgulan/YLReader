@@ -33,6 +33,7 @@ type Deps struct {
 	Import             LocalImporter
 	ImportTimeout      time.Duration
 	BoundImportStaging bool
+	ReportOverdueJobs  bool
 	Settings           *service.SettingsService
 	Bookmarks          *service.BookmarkService
 	ReplaceRules       *service.ReplaceRuleService
@@ -49,24 +50,25 @@ type Deps struct {
 type Server struct {
 	Unimplemented
 
-	Auth          *service.AuthService
-	Sources       *service.SourceService
-	Debug         *service.DebugService
-	Search        *service.SearchService
-	Books         *service.BookService
-	Progress      *service.ProgressService
-	Mapping       *service.MappingService
-	Overrides     *service.OverrideService
-	TOC           *service.TOCService
-	Content       *service.ContentService
-	Import        LocalImporter
-	importTimeout time.Duration
-	importStage   chan struct{}
-	Settings      *service.SettingsService
-	Bookmarks     *service.BookmarkService
-	ReplaceRules  *service.ReplaceRuleService
-	Jobs          *service.JobService
-	Storage       storage.Provider
+	Auth              *service.AuthService
+	Sources           *service.SourceService
+	Debug             *service.DebugService
+	Search            *service.SearchService
+	Books             *service.BookService
+	Progress          *service.ProgressService
+	Mapping           *service.MappingService
+	Overrides         *service.OverrideService
+	TOC               *service.TOCService
+	Content           *service.ContentService
+	Import            LocalImporter
+	importTimeout     time.Duration
+	importStage       chan struct{}
+	reportOverdueJobs bool
+	Settings          *service.SettingsService
+	Bookmarks         *service.BookmarkService
+	ReplaceRules      *service.ReplaceRuleService
+	Jobs              *service.JobService
+	Storage           storage.Provider
 
 	dbPing      func(context.Context) error
 	redisPing   func(context.Context) error
@@ -90,29 +92,30 @@ func NewServer(d Deps) *Server {
 		importStage = make(chan struct{}, 1)
 	}
 	return &Server{
-		Auth:          d.Auth,
-		Sources:       d.Sources,
-		Debug:         d.Debug,
-		Search:        d.Search,
-		Books:         d.Books,
-		Progress:      d.Progress,
-		Mapping:       d.Mapping,
-		Overrides:     d.Overrides,
-		TOC:           d.TOC,
-		Content:       d.Content,
-		Import:        d.Import,
-		importTimeout: d.ImportTimeout,
-		importStage:   importStage,
-		Settings:      d.Settings,
-		Bookmarks:     d.Bookmarks,
-		ReplaceRules:  d.ReplaceRules,
-		Jobs:          d.Jobs,
-		Storage:       d.Storage,
-		dbPing:        d.DBPing,
-		redisPing:     d.RedisPing,
-		schemaPing:    d.SchemaPing,
-		sandboxPing:   d.SandboxPing,
-		log:           log,
+		Auth:              d.Auth,
+		Sources:           d.Sources,
+		Debug:             d.Debug,
+		Search:            d.Search,
+		Books:             d.Books,
+		Progress:          d.Progress,
+		Mapping:           d.Mapping,
+		Overrides:         d.Overrides,
+		TOC:               d.TOC,
+		Content:           d.Content,
+		Import:            d.Import,
+		importTimeout:     d.ImportTimeout,
+		importStage:       importStage,
+		reportOverdueJobs: d.ReportOverdueJobs,
+		Settings:          d.Settings,
+		Bookmarks:         d.Bookmarks,
+		ReplaceRules:      d.ReplaceRules,
+		Jobs:              d.Jobs,
+		Storage:           d.Storage,
+		dbPing:            d.DBPing,
+		redisPing:         d.RedisPing,
+		schemaPing:        d.SchemaPing,
+		sandboxPing:       d.SandboxPing,
+		log:               log,
 	}
 }
 

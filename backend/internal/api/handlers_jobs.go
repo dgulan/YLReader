@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -45,7 +46,11 @@ func (s *Server) GetJob(w http.ResponseWriter, r *http.Request, jobId BookId) {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAPIJob(job))
+	out := toAPIJob(job)
+	if s.reportOverdueJobs {
+		reportOverdueJob(&out, time.Now())
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // CancelJob 取消任务：终态 → 409；未命中 → 404。
