@@ -1,18 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { getSession, sessionEvents } from '@/api/client'
+import { getSession, getSessionGeneration, sessionEvents } from '@/api/client'
 import { cachedBookCover, coverBase, invalidateBookCover, loadBookCover } from './coverCache'
 
 const props = defineProps<{ title: string; bookId?: string; shelfOwner?: string; url?: string | null; base?: string | null; local?: boolean }>()
 const host = ref<HTMLElement>(), visible = ref(false), src = ref('')
 const proxy = ref(false)
 const owner = ref(getSession()?.user.id)
+const generation=ref(getSessionGeneration())
 let observer: IntersectionObserver | undefined
 let foreground = false
 const label = computed(() => props.local ? '私人藏书' : '在线阅读')
 const shortTitle = computed(() => Array.from(props.title).slice(0, 6).join(''))
 
-function syncOwner() { owner.value = getSession()?.user.id }
+function syncOwner() { owner.value = getSession()?.user.id; generation.value=getSessionGeneration() }
 onMounted(() => {
   sessionEvents.addEventListener('change', syncOwner)
   syncOwner()
@@ -48,7 +49,7 @@ function onImageError(event: Event) {
   if (proxy.value) showDirect()
   else src.value = ''
 }
-watch(() => [visible.value, props.bookId, props.url, owner.value, props.base, props.shelfOwner] as const, async ([shown, id, raw, user, base, shelfOwner], _, cleanup) => {
+watch(() => [visible.value, props.bookId, props.url, owner.value, props.base, props.shelfOwner,generation.value] as const, async ([shown, id, raw, user, base, shelfOwner, startGeneration], _, cleanup) => {
   const context = coverBase(raw ?? '', base)
   src.value = ''
   proxy.value = false
@@ -65,10 +66,10 @@ watch(() => [visible.value, props.bookId, props.url, owner.value, props.base, pr
   cleanup(() => { current = false })
   try {
     const url = await loadBookCover(user, id, raw, context, foreground)
-    if (!current || getSession()?.user.id !== user) return
+    if (!current || getSession()?.user.id !== user || getSessionGeneration()!==startGeneration) return
     proxy.value = true
     src.value = url
-  } catch { if (current && getSession()?.user.id === user) showDirect() }
+  } catch { if (current && getSession()?.user.id === user && getSessionGeneration()===startGeneration) showDirect() }
 }, { immediate: true, flush: 'sync' })
 </script>
 

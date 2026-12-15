@@ -4,7 +4,7 @@ import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ElButton, ElInput, ElAlert, ElForm, ElFormItem, ElSwitch, ElSelect, ElOption, ElMessageBox, ElTableV2, ElAutoResizer } from 'element-plus'
 import { api } from '@/api/reader'
-import { ApiError, errorText, getSession, sessionEvents, type Model } from '@/api/client'
+import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import { sourcePatch } from './sourceDraft'
 const route = useRoute(), router = useRouter(), source = ref<Model<'Source'>>()
 const name = ref(''), group = ref(''), enabled = ref(true), rules = ref('{}'), header = ref('{}'), error = ref(''), notice = ref(''), busy = ref(false), stale = ref(false)
@@ -15,6 +15,7 @@ const savedDraft = ref('')
 let deleted = false
 let generation = 0
 let sessionOwner = getSession()?.user.id
+let editorSessionGeneration=getSessionGeneration()
 const sessionInvalidated = ref(false)
 const ownsEditor = () => !sessionInvalidated.value && sessionOwner !== undefined && getSession()?.user.id === sessionOwner
 function clearDraft() {
@@ -24,7 +25,9 @@ function clearDraft() {
 }
 function onSessionChanged() {
   const nextOwner = getSession()?.user.id
-  if (nextOwner === sessionOwner) return
+  const nextGeneration=getSessionGeneration()
+  if (nextOwner === sessionOwner && nextGeneration===editorSessionGeneration) return
+  editorSessionGeneration=nextGeneration
   sessionOwner = nextOwner
   generation++
   // A retained view must never adopt a new session while it still has the previous route.

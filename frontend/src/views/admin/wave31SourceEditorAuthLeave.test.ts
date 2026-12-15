@@ -176,7 +176,7 @@ describe('CF-0291 SourceEditorView leave guard and App unauthenticated unmount',
     await nextTick()
 
     // Normal same-user token refresh must keep the dirty draft intact and leave guard active
-    setSession(makeSession('owner-a', 'refreshed'))
+    setSession(makeSession('owner-a', 's1'))
     await settle()
     expect(router.currentRoute.value.name).toBe('source-editor')
     expect(nameInput()?.value).toBe('已编辑草稿名称')

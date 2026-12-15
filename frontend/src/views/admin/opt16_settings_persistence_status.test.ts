@@ -11,7 +11,7 @@ import SettingsView from './SettingsView.vue'
 
 let app: App | undefined
 let host: HTMLDivElement | undefined
-const profile = { id: 'fixture-settings', username: 'reader', role: 'user', token_version: 1, created_at: '', updated_at: '' } as Model<'User'>
+const profile = { id: 'fixture-settings', username: 'reader', role: 'user', created_at: '', updated_at: '' } as Model<'User'>
 
 async function updateFont(failLocal: boolean, failCloud: boolean) {
   await db.open()

@@ -21,7 +21,7 @@ describe('TestOPT16SourceExportOriginalNumbers', () => {
     expect(got.count).toBe(1)
     expect(mock).toHaveBeenCalledOnce()
     expect(mock.mock.calls[0]?.[0]).toBe('/api/v1/sources/export')
-    expect(new Headers(mock.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer fixture-a')
+    expect(new Headers(mock.mock.calls[0]?.[1]?.headers).get('X-YLReader-Session')).toBe('fixture-a')
   })
   it('preserves_decimal_tag_and_exponent_spelling', async () => {
     const source = '[{"rate":1.2300,"opaque":[-0,1.00e+2]},{"rate":7}]'

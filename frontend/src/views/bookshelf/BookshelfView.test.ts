@@ -155,7 +155,7 @@ it('authenticates the cover fetch, reuses the authenticated blob across mounts a
   expect(img.getAttribute('src')).toBe('blob:cover-test')
   const [path, init] = fetchCover.mock.calls[0]!
   expect(path).toBe('/api/v1/books/b1/cover')
-  expect(new Headers(init.headers).get('Authorization')).toBe('Bearer cover-token')
+  expect(new Headers(init.headers).get('X-YLReader-Session')).toBe('cover-token')
   app!.unmount(); app = undefined; host.remove()
   expect(revoke).not.toHaveBeenCalled()
   await mount()

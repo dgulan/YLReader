@@ -1,122 +1,53 @@
-import type { components } from './schema'
-import { withDeadline } from './deadline'
-export type Model<K extends keyof components['schemas']> = components['schemas'][K]
-type Session = Model<'TokensResponse'>
-const sessionKey = 'yreader-session'
-const uncertainOwnerKey = 'yreader-refresh-uncertain-owner'
+import type { components } from './schemaV2'
+import type { components as Legacy } from './schema'
+import { BrowserSessionV2, BrowserSessionError, clearLegacyBrowserCredentialKeys, type BrowserAccountV2 } from './browserSessionV2'
+// Legacy TokensResponse is retained solely as a type for historical test fixtures. Never read it at runtime.
+export type Model<K extends keyof components['schemas'] | 'TokensResponse'> = K extends keyof components['schemas'] ? components['schemas'][K] : Legacy['schemas']['TokensResponse']
 export const sessionEvents = new EventTarget()
-let sessionGeneration = 0
-let sessionStorageInvalidated = false
-
-export function getSessionGeneration() { return sessionGeneration }
-
-export function getSession(): Session | null {
-  if (sessionStorageInvalidated) return null
-  try { const value = sessionStorage.getItem(sessionKey); const parsed = value ? JSON.parse(value) as Partial<Session> : null; return parsed && typeof parsed.access_token === 'string' && typeof parsed.refresh_token === 'string' && typeof parsed.user?.id === 'string' ? parsed as Session : null } catch { return null }
-}
-export function setSession(value: Session | null) {
-  const previousOwner = getSession()?.user.id
-  try {
-    if (value) sessionStorage.setItem(sessionKey, JSON.stringify(value))
-    else sessionStorage.removeItem(sessionKey)
-    sessionStorage.removeItem(uncertainOwnerKey)
-    sessionStorageInvalidated = false
-  } catch {
-    // Storage may still contain credentials. Keep them invalid for this page.
-    sessionStorageInvalidated = true
-    if (value) throw new Error('无法保存登录状态，请重试')
-  } finally {
-    if (sessionStorageInvalidated || previousOwner !== value?.user.id) sessionGeneration++
-    uncertainRefresh = undefined
-    sessionEvents.dispatchEvent(new Event('change'))
-  }
-}
+const changeKey = 'ylreader-v2-session-change'
+function browserStorage(): Storage | undefined { try { return typeof window==='undefined' ? undefined : window.sessionStorage } catch { return undefined } }
+function announce() { try { localStorage.setItem(changeKey, String(Date.now())+':'+Math.random()) } catch { /* Server owner and session fences still enforce writes. */ } }
+const browser = new BrowserSessionV2((...args)=>fetch(...args),()=>sessionEvents.dispatchEvent(new Event('change')),import.meta.env.MODE!=='test',announce,browserStorage())
+export function getSessionGeneration() { return browser.snapshot().generation }
+export function getSession() { const {user}=browser.snapshot(); return user ? {user} : null }
+export function sessionSnapshot() { return browser.snapshot() }
+export function setSession(value: {user: BrowserAccountV2 & {token_version?: number}; access_token?: string; refresh_token?: string; token_type?: string; expires_in?: number} | null) { browser.fixture(value?.user ?? null,value?.access_token ?? null) }
 export class ApiError extends Error {
   constructor(public status: number, public code: string, public data: unknown) { super(code) }
 }
-let refreshing: { generation: number; token: string; task: Promise<void> } | undefined
-let uncertainRefresh: string | undefined
-async function refresh(waitSignal?: AbortSignal) {
-  waitSignal?.throwIfAborted()
-  const prior = getSession()
-  if (!prior) throw new ApiError(401, 'unauthorized', null)
-  const generation = sessionGeneration
-  const current = () => sessionGeneration === generation && getSession()?.refresh_token === prior.refresh_token
-  let persistedUncertainty = false
-  try { persistedUncertainty = sessionStorage.getItem(uncertainOwnerKey) === prior.user.id } catch { /* Runtime latch still fails closed. */ }
-  if (uncertainRefresh === prior.refresh_token || persistedUncertainty) throw new ApiError(503, 'session_refresh_uncertain', null)
-  if (!refreshing || refreshing.generation !== generation || refreshing.token !== prior.refresh_token) {
-    const entry = { generation, token: prior.refresh_token, task: Promise.resolve() }
-    entry.task = (async () => {
-      const next = await withDeadline(async signal => {
-        if (!current()) return undefined
-        const r = await fetch('/api/v1/auth/refresh', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: prior.refresh_token }) })
-        signal.throwIfAborted()
-        if (!current()) return undefined
-        if (!r.ok) {
-          if (r.status === 401) setSession(null)
-          throw new ApiError(r.status, 'session_refresh_failed', null)
-        }
-        const value = await r.json() as Session
-        signal.throwIfAborted()
-        if (!value?.access_token || !value.refresh_token || value.user?.id !== prior.user.id) throw new Error('invalid refresh response')
-        return value
-      })
-      if (!next) return
-      if (current()) setSession(next)
-    })().catch(error => {
-      if (!current()) return
-      if (!(error instanceof ApiError && error.status >= 400 && error.status < 500)) {
-        uncertainRefresh = prior.refresh_token
-        try { sessionStorage.setItem(uncertainOwnerKey, prior.user.id) } catch { /* No extra credential is persisted. */ }
-        throw new ApiError(503, 'session_refresh_uncertain', null)
-      }
-      throw error
-    }).finally(() => { if (refreshing === entry) refreshing = undefined })
-    refreshing = entry
-  }
-  const task = refreshing.task
-  if (!waitSignal) return task
-
-  let abort!: () => void
-  const canceled = new Promise<never>((_, reject) => {
-    abort = () => reject(waitSignal.reason)
-    waitSignal.addEventListener('abort', abort, { once: true })
-    if (waitSignal.aborted) abort()
-  })
-  try { await Promise.race([task, canceled]) }
-  finally { waitSignal.removeEventListener('abort', abort) }
+async function browserOp<T>(fn:()=>Promise<T>):Promise<T> {
+  try { return await fn() } catch(e) { if(e instanceof BrowserSessionError) throw new ApiError(e.status,e.message,null); throw e }
+}
+export const loginSession = (u:string,p:string,remember=false)=>browserOp(()=>browser.login(u,p,remember))
+export const currentProfile = (signal?:AbortSignal)=>browserOp(()=>browser.profile(signal))
+export const restoreSession = ()=>browserOp(()=>browser.restore())
+export const logoutSession = ()=>browserOp(()=>browser.logout())
+export const listDevices = (after?:string)=>browserOp(()=>browser.devices(after))
+export const revokeDevice = (id?:string)=>browserOp(()=>browser.revokeDevice(id))
+export function startSessionLifecycle() {
+  try { clearLegacyBrowserCredentialKeys(sessionStorage); clearLegacyBrowserCredentialKeys(localStorage) } catch { /* No legacy credentials are ever read. */ }
+  const resync=()=>{ if(sessionSnapshot().state!=='logout-unconfirmed') void restoreSession().catch(()=>{}) }
+  window.addEventListener('storage',e=>{if(e.key!==changeKey)return; browser.invalidate();resync()})
+  window.addEventListener('pagehide',()=>{ if(sessionSnapshot().state==='signed-in') browser.invalidate() })
+  window.addEventListener('pageshow',e=>{if(e.persisted)resync()})
+  window.addEventListener('online',resync)
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')resync()})
+  return resync()
 }
 function assertSessionGeneration(generation: number) {
-  if (generation !== sessionGeneration) throw new ApiError(401, 'unauthorized', null)
+  if (generation !== getSessionGeneration()) throw new ApiError(409, 'stale_session_projection', null)
 }
-
-async function requestResponse(path: string, options: RequestInit, retry: boolean, generation = sessionGeneration): Promise<Response> {
-	path = path.trim()
-	const pathname = path.split(/[?#]/, 1)[0]!
+async function requestResponse(path: string, options: RequestInit, _retry: boolean, generation = getSessionGeneration()): Promise<Response> {
   options.signal?.throwIfAborted()
-  const before = getSession()
-  const headers = new Headers(options.headers)
-  if (before) headers.set('Authorization', `Bearer ${before.access_token}`)
-  const r = await fetch(`/api/v1${path}`, { ...options, headers })
+  const r = await browserOp(()=>browser.productRequest(path,options))
   options.signal?.throwIfAborted()
-  if (before) assertSessionGeneration(generation)
-  if (r.status === 401 && before && retry && !['/auth/login', '/auth/refresh', '/auth/logout'].includes(pathname)) {
-    if (getSession()?.user.id !== before.user.id) throw new ApiError(401, 'unauthorized', null)
-    if (getSession()?.access_token === before.access_token) await refresh(options.signal ?? undefined)
-    options.signal?.throwIfAborted()
-    assertSessionGeneration(generation)
-    if (getSession()?.user.id !== before.user.id) throw new ApiError(401, 'unauthorized', null)
-    return requestResponse(path, options, false, generation)
-  }
   if (!r.ok) {
     let data: { error?: { code?: string } } | null = null
-    try { data = await r.json() } catch { /* A proxy may return a non-JSON error. */ }
+    try { data=await r.json() } catch { /* response may not be JSON */ }
     options.signal?.throwIfAborted()
-    if (before) assertSessionGeneration(generation)
-    if (r.status === 401 && before && getSession()?.access_token === before.access_token && pathname !== '/auth/login') setSession(null)
-    throw new ApiError(r.status, data?.error?.code ?? `http_${r.status}`, data)
+    throw new ApiError(r.status,data?.error?.code ?? ('http_'+r.status),data)
   }
+  assertSessionGeneration(generation)
   return r
 }
 async function parseJsonResponse<T>(response: Response, signal?: AbortSignal): Promise<T> {
@@ -131,7 +62,7 @@ async function parseJsonResponse<T>(response: Response, signal?: AbortSignal): P
   return data
 }
 export async function request<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
-  const generation = sessionGeneration
+  const generation = getSessionGeneration()
   const authenticated = Boolean(getSession())
   const response = await requestResponse(path, options, retry, generation)
   if (authenticated) assertSessionGeneration(generation)
@@ -149,7 +80,7 @@ export function originalJsonDocument(value: object): string | undefined {
 // Retain the validated response for export without passing its numbers
 // through a second JavaScript JSON encoding.
 export async function requestJsonDocument<T extends object>(path: string, options: RequestInit = {}): Promise<T> {
-  const generation = sessionGeneration
+  const generation = getSessionGeneration()
   const authenticated = Boolean(getSession())
   const response = await requestResponse(path, options, true, generation)
   if (authenticated) assertSessionGeneration(generation)
@@ -231,21 +162,26 @@ function parseSearchEvent(line: string, status: number): SearchEvent {
 }
 
 export async function requestSearchStream(path: string, signal: AbortSignal | undefined, onGroup: (group: Model<'SearchGroup'>) => void, onProbe?: (searched: number) => void): Promise<Model<'SearchResponse'>> {
+  const generation=getSessionGeneration()
   const response = await requestResponse(path, { signal, headers: { Accept: 'application/x-ndjson' } }, true)
   const contentType = response.headers.get('Content-Type')?.trim().toLowerCase() ?? ''
   if (!contentType.startsWith('application/x-ndjson')) {
     const result = await parseJsonResponse<Model<'SearchResponse'>>(response, signal)
+    assertSessionGeneration(generation)
     if (!isSearchResult(result)) throw new ApiError(response.status, 'invalid_stream_event', null)
     return result
   }
   if (!response.body) throw new Error('搜索连接已中断')
   const reader = response.body.getReader()
   const abortRead = () => { void reader.cancel().catch(() => {}) }
+  const sessionChanged=()=>{if (getSessionGeneration()!==generation) abortRead()}
+  sessionEvents.addEventListener('change',sessionChanged)
   signal?.addEventListener('abort', abortRead, { once: true })
   const decoder = new TextDecoder()
   let pending = ''
   const consumeLine = (rawLine: string): Model<'SearchResponse'> | undefined => {
     signal?.throwIfAborted()
+    assertSessionGeneration(generation)
     const line = rawLine.trim()
     if (!line) return undefined
     const event = parseSearchEvent(line, response.status)
@@ -269,6 +205,7 @@ export async function requestSearchStream(path: string, signal: AbortSignal | un
         throw readError
       }
       signal?.throwIfAborted()
+      assertSessionGeneration(generation)
       const { value, done } = readResult
       if (done) {
         pending += decoder.decode()
@@ -291,21 +228,23 @@ export async function requestSearchStream(path: string, signal: AbortSignal | un
     }
   } finally {
     signal?.removeEventListener('abort', abortRead)
+    sessionEvents.removeEventListener('change',sessionChanged)
     try { await reader.cancel().catch(() => {}) }
     finally { reader.releaseLock() }
   }
 }
 
 export async function requestBookCover(bookId: string, signal: AbortSignal): Promise<Blob> {
+  const generation=getSessionGeneration()
   const response = await requestResponse('/books/' + encodeURIComponent(bookId) + '/cover', { signal, cache: 'no-store', headers: { Accept: 'image/*' } }, true)
   if (!response.headers.get('Content-Type')?.startsWith('image/')) throw new Error('Invalid cover response')
   const blob = await response.blob()
   signal.throwIfAborted()
+  assertSessionGeneration(generation)
   return blob
 }
 export function jsonBody(data: unknown): RequestInit { return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } }
 export function errorText(error: unknown) {
-  if (error instanceof ApiError && error.code === 'session_refresh_uncertain') return '登录续期结果待确认，请重新登录；请勿重复刷新旧令牌'
   if (error instanceof ApiError) {
     const messages: Record<string, string> = {
       import_timeout: '导入处理超时，结果尚未确认。请先刷新书架，必要时重新选择同一文件。',
@@ -314,7 +253,9 @@ export function errorText(error: unknown) {
       progress_conflict: '另一端已更新阅读进度',
       relocation_failed: '目标源目录为空或无法定位，请先同步目录',
       blocked_private_address: '书源地址被安全策略阻止',
-      session_refresh_failed: '暂时无法续期，请稍后重试',
+      session_account_changed: '当前浏览器已切换账号或会话，请重新确认身份。',
+      stale_session_projection: '账号或会话已变化，已丢弃旧请求。',
+      logout_unconfirmed: '退出结果尚未确认，请检查网络后重试。',
       source_request_failed: '书源请求失败，请稍后重试',
       source_timeout: '书源请求超时，请稍后重试或切换书源',
       sandbox_timeout: '书源规则执行超时，请检查规则或切换书源',

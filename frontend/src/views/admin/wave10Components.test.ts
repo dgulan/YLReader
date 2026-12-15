@@ -185,7 +185,7 @@ it.each(['during polling', 'after navigation', 'completed', 'missing', 'poll fai
     await vi.waitFor(() => expect(root.querySelector('[role=status]')?.textContent).toContain('已取消'))
   } else {
     if (scenario === 'completed') await vi.waitFor(() => expect(root.querySelector('[role=status]')?.textContent).toContain('已完成'))
-    if (scenario === 'missing') await vi.waitFor(() => expect(root.textContent).toContain('任务已不存在'))
+    if (scenario === 'missing') await vi.waitFor(() => expect(root.textContent).toContain('任务记录不可用'))
     if (scenario === 'poll failure') await vi.waitFor(() => expect(root.textContent).toContain('已暂停刷新'))
     expect(cancel).not.toHaveBeenCalled()
   }

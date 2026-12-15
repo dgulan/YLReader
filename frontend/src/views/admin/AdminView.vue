@@ -4,7 +4,7 @@ import { ref, reactive, onMounted, onBeforeUnmount, computed } from 'vue'
 import { ElMessageBox, ElButton, ElInput, ElAlert, ElCheckbox, ElPagination, ElForm, ElFormItem, ElSelect, ElOption, ElInputNumber, ElSwitch } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { api } from '@/api/reader'
-import { ApiError, errorText, getSession, sessionEvents, type Model } from '@/api/client'
+import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import { useSourceImport } from './sourceImport'
 import { buildSourceCreate, deleteSelectedSources, exportSourcesBundle } from './sourceManage'
 const router = useRouter()
@@ -37,7 +37,7 @@ let loadedSessionGen = -1
 let activeDeleteGen = 0
 function sessionFingerprint(session: ReturnType<typeof getSession>) {
   if (!session) return ''
-  return `${session.user.id}\0${session.access_token}\0${session.refresh_token}`
+  return session.user.id + ':' + getSessionGeneration()
 }
 let activeSessionFingerprint = sessionFingerprint(getSession())
 function onSessionChanged() {
@@ -155,9 +155,7 @@ async function deleteSelection() {
     const current = getSession()
     return Boolean(
       current &&
-      current.user.id === startedSession.user.id &&
-      current.access_token === startedSession.access_token &&
-      current.refresh_token === startedSession.refresh_token,
+      current.user.id === startedSession.user.id,
     )
   }
   deleting.value = true

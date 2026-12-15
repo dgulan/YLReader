@@ -1,5 +1,5 @@
 import { createApp, h, nextTick, ref, type App, type VNode } from 'vue'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, errorText, setSession } from '@/api/client'
 import { api } from '@/api/reader'
 import SourceSwitcher from '@/views/reader/SourceSwitcher.vue'
@@ -44,6 +44,7 @@ function stream(status = 202) {
   }
 }
 
+beforeEach(()=>setSession({access_token:'fixture-device',user:{id:'fixture-owner',username:'fixture-owner',role:'user',created_at:''}}))
 afterEach(() => {
   mounted?.unmount()
   mounted = undefined

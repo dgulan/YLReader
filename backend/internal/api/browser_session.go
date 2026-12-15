@@ -3,27 +3,34 @@ package api
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"yreader/backend/internal/api/browsercontract"
 	"yreader/backend/internal/service"
 )
 
 const browserCookieName = "__Host-ylreader_sid"
 const browserCSRFHeader = "X-YLReader-CSRF"
 const browserAccountHeader = "X-YLReader-Account"
+const browserDeviceHeader = "X-YLReader-Session"
 const browserAuthPrefix = "/api/v1/auth/"
 
 // BrowserAuth is the v2, same-origin HTTPS boundary. Until the v2
 // startup/route/contract cutover is performed, it is not the legacy server's
 // authentication middleware. It never accepts bearer or query credentials.
 type BrowserAuth struct {
-	sessions *service.BrowserSessions
-	origin   string
-	host     string
+	sessions     *service.BrowserSessions
+	origin       string
+	host         string
+	loginLimiter browserLoginRate
+	now          func() time.Time
 }
 
 func NewBrowserAuth(sessions *service.BrowserSessions, origin string) (*BrowserAuth, error) {
@@ -31,7 +38,59 @@ func NewBrowserAuth(sessions *service.BrowserSessions, origin string) (*BrowserA
 	if sessions == nil || err != nil || o.Scheme != "https" || o.Host == "" || o.User != nil || o.Path != "" || o.RawQuery != "" || o.ForceQuery || o.Fragment != "" || "https://"+o.Host != origin {
 		return nil, errors.New("browser auth requires an exact configured HTTPS origin")
 	}
-	return &BrowserAuth{sessions: sessions, origin: origin, host: o.Host}, nil
+	return &BrowserAuth{sessions: sessions, origin: origin, host: o.Host, now: time.Now}, nil
+}
+
+// Match the existing Nginx protection: sustained 10 requests/minute with
+// an immediate burst of six. Only the actual direct peer selects a bucket.
+type browserLoginRate struct {
+	mu          sync.Mutex
+	lastCleanup time.Time
+	buckets     map[netip.Addr]browserLoginBucket
+}
+type browserLoginBucket struct {
+	at     time.Time
+	credit float64
+}
+
+func (l *browserLoginRate) allow(at time.Time, addr string) bool {
+	host, _, e := net.SplitHostPort(addr)
+	if e != nil {
+		return false
+	}
+	ip, e := netip.ParseAddr(host)
+	if e != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.buckets == nil {
+		l.buckets = make(map[netip.Addr]browserLoginBucket)
+	}
+	if at.Sub(l.lastCleanup) >= time.Minute {
+		for k, b := range l.buckets {
+			if at.Sub(b.at) >= 10*time.Minute {
+				delete(l.buckets, k)
+			}
+		}
+		l.lastCleanup = at
+	}
+	b, exists := l.buckets[ip]
+	if !exists {
+		if len(l.buckets) >= 4096 {
+			return false
+		}
+		b = browserLoginBucket{at: at, credit: 6}
+	}
+	b.credit = min(6, b.credit+max(0, at.Sub(b.at).Seconds()/6))
+	b.at = at
+	allowed := b.credit >= 1
+	if allowed {
+		b.credit--
+	}
+	l.buckets[ip] = b
+	return allowed
 }
 
 func requestBrowserSecret(r *http.Request) string {
@@ -94,30 +153,8 @@ func clearBrowserCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{Name: browserCookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(1, 0)})
 }
 
-type browserLoginPayload struct {
-	Username string
-	Password string
-	Remember bool
-}
-
-type browserAccountResponse struct {
-	ID          uuid.UUID  `json:"id"`
-	Username    string     `json:"username"`
-	Role        string     `json:"role"`
-	DisplayName *string    `json:"display_name,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
-}
-
-type browserDeviceResponse struct {
-	ID         uuid.UUID `json:"id"`
-	CreatedAt  time.Time `json:"created_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
-	Persistent bool      `json:"persistent"`
-}
-
-func accountResponse(a service.BrowserAccount) browserAccountResponse {
-	return browserAccountResponse{ID: a.ID, Username: a.Username, Role: a.Role, DisplayName: a.DisplayName, CreatedAt: a.CreatedAt, LastLoginAt: a.LastLoginAt}
+func accountResponse(a service.BrowserAccount) browsercontract.User {
+	return browsercontract.User{Id: a.ID, Username: a.Username, Role: browsercontract.UserRole(a.Role), DisplayName: a.DisplayName, CreatedAt: a.CreatedAt, LastLoginAt: a.LastLoginAt}
 }
 
 // Handler meters all protected writes before reading the body, even login.
@@ -138,17 +175,26 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 		}
 		path := r.URL.Path
 		if path == browserAuthPrefix+"login" && r.Method == http.MethodPost {
-			var req browserLoginPayload
+			if !b.loginLimiter.allow(b.now(), r.RemoteAddr) {
+				w.Header().Set("Retry-After", "6")
+				writeErrorCode(w, r, http.StatusTooManyRequests, "rate_limited")
+				return
+			}
+			var req browsercontract.LoginRequest
 			if err := decodeJSON(w, r, &req, "username", "password"); err != nil {
 				writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 				return
 			}
-			u, i, secret, err := b.sessions.Login(r.Context(), req.Username, req.Password, req.Remember)
+			u, i, secret, err := b.sessions.Login(r.Context(), req.Username, req.Password, req.Remember != nil && *req.Remember)
 			if err != nil {
 				b.rejectAuth(w, r, err)
 				return
 			}
+			if audit, ok := r.Context().Value(ctxAuditUser).(*auditUser); ok {
+				audit.id = u.ID
+			}
 			setBrowserCookie(w, secret, i)
+			w.Header().Set(browserDeviceHeader, i.ID.String())
 			writeJSON(w, http.StatusOK, accountResponse(u))
 			return
 		}
@@ -161,7 +207,8 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 		// replaces the shared cookie. /auth/me alone can discover a new owner.
 		if err == nil && (path != browserAuthPrefix+"me" || r.Method != http.MethodGet) {
 			owner := r.Header.Values(browserAccountHeader)
-			if len(owner) != 1 || owner[0] != principal.UserID.String() {
+			device := r.Header.Values(browserDeviceHeader)
+			if len(owner) != 1 || owner[0] != principal.UserID.String() || (len(device) > 0 && (len(device) != 1 || device[0] != principal.DeviceSessionID.String())) {
 				writeErrorCode(w, r, http.StatusConflict, "session_account_changed")
 				return
 			}
@@ -186,6 +233,9 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 			b.rejectAuth(w, r, err)
 			return
 		}
+		if audit, ok := r.Context().Value(ctxAuditUser).(*auditUser); ok {
+			audit.id = principal.UserID
+		}
 		switch {
 		case path == browserAuthPrefix+"me" && r.Method == http.MethodGet:
 			a, e := b.sessions.Account(r.Context(), principal)
@@ -193,6 +243,7 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				b.rejectAuth(w, r, e)
 				return
 			}
+			w.Header().Set(browserDeviceHeader, principal.DeviceSessionID.String())
 			writeJSON(w, http.StatusOK, accountResponse(a))
 		case path == browserAuthPrefix+"sessions" && r.Method == http.MethodGet:
 			var after uuid.UUID
@@ -207,9 +258,9 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				b.rejectAuth(w, r, e)
 				return
 			}
-			out := make([]browserDeviceResponse, 0, len(result))
+			out := make([]browsercontract.BrowserDeviceSession, 0, len(result))
 			for _, i := range result {
-				out = append(out, browserDeviceResponse(i))
+				out = append(out, browsercontract.BrowserDeviceSession{Id: i.ID, CreatedAt: i.CreatedAt, ExpiresAt: i.ExpiresAt, Persistent: i.Persistent})
 			}
 			writeJSON(w, http.StatusOK, out)
 		case path == browserAuthPrefix+"sessions" && r.Method == http.MethodDelete:

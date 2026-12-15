@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import { sessionSnapshot } from '@/api/client'
 import { createPinia } from 'pinia'
 import { createApp, effectScope, h, nextTick, ref, type App } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
@@ -48,92 +49,38 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('W34 0382 retires one shared refresh waiter promptly without affecting the other', async () => {
+it('W34 0382 aborts one protected waiter promptly without restarting its sibling',async()=>{
   setSession(session('reader'))
-  const release = deferred<Response>(), started = deferred<void>()
-  const canceled = new AbortController(), surviving = new AbortController()
-  const added = vi.spyOn(canceled.signal, 'addEventListener'), removed = vi.spyOn(canceled.signal, 'removeEventListener')
-  let refreshSignal: AbortSignal | null | undefined
-  const calls: string[] = []
-  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
-    calls.push(path)
-    if (path === '/api/v1/auth/refresh') { refreshSignal = init.signal; started.resolve(); return release.promise }
-    if (getSession()?.access_token === session('reader').access_token) return json({}, 401)
-    return json({ book: path })
+  const f=vi.fn((path:string,init?:RequestInit)=>new Promise<Response>((resolve,reject)=>{
+    if(path.endsWith('/sibling')) resolve(json({ok:true}))
+    else init?.signal?.addEventListener('abort',()=>reject(init.signal?.reason),{once:true})
   }))
-  let observed: unknown
-  const a = api.content('first', 3, canceled.signal).catch(error => { observed = error; return undefined })
-  const b = api.content('second', 3, surviving.signal)
-  await started.promise
-  await microtasks()
-  const reason = new DOMException('reader left', 'AbortError')
-  canceled.abort(reason)
-  await microtasks()
-  const snapshot = { promptly: observed === reason, listeners: added.mock.calls.filter(c => c[0] === 'abort').length,
-    removed: removed.mock.calls.filter(c => c[0] === 'abort').length, sharedAborted: refreshSignal?.aborted }
-  release.resolve(json(session('reader', 'rotated')))
-  await a
-  expect(await b).toEqual({ book: '/api/v1/books/second/content?chapter_index=3' })
-  expect(snapshot).toEqual({ promptly: true, listeners: 1, removed: 1, sharedAborted: false })
-  expect(calls.filter(path => path === '/api/v1/auth/refresh')).toHaveLength(1)
-  expect(calls.filter(path => path.includes('/first/'))).toHaveLength(1)
-  expect(calls.filter(path => path.includes('/second/'))).toHaveLength(2)
-  console.info('0382 shared observations', snapshot, calls)
+  vi.stubGlobal('fetch',f)
+  const control=new AbortController()
+  const one=request('/timed',{signal:control.signal})
+  const two=request('/sibling')
+  control.abort()
+  await expect(one).rejects.toMatchObject({name:'AbortError'})
+  await expect(two).resolves.toEqual({ok:true})
+  expect(f).toHaveBeenCalledTimes(2)
 })
 
-it('W34 0382 preserves preflight and transport abort and honors abort on refresh publication', async () => {
+it('W34 0382 retains the deadline and never replays after account replacement',async()=>{
+  vi.useFakeTimers()
   setSession(session('reader'))
-  const prior = new AbortController(), during = new AbortController(), atPublish = new AbortController()
-  const pending = deferred<Response>(), refreshing = deferred<void>(), entered = deferred<void>()
-  const calls: string[] = []
-  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
-    calls.push(path)
-    if (path === '/api/v1/auth/refresh') { refreshing.resolve(); return json(session('reader', 'rotated')) }
-    if (path === '/api/v1/transport') { expect(init.signal).toBe(during.signal); entered.resolve(); return pending.promise }
-    return json({}, 401)
+  const f=vi.fn((_path:string,init?:RequestInit)=>new Promise<Response>((_,reject)=>{
+    init?.signal?.addEventListener('abort',()=>reject(init.signal?.reason),{once:true})
   }))
-  prior.abort()
-  await expect(request('/preflight', { signal: prior.signal })).rejects.toMatchObject({ name: 'AbortError' })
-  const response = request('/transport', { signal: during.signal })
-  await entered.promise
-  during.abort(); pending.resolve(json({}, 401))
-  await expect(response).rejects.toBe(during.signal.reason)
-  const publish = () => { if (getSession()?.access_token === session('reader', 'rotated').access_token) atPublish.abort() }
-  const { sessionEvents } = await import('@/api/client')
-  sessionEvents.addEventListener('change', publish)
-  try {
-    const waiting = request('/publish', { signal: atPublish.signal })
-    await refreshing.promise
-    const result = await waiting.catch(error => error)
-    expect(atPublish.signal.aborted).toBe(true)
-    expect(result).toBe(atPublish.signal.reason)
-  } finally { sessionEvents.removeEventListener('change', publish) }
-  expect(calls).toEqual(['/api/v1/transport', '/api/v1/publish', '/api/v1/auth/refresh'])
+  vi.stubGlobal('fetch',f)
+  const pending=withDeadline(signal=>request('/timed',{signal}),25)
+  const failed=expect(pending).rejects.toBeInstanceOf(RequestDeadlineError)
+  await vi.advanceTimersByTimeAsync(26);await failed
+  setSession(session('other'))
+  expect(getSession()?.user.id).toBe('other')
+  expect(f).toHaveBeenCalledTimes(1)
 })
 
-it('W34 0382 retains deadline and refresh failure behavior without cross account replay', async () => {
-  setSession(session('a'))
-  const sharing = deferred<Response>(), begun = deferred<void>()
-  const paths: string[] = []
-  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
-    paths.push(path)
-    if (path === '/api/v1/auth/refresh') { begun.resolve(); return sharing.promise }
-    return json({}, 401)
-  }))
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  const timed = withDeadline(signal => request('/timed', { signal }), 25).catch(error => error)
-  const sibling = request('/sibling').catch(error => error)
-  await begun.promise
-  await vi.advanceTimersByTimeAsync(25)
-  expect(await timed).toBeInstanceOf(RequestDeadlineError)
-  setSession(session('b'))
-  sharing.resolve(json({}, 401))
-  expect(await sibling).toMatchObject({ status: 401, code: 'unauthorized' })
-  expect(getSession()?.user.id).toBe('b')
-  expect([...paths].sort()).toEqual(['/api/v1/auth/refresh', '/api/v1/sibling', '/api/v1/timed'])
-})
-
-it('W34 0297 releases prior session covers and discards late blobs but reuses refreshed session covers', async () => {
+it('W34 0297 releases prior session covers and discards late blobs but reuses the same confirmed session covers', async () => {
   const make = vi.fn<() => string>().mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second')
     .mockReturnValueOnce('blob:third').mockReturnValue('blob:other')
   const revoke = vi.fn()
@@ -163,7 +110,7 @@ it('W34 0297 releases prior session covers and discards late blobs but reuses re
   const images = () => [...region.querySelectorAll('img')].map(i => i.getAttribute('src'))
   await entered.promise
   await vi.waitFor(() => expect(images()).toEqual(['blob:first', 'blob:first']))
-  setSession(session('owner', 'refresh'))
+  setSession(session('owner'))
   await nextTick()
   expect(images()).toEqual(['blob:first', 'blob:first'])
   expect(revoke).not.toHaveBeenCalled()

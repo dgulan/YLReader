@@ -16,6 +16,7 @@ info:
     - 分页：`page` 从 1 起，`page_size` 默认 20、最大 100。
     - 时间：RFC 3339 UTC。
     - 幂等：部分创建类 POST 预留 `Idempotency-Key`；当前未启用 24h 强去重，防重取决于端点业务规则。
+    - 会话代际：登录与 me 响应的 X-YLReader-Session 是当前设备会话 UUID，不是凭据。主应用在后续请求携带该值；如提供且不再匹配，返回 409 session_account_changed。其他 API 调用方仍至少须携带 X-YLReader-Account。
     - 并发：进度写必须带 `If-Match: "<version>"`；书源/书籍写以请求体 `version` 做乐观锁。
 
     ## 错误模型
@@ -81,6 +82,9 @@ paths:
         '200':
           description: 同源 HTTPS 登录成功
           headers:
+            X-YLReader-Session:
+              description: 非秘密当前设备会话 UUID。
+              schema: { type: string, format: uuid }
             Set-Cookie:
               description: Secure、HttpOnly、SameSite=Lax、Path=/，不设 Domain。
               schema: { type: string }
@@ -90,6 +94,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: TLS、Origin 或 CSRF 闸门拒绝 }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { description: 会话存储暂不可用，非认证拒绝 }
   /auth/logout:
     post:
@@ -117,6 +122,10 @@ paths:
       responses:
         '200':
           description: 公开账号资料
+          headers:
+            X-YLReader-Session:
+              description: 非秘密当前设备会话 UUID。
+              schema: { type: string, format: uuid }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/User' }
@@ -1428,6 +1437,7 @@ components:
             - unauthorized
             - forbidden
             - not_found
+            - method_not_allowed
             - conflict
             - progress_conflict
             - session_account_changed

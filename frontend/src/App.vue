@@ -20,7 +20,7 @@ async function ensureLoginRoute() {
 watch(() => [user.signedIn, route.fullPath] as const, ([signedIn]) => {
   if (!signedIn && !isLoginRoute.value) void ensureLoginRoute()
 })
-async function logout() { await user.logout(); await ensureLoginRoute() }
+async function logout() { try { await user.logout() } catch { /* Login view surfaces unconfirmed receipt. */ } finally { await ensureLoginRoute() } }
 </script>
 <template>
   <header v-if="shell" class="site-header"><RouterLink class="brand" to="/bookshelf"><span class="brand-mark">阅</span> YLReader</RouterLink><nav aria-label="主导航"><RouterLink to="/bookshelf">书架</RouterLink><RouterLink to="/admin">书源</RouterLink><RouterLink to="/settings">设置</RouterLink></nav><div class="account"><span>{{ user.user?.display_name || user.user?.username }}</span><button class="text-button" aria-describedby="logout-retention" @click="logout">退出</button></div></header>

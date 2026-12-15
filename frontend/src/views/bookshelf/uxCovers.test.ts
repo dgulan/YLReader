@@ -53,7 +53,7 @@ it('prioritizes the three visible cards of a nine-book shelf without extra reque
   const fetcher=vi.fn(async (url:string,options:RequestInit) => {
     const i=Number(url.match(/\/books\/ux-(\d+)\/cover$/)?.[1])
     if(!Number.isInteger(i)) throw new Error('unexpected fixture URL')
-    expect(new Headers(options.headers).get('Authorization')).toMatch(/^Bearer fixture-/)
+    expect(new Headers(options.headers).get('X-YLReader-Session')).toMatch(/^fixture-/)
     ordered.push(i)
     return new Promise<Response>(finish => {
       expect(queue.has(i)).toBe(false)
@@ -92,7 +92,7 @@ it('prioritizes the three visible cards of a nine-book shelf without extra reque
     loadBookCover('fixture-shelf-a',source.id,source.cover_url),
   ])
   const afterDuplicate=fetcher.mock.calls.length
-  setSession(sess('fixture-shelf-a','fixture-new'))
+  setSession(sess('fixture-shelf-a','fixture-old'))
   await settled()
   const afterRefresh=fetcher.mock.calls.length
   app!.unmount(); app=undefined; host.remove()

@@ -163,6 +163,7 @@ func runVariant(v2 bool) error {
 
 	var authSvc *service.AuthService
 	var authV2 *api.BrowserAuth
+	var browserSessions *service.BrowserSessions
 	var seed func(context.Context, string, string) (bool, error)
 	if v2 {
 		keep := service.DefaultBrowserPersistenceDays
@@ -184,6 +185,7 @@ func runVariant(v2 bool) error {
 			return e
 		}
 		seed = browser.SeedAdmin
+		browserSessions = browser
 	} else {
 		authSvc = service.NewAuthService(pool, []byte(secret), service.DefaultAccessTTL, 30*24*time.Hour)
 		seed = authSvc.EnsureSeedUser
@@ -265,6 +267,19 @@ func runVariant(v2 bool) error {
 	// Notify 仅降低延迟；shutdownCtx 由信号驱动，退出时 30s 内等待在跑任务收尾。
 	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if browserSessions != nil {
+		pruneCtx, cancelPrune := context.WithCancel(shutdownCtx)
+		pruned := make(chan struct{})
+		go func() {
+			defer close(pruned)
+			browserSessions.RunPruning(pruneCtx, 5*time.Minute, func(err error) {
+				if err != nil {
+					log.Warn("browser session pruning failed")
+				}
+			})
+		}()
+		defer func() { cancelPrune(); <-pruned }()
+	}
 
 	tocSvc := service.NewTOCService(pool, ft, sb)
 	contentSvc := service.NewContentService(pool, ft, sb, contentCache, storageProvider, log)

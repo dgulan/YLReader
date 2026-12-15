@@ -735,7 +735,7 @@ export interface components {
          */
         Error: {
             /** @enum {string} */
-            code: "validation_error" | "unprocessable_entity" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "progress_conflict" | "session_account_changed" | "service_unavailable" | "source_disabled" | "precondition_required" | "unsupported_rule" | "rule_execution_failed" | "sandbox_output_limit" | "relocation_failed" | "payload_too_large" | "rate_limited" | "source_request_failed" | "response_too_large" | "redirect_limit" | "source_timeout" | "import_timeout" | "sandbox_timeout" | "unsafe_url" | "blocked_private_address" | "sandbox_panic" | "internal_error" | "no_matching_source" | "override_not_found";
+            code: "validation_error" | "unprocessable_entity" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "progress_conflict" | "session_account_changed" | "service_unavailable" | "source_disabled" | "precondition_required" | "unsupported_rule" | "rule_execution_failed" | "sandbox_output_limit" | "relocation_failed" | "payload_too_large" | "rate_limited" | "source_request_failed" | "response_too_large" | "redirect_limit" | "source_timeout" | "import_timeout" | "sandbox_timeout" | "unsafe_url" | "blocked_private_address" | "sandbox_panic" | "internal_error" | "no_matching_source" | "override_not_found";
             message: string;
             request_id?: string;
             details?: {
@@ -1559,6 +1559,8 @@ export interface operations {
             /** @description 同源 HTTPS 登录成功 */
             200: {
                 headers: {
+                    /** @description 非秘密当前设备会话 UUID。 */
+                    "X-YLReader-Session"?: string;
                     /** @description Secure、HttpOnly、SameSite=Lax、Path=/，不设 Domain。 */
                     "Set-Cookie"?: string;
                     [name: string]: unknown;
@@ -1576,6 +1578,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            429: components["responses"]["RateLimited"];
             /** @description 会话存储暂不可用，非认证拒绝 */
             503: {
                 headers: {
@@ -1636,6 +1639,8 @@ export interface operations {
             /** @description 公开账号资料 */
             200: {
                 headers: {
+                    /** @description 非秘密当前设备会话 UUID。 */
+                    "X-YLReader-Session"?: string;
                     [name: string]: unknown;
                 };
                 content: {

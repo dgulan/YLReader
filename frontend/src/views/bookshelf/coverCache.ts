@@ -1,4 +1,4 @@
-import { getSession, requestBookCover, sessionEvents } from '@/api/client'
+import { getSession, getSessionGeneration, requestBookCover, sessionEvents } from '@/api/client'
 
 type Entry = { owner: string; raw: string; base: string; controller: AbortController; url?: string; pending?: Promise<string> }
 const covers = new Map<string, Entry>()
@@ -50,9 +50,12 @@ function releaseCover(slot: string, entry: Entry) {
 }
 
 let sessionOwner = getSession()?.user.id
+let coverGeneration=getSessionGeneration()
 sessionEvents.addEventListener('change', () => {
   const nextOwner = getSession()?.user.id
-  if (nextOwner === sessionOwner) return
+  const nextGeneration=getSessionGeneration()
+  if (nextOwner === sessionOwner && nextGeneration===coverGeneration) return
+  coverGeneration=nextGeneration
   const previousOwner = sessionOwner
   sessionOwner = nextOwner
   for (const [slot, entry] of covers) {

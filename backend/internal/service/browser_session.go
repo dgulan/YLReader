@@ -256,3 +256,29 @@ func (a *BrowserSessions) Prune(ctx context.Context, batch int) (int64, error) {
 	tag, err := a.pool.Exec(ctx, "WITH old AS (SELECT id FROM public.browser_sessions WHERE expires_at<=statement_timestamp() OR (revoked_at IS NOT NULL AND revoked_at<=statement_timestamp()-interval '24 hours') ORDER BY expires_at,id LIMIT $1 FOR UPDATE SKIP LOCKED) DELETE FROM public.browser_sessions USING old WHERE browser_sessions.id=old.id", batch)
 	return tag.RowsAffected(), err
 }
+
+// RunPruning performs a bounded batch per tick and joins through ctx. A failed
+// cleanup never relaxes expiry or changes an authentication result.
+func (a *BrowserSessions) RunPruning(ctx context.Context, interval time.Duration, observe func(error)) {
+	if interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			q, cancel := context.WithTimeout(ctx, 3*time.Second)
+			_, err := a.Prune(q, 200)
+			cancel()
+			if ctx.Err() == nil && observe != nil {
+				observe(err)
+			}
+		}
+	}
+}

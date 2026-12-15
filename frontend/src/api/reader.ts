@@ -1,4 +1,4 @@
-import { request, requestJsonDocument, requestSearchStream, jsonBody, type Model } from './client'
+import { currentProfile, loginSession, request, requestJsonDocument, requestSearchStream, jsonBody, type Model } from './client'
 const id = encodeURIComponent
 export const api = {
   replaceRules: () => request<Model<'ReplaceRule'>[]>('/replace-rules'),
@@ -10,8 +10,8 @@ export const api = {
   cancelJob: (jobId: string) => request<void>(`/jobs/${id(jobId)}`, { method: 'DELETE' }),
   settings: (signal?: AbortSignal) => request<Model<'Settings'>>('/settings', { signal }),
   patchSettings: (patch: Model<'SettingsPatch'>, signal?: AbortSignal) => request<Model<'Settings'>>('/settings', { method: 'PATCH', ...jsonBody(patch), signal }),
-  login: (username: string, password: string) => request<Model<'TokensResponse'>>('/auth/login', { method: 'POST', ...jsonBody({ username, password }) }),
-  me: (signal?: AbortSignal) => request<Model<'User'>>('/auth/me', { signal }),
+  me: currentProfile,
+  login: loginSession,
   books: (page = 1, q = '', signal?: AbortSignal) => request<Model<'BookPage'>>(`/books?page=${page}&page_size=20&q=${id(q)}`, { signal }),
   book: (bookId: string, signal?: AbortSignal) => request<Model<'Book'>>(`/books/${id(bookId)}`, { signal }),
   updateBook: (bookId: string, data: Model<'BookUpdate'>) => request<Model<'Book'>>(`/books/${id(bookId)}`, { method: 'PATCH', ...jsonBody(data) }),

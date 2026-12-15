@@ -129,6 +129,15 @@ func (s *Server) handler(auth *BrowserAuth) http.Handler {
 	r.Use(RequestID)
 	r.Use(Logging(s.log))
 	r.Use(Recover(s.log))
+	if auth != nil {
+		r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+			writeErrorCode(w, req, http.StatusNotFound, "not_found")
+		})
+		r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+			writeErrorCode(w, req, http.StatusMethodNotAllowed, "method_not_allowed")
+		})
+	}
+
 	r.Group(func(protected chi.Router) {
 		if auth == nil {
 			protected.Use(s.AuthMiddleware)

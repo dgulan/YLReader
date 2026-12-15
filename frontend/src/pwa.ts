@@ -14,7 +14,7 @@ export function isCacheableShellURL(rawUrl: string, origin: string, method = 'GE
     return false
   }
   if (parsed.origin !== origin) return false
-  if (parsed.pathname.startsWith('/api/')) return false
+  if (parsed.pathname === '/api' || parsed.pathname.startsWith('/api/')) return false
   if (parsed.pathname === '/sw.js') return false
   return true
 }

@@ -22,7 +22,7 @@ function isCacheableShellRequest(request, origin) {
     return false
   }
   if (url.origin !== origin) return false
-  if (url.pathname.startsWith('/api/')) return false
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return false
   if (url.pathname === '/sw.js') return false
   return true
 }
@@ -31,7 +31,7 @@ function isCacheableResponse(response) {
   if (!response || !response.ok || response.status !== 200) return false
   if (response.type !== 'basic') return false
   const cc = (response.headers && response.headers.get('Cache-Control')) || ''
-  if (/\bno-store\b/i.test(cc)) return false
+  if (/\b(?:no-store|private)\b/i.test(cc)) return false
   if (response.headers && response.headers.has('Set-Cookie')) return false
   return true
 }

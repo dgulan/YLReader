@@ -288,7 +288,7 @@ describe('AUD-W31-01 mounted editor session boundaries', () => {
     await waitForOld()
     fill('书源名称', 'SYNTHETIC_DRAFT_A')
     fillDebug()
-    setSession(makeSession('owner-a', 'refresh'))
+    setSession(makeSession('owner-a', 's1'))
     await router.push('/admin')
     expect(router.currentRoute.value.name).toBe('source-editor')
     expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)

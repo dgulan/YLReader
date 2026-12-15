@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import { createPinia, disposePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { getSession, request, sessionEvents, setSession, type Model } from '@/api/client'
+import { sessionSnapshot, getSession, request, sessionEvents, setSession, type Model } from '@/api/client'
 import { bookKey, chapterContext, clearBookCache, db, getChapter, putChapter } from '@/db/chapters'
 import { useUser } from '@/stores/user'
 import { loadBookBootstrap } from '@/views/reader/bookBootstrap'
@@ -88,147 +88,37 @@ function stubStorage(method: 'setItem' | 'removeItem', key = storageKey) {
   }
 }
 
-it('W36 0276 rejects an old 401 after explicit same-account logout and login without replay', async () => {
+it('W36 0276 discards a late 401 and a late JSON body after a same-account fresh login',async()=>{
   setSession(session('fixture-old'))
-  const user = useUser(pinia)
-  const old = deferred<Response>()
-  const calls: Array<[string, string | null]> = []
-  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
-    calls.push([url, new Headers(init?.headers).get('Authorization')])
-    if (url.endsWith('/logout')) return empty()
-    if (url.endsWith('/login')) return json(session('fixture-new'))
-    if (calls.length === 1) return old.promise
-    return json({ accepted: true })
-  }))
-  const requestResult = request('/books', { method: 'POST' }).catch(error => error)
-  await user.logout()
-  expect(await user.login('fixture-user', 'fixture-password')).toBe(true)
-  old.resolve(unauthorized())
-  const error = await requestResult
-  expect.soft(error).toMatchObject({ status: 401, code: 'unauthorized' })
-  expect(calls).toEqual([
-    ['/api/v1/books', 'Bearer fixture-old'],
-    ['/api/v1/auth/logout', 'Bearer fixture-old'],
-    ['/api/v1/auth/login', null],
-  ])
-  expect(getSession()?.access_token).toBe('fixture-new')
-  expect(user.user?.id).toBe(owner)
-})
-
-it('W36 0276 keeps the replacement session when an old shared refresh completes', async () => {
-  setSession(session('fixture-old'))
-  const user = useUser(pinia)
-  const refreshStarted = deferred<void>()
-  const late = deferred<Response>()
-  const calls: Array<[string, string | null]> = []
-  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
-    const auth = new Headers(init?.headers).get('Authorization')
-    calls.push([url, auth])
-    if (url.endsWith('/refresh')) { refreshStarted.resolve(); return late.promise }
-    return auth === 'Bearer fixture-old' ? unauthorized() : json({ owner: 'replacement' })
-  }))
-  const results = Promise.allSettled([request('/books'), request('/sources')])
-  await refreshStarted.promise
-  setSession(null)
-  setSession(session('fixture-replacement'))
-  late.resolve(json(session('fixture-obsolete-rotation')))
-  expect.soft((await results).map(x => x.status)).toEqual(['rejected', 'rejected'])
-  expect(calls).toEqual([
-    ['/api/v1/books', 'Bearer fixture-old'], ['/api/v1/sources', 'Bearer fixture-old'], ['/api/v1/auth/refresh', null],
-  ])
-  expect(getSession()?.access_token).toBe('fixture-replacement')
-  expect(user.signedIn).toBe(true)
-})
-
-it('W36 0276 discards a replay body resolving after the logical session changes', async () => {
-  setSession(session('fixture-old'))
-  const reading = deferred<void>()
-  const body = deferred<unknown>()
-  const calls: Array<[string, string | null]> = []
-  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
-    const auth = new Headers(init?.headers).get('Authorization')
-    calls.push([url, auth])
-    if (url.endsWith('/refresh')) return json(session('fixture-rotated'))
-    if (auth === 'Bearer fixture-old') return unauthorized()
-    const response = json(null)
-    response.json = () => { reading.resolve(); return body.promise }
-    return response
-  }))
-  const pending = request('/books').catch(error => error)
-  await reading.promise
-  setSession(null)
+  const late=deferred<Response>(), decoding=deferred<void>(), data=deferred<unknown>()
+  const f=vi.fn((path:string)=>{
+    if(path.endsWith('/sources'))return late.promise
+    const r=json({});r.json=()=>{decoding.resolve();return data.promise};return r
+  })
+  vi.stubGlobal('fetch',f)
+  const first=request('/sources').catch(e=>e), second=request('/books').catch(e=>e)
+  await decoding.promise
   setSession(session('fixture-new'))
-  body.resolve({ obsolete: true })
-  expect(await pending).toMatchObject({ status: 401, code: 'unauthorized' })
-  expect(calls.map(x => x[1])).toEqual(['Bearer fixture-old', null, 'Bearer fixture-rotated'])
-  expect(getSession()?.access_token).toBe('fixture-new')
+  late.resolve(unauthorized());data.resolve({private:'old'})
+  for(const result of await Promise.all([first,second]))expect(result).toMatchObject({code:'stale_session_projection'})
+  expect(sessionSnapshot().device).toBe('fixture-new')
+  expect(f).toHaveBeenCalledTimes(2)
 })
 
-it('W36 0370 notifies local logout and clears only the existing owner scope when removal throws', async () => {
+it('W36 0370 keeps an unconfirmed logout locally fenced when session storage is unavailable',async()=>{
   setSession(session('fixture-old'))
-  const user = useUser(pinia)
-  const seen = notifications()
-  await db.books.bulkPut([
-    { key: bookKey(owner, activeBook), owner, book: book(), toc: toc('old') },
-    { key: bookKey(peer, activeBook), owner: peer, book: book(), toc: toc('peer') },
-  ])
-  stubStorage('removeItem')
-  const logout = vi.fn((_: string, _options?: RequestInit) => empty())
-  vi.stubGlobal('fetch', logout)
-  const result = await Promise.allSettled([user.logout()])
-  expect.soft(result[0]?.status).toBe('fulfilled')
-  expect.soft(getSession()).toBeNull()
-  expect.soft(user.signedIn).toBe(false)
-  expect.soft(seen).toEqual([undefined])
-  expect.soft(logout).toHaveBeenCalledTimes(1)
-  if (logout.mock.calls[0]) expect(new Headers(logout.mock.calls[0][1]?.headers).get('Authorization')).toBe('Bearer fixture-old')
-  expect.soft(await db.books.get(bookKey(owner, activeBook))).toBeUndefined()
-  expect((await db.books.get(bookKey(peer, activeBook)))?.toc.items[0]?.title).toBe('peer')
-  expect(sessionStorage.getItem(storageKey)).not.toBeNull()
-})
-
-it('W36 0370 notifies an invalidated session when the 401 removal fails', async () => {
-  setSession(session('fixture-old'))
-  const user = useUser(pinia)
-  const seen = notifications()
-  stubStorage('removeItem')
-  vi.stubGlobal('fetch', vi.fn(unauthorized))
-  const failure = await request('/auth/me', {}, false).catch(error => error)
-  expect.soft(failure).toMatchObject({ status: 401, code: 'unauthorized' })
-  expect.soft(seen).toEqual([undefined])
-  expect(getSession()).toBeNull()
+  stubStorage('setItem','ylreader-v2-pending-logout')
+  const seen=notifications()
+  const f=vi.fn().mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(empty())
+  vi.stubGlobal('fetch',f)
+  const user=useUser(pinia)
+  await expect(user.logout()).rejects.toThrow('offline')
+  expect(seen).toContain(undefined)
   expect(user.signedIn).toBe(false)
-})
-
-it('W36 0370 notifies failed login persistence without publishing a signed-in store', async () => {
-  const user = useUser(pinia)
-  const seen = notifications()
-  stubStorage('setItem')
-  vi.stubGlobal('fetch', vi.fn(() => json(session('fixture-new'))))
-  const result = await user.login('fixture-user', 'fixture-password').catch(error => error)
-  expect.soft(result).toBeInstanceOf(Error)
-  expect.soft(String(result)).not.toContain('synthetic storage detail')
-  expect.soft(seen).toEqual([undefined])
-  expect(user.signedIn).toBe(false)
-  expect(sessionStorage.getItem(storageKey)).toBeNull()
-})
-
-it('W36 0370 fails closed and notifies if rotated credentials cannot be stored', async () => {
-  setSession(session('fixture-old'))
-  const user = useUser(pinia)
-  const seen = notifications()
-  stubStorage('setItem')
-  const calls: string[] = []
-  vi.stubGlobal('fetch', vi.fn((url: string) => {
-    calls.push(url)
-    return url.endsWith('/refresh') ? json(session('fixture-rotated')) : unauthorized()
-  }))
-  const error = await request('/books').catch(failure => failure)
-  expect.soft(error).toMatchObject({ status: 401 })
-  expect.soft(seen).toEqual([undefined])
-  expect.soft(getSession()).toBeNull()
-  expect.soft(user.signedIn).toBe(false)
-  expect(calls).toEqual(['/api/v1/books', '/api/v1/auth/refresh'])
+  await expect(request('/books')).rejects.toMatchObject({code:'account_not_confirmed'})
+  await user.logout()
+  expect(sessionSnapshot().state).toBe('signed-out')
+  expect(f).toHaveBeenCalledTimes(2)
 })
 
 function releaseChapter(id: string, who: string, payload: Promise<Model<'ChapterContent'>>, didQueue?: () => void) {
@@ -303,16 +193,14 @@ it('W36 0282 fences an old chapter queued before a real book clear and a late TO
   expect((await db.jobs.get(bookKey(owner, otherBook)))?.job.id).toBe('existing-job')
 })
 
-it('W36 controls chapter and TOC writes through a normal same-session token refresh', async () => {
+it('W36 controls chapter and TOC writes during ordinary reads with the same session', async () => {
   setSession(session('fixture-old'))
   const staged = deferred<Model<'ChapterContent'>>()
   const directory = deferred<Model<'ChapterList'>>()
   const reading = releaseChapter(activeBook, owner, staged.promise)
   const opening = releaseBook(activeBook, owner, directory.promise)
-  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => url.endsWith('/refresh')
-    ? json(session('fixture-rotated'))
-    : new Headers(init?.headers).get('Authorization') === 'Bearer fixture-old' ? unauthorized() : json({ ok: true })))
-  await expect(request('/auth/me')).resolves.toEqual({ ok: true })
+  vi.stubGlobal('fetch',vi.fn(async()=>json({ok:true})))
+  await expect(request('/books')).resolves.toEqual({ok:true})
   staged.resolve(chapter('legitimate chapter'))
   directory.resolve(toc('legitimate TOC'))
   await reading

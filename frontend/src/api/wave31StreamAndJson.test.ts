@@ -1,3 +1,4 @@
+import { sessionSnapshot } from '@/api/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, errorText, getSession, request, requestBookCover, setSession, type Model } from './client'
 import { api } from './reader'
@@ -215,6 +216,6 @@ describe('CF-0383 normal 2xx non-JSON parsing', () => {
     expect(cover.size).toBe(4)
     expect(new Uint8Array(await cover.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]))
     await expect(request('/sources')).rejects.toMatchObject({ status: 403, code: 'forbidden' })
-    expect(getSession()?.access_token).toBe('tok-1')
+    expect(sessionSnapshot().device).toBe('tok-1')
   })
 })

@@ -18,7 +18,9 @@ onMounted(() => { void account.load() })
 async function reset() { try { await ElMessageBox.confirm('恢复默认主题和字号？其他设置保持原样。', '恢复阅读默认设置', { confirmButtonText: '恢复默认', cancelButtonText: '取消', type: 'warning' }); config.restoreDefaults() } catch { /* Canceled. */ } }
 </script>
 <template>
-  <main class="page-width"><div class="page-heading"><div><span class="eyebrow">舒适阅读，从这里开始</span><h1>阅读设置<span class="heading-dot">.</span></h1><p class="muted">主题和字号按账户保存。书卷主题仅在本机保存，其他主题和字号自动同步。</p></div></div>
+  <main class="page-width">
+    <RouterLink to="/settings/sessions">登录设备管理</RouterLink>
+<div class="page-heading"><div><span class="eyebrow">舒适阅读，从这里开始</span><h1>阅读设置<span class="heading-dot">.</span></h1><p class="muted">主题和字号按账户保存。书卷主题仅在本机保存，其他主题和字号自动同步。</p></div></div>
     <p><RouterLink to="/settings/replace-rules">管理替换净化规则 →</RouterLink></p>
     <section class="surface" aria-label="当前账户信息">
       <div class="section-heading"><h2>当前账户</h2><ElButton :loading="account.loading.value" @click="account.load">刷新账户信息</ElButton></div>
@@ -27,7 +29,6 @@ async function reset() { try { await ElMessageBox.confirm('恢复默认主题和
         <ElDescriptionsItem label="用户名">{{ account.profile.value.username }}</ElDescriptionsItem>
         <ElDescriptionsItem label="显示名">{{ account.profile.value.display_name || '—' }}</ElDescriptionsItem>
         <ElDescriptionsItem label="角色">{{ account.profile.value.role === 'admin' ? '管理员' : '普通用户' }}</ElDescriptionsItem>
-        <ElDescriptionsItem label="令牌版本">v{{ account.profile.value.token_version }}</ElDescriptionsItem>
         <ElDescriptionsItem label="创建时间">{{ formatTime(account.profile.value.created_at) }}</ElDescriptionsItem>
         <ElDescriptionsItem label="最近登录">{{ formatTime(account.profile.value.last_login_at) }}</ElDescriptionsItem>
       </ElDescriptions>

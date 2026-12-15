@@ -3,7 +3,7 @@ import { createPinia } from 'pinia'
 import { createApp, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
-import { getSession, setSession, type Model } from '@/api/client'
+import { sessionSnapshot, getSession, setSession, type Model } from '@/api/client'
 import { api } from '@/api/reader'
 import LoginView from '@/views/admin/LoginView.vue'
 import { useReaderConfig } from './readerConfig'
@@ -14,7 +14,7 @@ const credentials = (id: string): Model<'TokensResponse'> => ({
   user: { id, username: id, role: 'user', token_version: 1, created_at: '2026-11-12T00:00:00Z' },
 })
 const disposals: Array<() => void> = []
-afterEach(() => { for (const dispose of disposals.splice(0).reverse()) dispose(); setSession(null) })
+afterEach(() => { for (const dispose of disposals.splice(0).reverse()) dispose(); setSession(null); vi.unstubAllGlobals() })
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (reason: unknown) => void
   const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail })
@@ -61,9 +61,9 @@ it.each(['GET', 'PATCH'] as const)('CF-0288 aborts an owned %s and discards late
 })
 
 it.each(['success', 'failure'] as const)('CF-0371 ignores late login %s at the real form', async outcome => {
-  const first = deferred<Model<'TokensResponse'>>()
-  const second = deferred<Model<'TokensResponse'>>()
-  const login = vi.spyOn(api, 'login').mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  const first=deferred<Response>(),second=deferred<Response>()
+  const login=vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+  vi.stubGlobal('fetch',login)
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/login', component: LoginView },
     { path: '/bookshelf', component: { render: () => h('p', 'bookshelf') } },
@@ -89,16 +89,16 @@ it.each(['success', 'failure'] as const)('CF-0371 ignores late login %s at the r
   submit()
   await assign('用户名', 'b')
   submit()
-  expect(login).toHaveBeenCalledTimes(2)
-  second.resolve(credentials('b'))
+  await vi.waitFor(()=>expect(login).toHaveBeenCalledTimes(1))
+  if(outcome==='success') first.resolve(new Response(JSON.stringify(credentials('a').user)))
+  else first.reject(new Error('late failure'))
+  await vi.waitFor(()=>expect(login).toHaveBeenCalledTimes(2))
+  second.resolve(new Response(JSON.stringify(credentials('b').user),{headers:{'X-YLReader-Session':'device-b'}}))
   await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/bookshelf'))
   await router.push('/elsewhere')
-  if (outcome === 'success') first.resolve(credentials('a'))
-  else first.reject(new Error('late failure'))
-  await first.promise.catch(() => undefined)
   await nextTick()
   await new Promise(resolve => setTimeout(resolve, 0))
-  expect(getSession()?.access_token).toBe('b')
+  expect(sessionSnapshot().device).toBe('device-b')
   expect(useUser(pinia).user?.id).toBe('b')
   expect(router.currentRoute.value.path).toBe('/elsewhere')
 })
@@ -107,12 +107,14 @@ it.each(['logout', 'reset'] as const)('CF-0371 invalidates a pending login on %s
   setSession(null)
   const store = useUser(createPinia())
   disposals.push(() => store.$dispose())
-  const result = deferred<Model<'TokensResponse'>>()
-  vi.spyOn(api, 'login').mockReturnValue(result.promise)
-  const login = store.login('old', 'fixture')
-  if (reset === 'logout') await store.logout()
-  else setSession(null)
-  result.resolve(credentials('old'))
+  const result=deferred<Response>()
+  const fetcher=vi.fn().mockReturnValueOnce(result.promise).mockResolvedValueOnce(new Response(null,{status:204}))
+  vi.stubGlobal('fetch',fetcher)
+  const login=store.login('old','fixture')
+  await vi.waitFor(()=>expect(fetcher).toHaveBeenCalledTimes(1))
+  const pending=reset==='logout'?store.logout():Promise.resolve(setSession(null))
+  result.resolve(new Response(JSON.stringify(credentials('old').user),{headers:{'X-YLReader-Session':'device-old'}}))
+  await pending
   await login
   expect(getSession()).toBeNull()
   expect(store.signedIn).toBe(false)
