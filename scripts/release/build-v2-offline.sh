@@ -74,13 +74,15 @@ cp "$T/bin/sandboxworker" "$E/context-worker/"
 cp -r "$T/frontend/dist" "$E/context-app/dist"
 # CA is copied from the already qualified R3 runtime image, pinned by exact config ID.
 container=$(docker create --pull never --network none --label org.ylreader.case=e01-local-build "$E01_CA_PARENT_ID")
-docker cp "$container:/etc/ssl/certs/ca-certificates.crt" "$E/context-app/ca-certificates.crt"
+install -d -m0755 "$E/context-app/trust/ssl/certs"
+docker cp "$container:/etc/ssl/certs/ca-certificates.crt" "$E/context-app/trust/ssl/certs/ca-certificates.crt"
 docker rm "$container" >>"$E/evidence/cleanup.txt";container=
 # DB helper mount consumes standard Unix bits; runtime public files are deliberately readable/executable.
 find "$E/context-app" -type d -exec chmod 0555 {} +
 find "$E/context-app/dist" -type f -exec chmod 0444 {} +
 chmod 0555 "$E/context-app/"{yreader,migrator,backup} "$E/context-worker/sandboxworker"
-chmod 0444 "$E/context-app/ca-certificates.crt"
+chmod 0444 "$E/context-app/trust/ssl/certs/ca-certificates.crt"
+chmod 0755 "$E/context-app/trust" "$E/context-app/trust/ssl" "$E/context-app/trust/ssl/certs"
 chmod 0700 "$E/context-app"
 cp scripts/release/Dockerfile.v2.app "$E/context-app/Dockerfile"
 cp scripts/release/Dockerfile.v2.worker "$E/context-worker/Dockerfile"
