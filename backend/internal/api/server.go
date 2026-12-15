@@ -111,25 +111,57 @@ func NewServer(d Deps) *Server {
 // Handler 组装公开 HTTP 中间件与路由：受保护探针与 /api/v1 OpenAPI 路由。
 // /metrics 与 /debug/pprof 不再挂载到公开路由，由 OpsHandler 仅在回环/内网地址暴露。
 func (s *Server) Handler() http.Handler {
+	return s.handler(nil)
+}
+
+// BrowserHandler mounts the existing product routes behind the v2 browser
+// boundary only. This does not select an authentication mode per request.
+func (s *Server) BrowserHandler(auth *BrowserAuth) http.Handler {
+	if auth == nil {
+		panic("v2 browser auth is required")
+	}
+	return s.handler(auth)
+}
+
+func (s *Server) handler(auth *BrowserAuth) http.Handler {
 	r := chi.NewRouter()
 	r.Use(securityHeaders)
 	r.Use(RequestID)
 	r.Use(Logging(s.log))
 	r.Use(Recover(s.log))
-
 	r.Group(func(protected chi.Router) {
-		protected.Use(s.AuthMiddleware)
+		if auth == nil {
+			protected.Use(s.AuthMiddleware)
+		} else {
+			protected.Use(func(next http.Handler) http.Handler {
+				guard := auth.Handler(next)
+				return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					switch req.Method + " " + req.URL.Path {
+					case "GET /healthz", "GET /readyz", "GET /api/v1/healthz", "GET /api/v1/readyz":
+						next.ServeHTTP(w, req)
+					default:
+						guard.ServeHTTP(w, req)
+					}
+				})
+			})
+		}
 		protected.Use(IdempotencyKeyValidation(s.log))
+		if auth != nil {
+			// These operations do not exist in the frozen v1 contract. Their
+			// implementation lives only in the cookie auth boundary.
+			unreachable := func(w http.ResponseWriter, req *http.Request) {
+				writeErrorCode(w, req, http.StatusNotFound, "not_found")
+			}
+			protected.Get("/api/v1/auth/sessions", unreachable)
+			protected.Delete("/api/v1/auth/sessions", unreachable)
+			protected.Delete("/api/v1/auth/sessions/{deviceSessionId}", unreachable)
+		}
 
-		// 容器编排探针（docker-compose / k8s 用根路径）。
 		protected.Get("/healthz", s.Healthz)
 		protected.Get("/readyz", s.Readyz)
-
 		HandlerWithOptions(s, ChiServerOptions{
 			BaseURL:    "/api/v1",
 			BaseRouter: protected,
-			// 缺失 If-Match（PUT /books/{id}/progress）按契约返回 428 precondition_required，
-			// 其余参数绑定错误统一 400 validation_error。
 			ErrorHandlerFunc: func(w http.ResponseWriter, req *http.Request, err error) {
 				var headerErr *RequiredHeaderError
 				if errors.As(err, &headerErr) && strings.EqualFold(headerErr.ParamName, "If-Match") {
@@ -139,12 +171,8 @@ func (s *Server) Handler() http.Handler {
 				writeErrorCode(w, req, http.StatusBadRequest, "validation_error")
 			},
 		})
-
-		// 封面同源代理不在冻结的 OpenAPI 操作集内：作为受保护资源路由直接挂载，
-		// 避免为防盗链改动 docs/openapi.yaml 与生成代码。
 		protected.Get("/api/v1/books/{bookId}/cover", s.BookCover)
 	})
-
 	return r
 }
 

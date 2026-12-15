@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"yreader/backend/internal/api"
 	"yreader/backend/internal/engine/fetcher"
 	"yreader/backend/internal/engine/sandbox"
+	"yreader/backend/internal/migration"
 	"yreader/backend/internal/pkg/cache"
 	"yreader/backend/internal/pkg/crypto"
 	"yreader/backend/internal/pkg/storage"
@@ -32,12 +35,26 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	var err error
+	switch {
+	case len(os.Args) == 1:
+		err = run()
+	case len(os.Args) == 2 && os.Args[1] == "--browser-v2":
+		err = runVariant(true)
+	default:
+		fmt.Fprintln(os.Stderr, "usage: server [--browser-v2]")
+		os.Exit(2)
+	}
+	if err != nil {
 		os.Exit(1)
 	}
 }
 
-func run() error {
+// run is the unchanged v1 deployment family for the historical artifacts.
+// The v2 entry selects only cookie auth; a failed v2 startup never falls back.
+func run() error { return runVariant(false) }
+
+func runVariant(v2 bool) error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	importTimeout, err := parseImportTimeout(os.Getenv("LOCAL_IMPORT_TIMEOUT"))
 	if err != nil {
@@ -54,20 +71,31 @@ func run() error {
 		return err
 	}
 	env := strings.TrimSpace(os.Getenv("ENVIRONMENT"))
-	secret := os.Getenv("JWT_SECRET")
-	if err := validateJWTSecret(secret, env); err != nil {
-		log.Error("invalid JWT_SECRET", "error", err)
-		return err
-	}
-	if len(secret) == 0 {
-		ephemeral := make([]byte, 32)
-		if _, err := rand.Read(ephemeral); err != nil {
-			log.Error("generate development JWT_SECRET", "error", err)
+	var secret string
+	var tlsPair tls.Certificate
+	if v2 {
+		tlsPair, err = tls.LoadX509KeyPair(os.Getenv("YLREADER_V2_TLS_CERT"), os.Getenv("YLREADER_V2_TLS_KEY"))
+		if err != nil {
+			log.Error("v2 local HTTPS certificate or key unavailable")
+			return errors.New("v2 HTTPS certificate is required")
+		}
+	} else {
+		secret = os.Getenv("JWT_SECRET")
+		if err := validateJWTSecret(secret, env); err != nil {
+			log.Error("invalid JWT_SECRET", "error", err)
 			return err
 		}
-		secret = base64.RawStdEncoding.EncodeToString(ephemeral)
-		log.Warn("JWT_SECRET not set; using ephemeral development secret")
+		if len(secret) == 0 {
+			ephemeral := make([]byte, 32)
+			if _, err := rand.Read(ephemeral); err != nil {
+				log.Error("generate development JWT_SECRET", "error", err)
+				return err
+			}
+			secret = base64.RawStdEncoding.EncodeToString(ephemeral)
+			log.Warn("JWT_SECRET not set; using ephemeral development secret")
+		}
 	}
+
 	storageDir := strings.TrimSpace(os.Getenv("STORAGE_DIR"))
 	sockets := strings.TrimSpace(os.Getenv("YREADER_SANDBOX_SOCKETS"))
 	if err := validateRuntimeEnv(env, storageDir, sockets); err != nil {
@@ -96,8 +124,19 @@ func run() error {
 		return err
 	}
 	dbCancel()
+	checkSchema := func(c context.Context) error { return repository.CheckSchema(c, pool) }
+	if v2 {
+		checkSchema = func(c context.Context) error {
+			var app bool
+			if e := pool.QueryRow(c, "SELECT current_user=session_user AND current_user='ylreader_app' AND NOT pg_catalog.has_schema_privilege(current_user,'public','CREATE')").Scan(&app); e != nil || !app {
+				return errors.New("v2 runtime requires the dedicated low-privilege app role")
+			}
+			_, e := migration.CheckV2(c, pool)
+			return e
+		}
+	}
 	schemaCtx, schemaCancel := context.WithTimeout(ctx, 5*time.Second)
-	err = repository.CheckSchema(schemaCtx, pool)
+	err = checkSchema(schemaCtx)
 	schemaCancel()
 	if err != nil {
 		log.Error("database schema is not ready; migration required", "error", err)
@@ -122,12 +161,38 @@ func run() error {
 		return err
 	}
 
-	authSvc := service.NewAuthService(pool, []byte(secret), service.DefaultAccessTTL, 30*24*time.Hour)
+	var authSvc *service.AuthService
+	var authV2 *api.BrowserAuth
+	var seed func(context.Context, string, string) (bool, error)
+	if v2 {
+		keep := service.DefaultBrowserPersistenceDays
+		if raw := os.Getenv("YLREADER_V2_REMEMBER_DAYS"); raw != "" {
+			keep, err = strconv.Atoi(raw)
+			if err != nil {
+				log.Error("invalid v2 session retention")
+				return err
+			}
+		}
+		browser, e := service.NewBrowserSessions(pool, keep)
+		if e != nil {
+			log.Error("invalid v2 browser session configuration")
+			return e
+		}
+		authV2, e = api.NewBrowserAuth(browser, os.Getenv("YLREADER_V2_ORIGIN"))
+		if e != nil {
+			log.Error("invalid v2 browser origin")
+			return e
+		}
+		seed = browser.SeedAdmin
+	} else {
+		authSvc = service.NewAuthService(pool, []byte(secret), service.DefaultAccessTTL, 30*24*time.Hour)
+		seed = authSvc.EnsureSeedUser
+	}
 
 	seedUser := strings.TrimSpace(os.Getenv("SEED_USERNAME"))
 	seedPass := os.Getenv("SEED_PASSWORD")
 	if seedUser != "" && seedPass != "" {
-		created, err := authSvc.EnsureSeedUser(ctx, seedUser, seedPass)
+		created, err := seed(ctx, seedUser, seedPass)
 		if err != nil {
 			log.Error("seed user", "error", err)
 			return err
@@ -238,7 +303,7 @@ func run() error {
 		DBPing:        func(c context.Context) error { return pool.Ping(c) },
 		RedisPing:     redisPing,
 		SandboxPing:   sandboxPing,
-		SchemaPing:    func(c context.Context) error { return repository.CheckSchema(c, pool) },
+		SchemaPing:    checkSchema,
 		Log:           log,
 	})
 
@@ -262,6 +327,12 @@ func run() error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	if v2 {
+		httpSrv.Addr = "127.0.0.1:" + port
+		httpSrv.Handler = srv.BrowserHandler(authV2)
+		httpSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{tlsPair}}
+	}
+
 	srvCtx, srvCancel := context.WithCancel(shutdownCtx)
 	defer srvCancel()
 	opsErrCh := make(chan error, 1)
@@ -274,7 +345,12 @@ func run() error {
 	}()
 
 	log.Info("yreader backend listening", "port", port, "ops_addr", opsAddr)
-	mainErr := serveUntilCanceled(srvCtx, httpSrv)
+	var mainErr error
+	if v2 {
+		mainErr = serveUntilCanceledWith(srvCtx, httpSrv, func() error { return httpSrv.ListenAndServeTLS("", "") })
+	} else {
+		mainErr = serveUntilCanceled(srvCtx, httpSrv)
+	}
 	srvCancel()
 	opsErr := <-opsErrCh
 	if mainErr != nil {
@@ -290,8 +366,12 @@ func run() error {
 
 // Wait for Shutdown to finish draining requests before releasing service dependencies.
 func serveUntilCanceled(ctx context.Context, srv *http.Server) error {
+	return serveUntilCanceledWith(ctx, srv, srv.ListenAndServe)
+}
+
+func serveUntilCanceledWith(ctx context.Context, srv *http.Server, serve func() error) error {
 	done := make(chan error, 1)
-	go func() { done <- srv.ListenAndServe() }()
+	go func() { done <- serve() }()
 	select {
 	case err := <-done:
 		if errors.Is(err, http.ErrServerClosed) {

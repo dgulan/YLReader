@@ -1,0 +1,245 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"yreader/backend/internal/service"
+)
+
+const browserCookieName = "__Host-ylreader_sid"
+const browserCSRFHeader = "X-YLReader-CSRF"
+const browserAccountHeader = "X-YLReader-Account"
+const browserAuthPrefix = "/api/v1/auth/"
+
+// BrowserAuth is the v2, same-origin HTTPS boundary. Until the v2
+// startup/route/contract cutover is performed, it is not the legacy server's
+// authentication middleware. It never accepts bearer or query credentials.
+type BrowserAuth struct {
+	sessions *service.BrowserSessions
+	origin   string
+	host     string
+}
+
+func NewBrowserAuth(sessions *service.BrowserSessions, origin string) (*BrowserAuth, error) {
+	o, err := url.Parse(origin)
+	if sessions == nil || err != nil || o.Scheme != "https" || o.Host == "" || o.User != nil || o.Path != "" || o.RawQuery != "" || o.ForceQuery || o.Fragment != "" || "https://"+o.Host != origin {
+		return nil, errors.New("browser auth requires an exact configured HTTPS origin")
+	}
+	return &BrowserAuth{sessions: sessions, origin: origin, host: o.Host}, nil
+}
+
+func requestBrowserSecret(r *http.Request) string {
+	var value string
+	n := 0
+	for _, c := range r.CookiesNamed(browserCookieName) {
+		n++
+		value = c.Value
+	}
+	if n != 1 {
+		return ""
+	}
+	return value
+}
+
+func (b *BrowserAuth) sameOriginWrite(r *http.Request) bool {
+	header := r.Header.Values(browserCSRFHeader)
+	if len(header) != 1 || header[0] != "1" {
+		return false
+	}
+	if fetch := r.Header.Values("Sec-Fetch-Site"); len(fetch) > 0 && (len(fetch) != 1 || fetch[0] != "same-origin") {
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	if len(origins) > 0 {
+		return len(origins) == 1 && origins[0] == b.origin
+	}
+	ref := r.Header.Values("Referer")
+	if len(ref) != 1 {
+		return false
+	}
+	u, err := url.Parse(ref[0])
+	return err == nil && u.User == nil && u.Scheme == "https" && u.Host == b.host && u.Opaque == ""
+}
+
+func browserUnsafe(method string) bool {
+	return method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
+}
+
+func (b *BrowserAuth) rejectAuth(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, service.ErrUnauthorized) || errors.Is(err, service.ErrInvalidCredentials) {
+		writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	// Database/unexpected errors are not a credential rejection. Do not log
+	// session secrets, underlying query text or submitted payloads here.
+	writeErrorCode(w, r, http.StatusServiceUnavailable, "service_unavailable")
+}
+
+func setBrowserCookie(w http.ResponseWriter, s string, info service.BrowserSessionInfo) {
+	c := http.Cookie{Name: browserCookieName, Value: s, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}
+	if info.Persistent {
+		c.Expires = info.ExpiresAt
+		c.MaxAge = max(1, int(time.Until(info.ExpiresAt)/time.Second))
+	}
+	http.SetCookie(w, &c)
+}
+
+func clearBrowserCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{Name: browserCookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(1, 0)})
+}
+
+type browserLoginPayload struct {
+	Username string
+	Password string
+	Remember bool
+}
+
+type browserAccountResponse struct {
+	ID          uuid.UUID  `json:"id"`
+	Username    string     `json:"username"`
+	Role        string     `json:"role"`
+	DisplayName *string    `json:"display_name,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
+}
+
+type browserDeviceResponse struct {
+	ID         uuid.UUID `json:"id"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	Persistent bool      `json:"persistent"`
+}
+
+func accountResponse(a service.BrowserAccount) browserAccountResponse {
+	return browserAccountResponse{ID: a.ID, Username: a.Username, Role: a.Role, DisplayName: a.DisplayName, CreatedAt: a.CreatedAt, LastLoginAt: a.LastLoginAt}
+}
+
+// Handler meters all protected writes before reading the body, even login.
+// next must be a v2 product router (no other auth middleware). Public
+// health routes may be mounted outside this boundary, never arbitrary API routes.
+func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		// No trust in client forwarding headers; terminate TLS here until
+		// a separately constrained reverse-proxy topology is wired and tested.
+		if r.TLS == nil || r.Host != b.host {
+			writeErrorCode(w, r, http.StatusForbidden, "forbidden")
+			return
+		}
+		if browserUnsafe(r.Method) && !b.sameOriginWrite(r) {
+			writeErrorCode(w, r, http.StatusForbidden, "forbidden")
+			return
+		}
+		path := r.URL.Path
+		if path == browserAuthPrefix+"login" && r.Method == http.MethodPost {
+			var req browserLoginPayload
+			if err := decodeJSON(w, r, &req, "username", "password"); err != nil {
+				writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+				return
+			}
+			u, i, secret, err := b.sessions.Login(r.Context(), req.Username, req.Password, req.Remember)
+			if err != nil {
+				b.rejectAuth(w, r, err)
+				return
+			}
+			setBrowserCookie(w, secret, i)
+			writeJSON(w, http.StatusOK, accountResponse(u))
+			return
+		}
+		if path == browserAuthPrefix+"refresh" {
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+			return
+		}
+		principal, err := b.sessions.Authenticate(r.Context(), requestBrowserSecret(r))
+		// The non-secret expected owner fences stale tabs when another tab
+		// replaces the shared cookie. /auth/me alone can discover a new owner.
+		if err == nil && (path != browserAuthPrefix+"me" || r.Method != http.MethodGet) {
+			owner := r.Header.Values(browserAccountHeader)
+			if len(owner) != 1 || owner[0] != principal.UserID.String() {
+				writeErrorCode(w, r, http.StatusConflict, "session_account_changed")
+				return
+			}
+		}
+		if path == browserAuthPrefix+"logout" && r.Method == http.MethodPost {
+			if errors.Is(err, service.ErrUnauthorized) {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if err == nil {
+				err = b.sessions.Revoke(r.Context(), principal, principal.DeviceSessionID)
+			}
+			if err != nil {
+				b.rejectAuth(w, r, err)
+				return
+			}
+			clearBrowserCookie(w)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if err != nil {
+			b.rejectAuth(w, r, err)
+			return
+		}
+		switch {
+		case path == browserAuthPrefix+"me" && r.Method == http.MethodGet:
+			a, e := b.sessions.Account(r.Context(), principal)
+			if e != nil {
+				b.rejectAuth(w, r, e)
+				return
+			}
+			writeJSON(w, http.StatusOK, accountResponse(a))
+		case path == browserAuthPrefix+"sessions" && r.Method == http.MethodGet:
+			var after uuid.UUID
+			if arg := r.URL.Query().Get("after"); arg != "" {
+				if after, err = uuid.Parse(arg); err != nil {
+					writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+					return
+				}
+			}
+			result, e := b.sessions.List(r.Context(), principal, after)
+			if e != nil {
+				b.rejectAuth(w, r, e)
+				return
+			}
+			out := make([]browserDeviceResponse, 0, len(result))
+			for _, i := range result {
+				out = append(out, browserDeviceResponse(i))
+			}
+			writeJSON(w, http.StatusOK, out)
+		case path == browserAuthPrefix+"sessions" && r.Method == http.MethodDelete:
+			if err = b.sessions.RevokeAll(r.Context(), principal); err != nil {
+				b.rejectAuth(w, r, err)
+				return
+			}
+			clearBrowserCookie(w)
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasPrefix(path, browserAuthPrefix+"sessions/") && r.Method == http.MethodDelete:
+			id, e := uuid.Parse(strings.TrimPrefix(path, browserAuthPrefix+"sessions/"))
+			if e != nil {
+				writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+				return
+			}
+			if e = b.sessions.Revoke(r.Context(), principal, id); e != nil {
+				b.rejectAuth(w, r, e)
+				return
+			}
+			if id == principal.DeviceSessionID {
+				clearBrowserCookie(w)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case strings.HasPrefix(path, browserAuthPrefix):
+			writeErrorCode(w, r, http.StatusNotFound, "not_found")
+		default:
+			if audit, ok := r.Context().Value(ctxAuditUser).(*auditUser); ok {
+				audit.id = principal.UserID
+			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxUserID, principal.UserID)))
+		}
+	})
+}
