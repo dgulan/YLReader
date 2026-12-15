@@ -55,6 +55,8 @@ type wave08DB struct {
 	beginErr           error
 	begins, commits    int
 	overrideWrites     int
+	overridePreflight  int
+	overrideLocked     int
 	jobResult          map[string]any
 	jobClaim           repository.JobClaim
 	locked             bool
@@ -150,8 +152,16 @@ func (db *wave08DB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 	case strings.Contains(sql, "SELECT COALESCE((") && strings.Contains(sql, "FROM chapters"):
 		return legacyMatchRow(func(d ...any) error { *d[0].(*string) = ""; return nil })
 	case strings.Contains(sql, "AND c.chapter_index = $4"):
-		if !db.locked || args[0] != db.user || args[1] != db.book || args[2] != db.active {
-			db.t.Fatalf("override read did not validate the locked active catalogue")
+		if args[0] != db.user || args[1] != db.book || args[2] != db.active {
+			db.t.Fatal("override read did not validate the scoped active catalogue")
+		}
+		if db.locked {
+			db.overrideLocked++
+		} else {
+			if db.begins != 0 {
+				db.t.Fatal("override recheck ran without the book lock")
+			}
+			db.overridePreflight++
 		}
 		index := args[3].(int32)
 		if !slices.Contains(db.indexes, index) {
@@ -159,6 +169,9 @@ func (db *wave08DB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 		}
 		return legacyMatchRow(func(d ...any) error { *d[3].(**int32) = &index; return nil })
 	case strings.Contains(sql, "INSERT INTO chapter_source_overrides"):
+		if !db.locked || db.overrideLocked != 1 {
+			db.t.Fatal("override persistence must follow the locked catalogue recheck")
+		}
 		db.overrideWrites++
 		return legacyMatchRow(func(d ...any) error {
 			*d[0].(*uuid.UUID), *d[1].(*repository.OverrideStatus) = uuid.New(), repository.OverrideStatusActive
