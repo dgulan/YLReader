@@ -324,6 +324,15 @@ func v2Capture(ctx context.Context, c *pgx.Conn, tx pgx.Tx, p *v2Payload, ring *
 		return e
 	}
 	for _, t := range v2Tables {
+		if p.storeTable != nil {
+			entry, err := p.storeTable(t, cols[t.name])
+			if err != nil {
+				return err
+			}
+			p.meta.Entries = append(p.meta.Entries, entry)
+			continue
+		}
+
 		b := &v2Buffer{limit: v2MaxBytes - p.size}
 		n, e := v2CopyOut(ctx, c, t, cols[t.name], b)
 		if e != nil {
@@ -350,6 +359,9 @@ func v2Capture(ctx context.Context, c *pgx.Conn, tx pgx.Tx, p *v2Payload, ring *
 			return ErrV2Format
 		}
 		p.meta.Excluded[t] = n
+	}
+	if p.storeJobs != nil {
+		return p.storeJobs()
 	}
 	if p.meta.Excluded["jobs"] > 25000 {
 		return ErrV2Format
@@ -378,7 +390,21 @@ func v2ApplyTables(ctx context.Context, c *pgx.Conn, tx pgx.Tx, p *v2Payload, co
 	for _, t := range v2Tables {
 		name := "db/" + t.name
 		sql := "COPY public." + t.name + " (" + cols[t.name] + ") FROM STDIN WITH (FORMAT text, ENCODING 'UTF8')"
-		tag, e := c.PgConn().CopyFrom(ctx, bytes.NewReader(p.data[name]), sql)
+		var input io.Reader = bytes.NewReader(p.data[name])
+		var closeInput io.Closer
+		if p.stage != nil {
+			file, err := p.stage.Open(t.name)
+			if err != nil {
+				return ErrV2Format
+			}
+			input, closeInput = file, file
+		}
+		tag, e := c.PgConn().CopyFrom(ctx, input, sql)
+		if closeInput != nil {
+			if err := closeInput.Close(); e == nil {
+				e = err
+			}
+		}
 		if e != nil || tag.RowsAffected() != want[name].Rows {
 			return fmt.Errorf("v2 restore rejected records in %s", t.name)
 		}

@@ -20,9 +20,11 @@ import (
 )
 
 type V2Options struct {
-	DSN, Storage, Archive, KeyFile, Instance string
-	ValkeyURL, ValkeyRunID                   string
-	HeaderKeys                               *headercrypto.Keyring
+	DSN, Storage, Archive, KeyFile, Instance                       string
+	ValkeyURL, ValkeyRunID                                         string
+	HeaderKeys                                                     *headercrypto.Keyring
+	LibraryManifest, LibraryID, LibraryDigest, Scratch, JobsReport string
+	Budget                                                         int64
 }
 
 func v2CollectFiles(ctx context.Context, root *os.Root, p *v2Payload) error {
@@ -176,12 +178,16 @@ func v2Empty(ctx context.Context, tx pgx.Tx, root *os.Root) error {
 	if len(names) != 0 || e != io.EOF {
 		return ErrV2Target
 	}
+	return v2EmptyDatabase(ctx, tx)
+}
+
+func v2EmptyDatabase(ctx context.Context, tx pgx.Tx) error {
 	var tab []string
 	for _, t := range v2Tables {
 		tab = append(tab, "public."+t.name)
 	}
 	tab = append(tab, "public.browser_sessions", "public.jobs")
-	if _, e = tx.Exec(ctx, "LOCK TABLE "+strings.Join(tab, ",")+" IN EXCLUSIVE MODE NOWAIT"); e != nil {
+	if _, e := tx.Exec(ctx, "LOCK TABLE "+strings.Join(tab, ",")+" IN EXCLUSIVE MODE NOWAIT"); e != nil {
 		return ErrV2Target
 	}
 	var checks []string

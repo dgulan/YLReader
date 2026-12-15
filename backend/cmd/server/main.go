@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -111,7 +112,8 @@ func runVariant(v2 bool) error {
 		return errors.New("DATABASE_URL is required")
 	}
 
-	ctx := context.Background()
+	ctx, cancelRuntime := context.WithCancelCause(context.Background())
+	defer cancelRuntime(nil)
 	dbCtx, dbCancel := context.WithTimeout(ctx, 5*time.Second)
 	pool, err := pgxpool.New(dbCtx, dsn)
 	if err != nil {
@@ -154,6 +156,16 @@ func runVariant(v2 bool) error {
 			log.Error("v2 database maintenance in progress")
 			return e
 		}
+		watchCtx, stopWatch := context.WithCancel(ctx)
+		watchDone := make(chan struct{})
+		defer func() { stopWatch(); <-watchDone }()
+		go func() {
+			defer close(watchDone)
+			if e := migration.WatchV2Lease(watchCtx, session); e != nil {
+				log.Error("v2 stopping: database maintenance lease lost")
+				cancelRuntime(e)
+			}
+		}()
 	}
 	checkSchema := func(c context.Context) error { return repository.CheckSchema(c, pool) }
 	if v2 {
@@ -332,7 +344,7 @@ func runVariant(v2 bool) error {
 
 	// 后台异步任务：WorkerPool 以 DB 为权威队列（FOR UPDATE SKIP LOCKED），
 	// Notify 仅降低延迟；shutdownCtx 由信号驱动，退出时 30s 内等待在跑任务收尾。
-	shutdownCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	shutdownCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if browserSessions != nil {
 		pruneCtx, cancelPrune := context.WithCancel(shutdownCtx)
@@ -420,6 +432,7 @@ func runVariant(v2 bool) error {
 			return errors.New("unsupported v2 explicit listen host")
 		}
 		httpSrv.Addr = bind + ":" + port
+		httpSrv.BaseContext = func(net.Listener) context.Context { return ctx }
 		httpSrv.Handler = srv.BrowserHandler(authV2)
 		httpSrv.IdleTimeout = 90 * time.Second
 		httpSrv.MaxHeaderBytes = 64 * 1024
@@ -463,6 +476,9 @@ func runVariant(v2 bool) error {
 	if opsErr != nil {
 		log.Error("ops server exited", "error", opsErr)
 		return opsErr
+	}
+	if e := context.Cause(ctx); e != nil {
+		return e
 	}
 	return nil
 }

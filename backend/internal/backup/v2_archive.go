@@ -58,23 +58,34 @@ type v2Manifest struct {
 }
 
 type V2Report struct {
-	Operation      string           `json:"operation"`
-	ArchiveSHA256  string           `json:"archive_sha256"`
-	ManifestSHA256 string           `json:"manifest_sha256"`
-	SourceInstance string           `json:"source_instance"`
-	TargetInstance string           `json:"target_instance,omitempty"`
-	Counts         map[string]int64 `json:"restorable_table_rows"`
-	Objects        int              `json:"objects"`
-	Excluded       map[string]int64 `json:"excluded_counts"`
-	Jobs           map[string]int64 `json:"jobs_excluded_by_status"`
-	JobReferences  []v2JobRef       `json:"non_replayed_job_references"`
+	Mode                  string           `json:"mode,omitempty"`
+	Format                int              `json:"format,omitempty"`
+	LibraryManifestSHA256 string           `json:"library_inventory_sha256,omitempty"`
+	LibraryID             string           `json:"library_snapshot,omitempty"`
+	LibraryObjects        int64            `json:"library_objects_required,omitempty"`
+	LibraryBytes          int64            `json:"library_bytes_not_archived,omitempty"`
+	ArchivedBytes         int64            `json:"archive_bytes,omitempty"`
+	CreatedUTC            string           `json:"created_utc,omitempty"`
+	Operation             string           `json:"operation"`
+	ArchiveSHA256         string           `json:"archive_sha256"`
+	ManifestSHA256        string           `json:"manifest_sha256"`
+	SourceInstance        string           `json:"source_instance"`
+	TargetInstance        string           `json:"target_instance,omitempty"`
+	Counts                map[string]int64 `json:"restorable_table_rows"`
+	Objects               int              `json:"objects"`
+	Excluded              map[string]int64 `json:"excluded_counts"`
+	Jobs                  map[string]int64 `json:"jobs_excluded_by_status"`
+	JobReferences         []v2JobRef       `json:"non_replayed_job_references"`
 }
 
 type v2Payload struct {
-	meta   v2Manifest
-	data   map[string][]byte
-	report V2Report
-	size   int
+	meta       v2Manifest
+	data       map[string][]byte
+	report     V2Report
+	size       int
+	stage      *os.Root
+	storeTable func(v2Table, string) (v2Entry, error)
+	storeJobs  func() error
 }
 
 func validV2ID(id string) bool {

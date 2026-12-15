@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -21,4 +22,28 @@ func V2Lease(ctx context.Context, conn *pgx.Conn, exclusive bool) error {
 		return errors.New("v2 database maintenance lock unavailable")
 	}
 	return nil
+}
+
+// WatchV2Lease monitors the dedicated session, not a replacement from the pool.
+// No auto-reacquire: after identity loss the process must drain and restart.
+func WatchV2Lease(ctx context.Context, conn *pgx.Conn) error {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		q, cancel := context.WithTimeout(ctx, 2*time.Second)
+		var held bool
+		e := conn.QueryRow(q, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND classid=$1 AND objid=$2 AND objsubid=1 AND mode='ShareLock' AND granted)", uint32(V2MaintenanceLock>>32), uint32(V2MaintenanceLock&0xffffffff)).Scan(&held)
+		cancel()
+		if ctx.Err() != nil {
+			return nil
+		}
+		if e != nil || !held {
+			return errors.New("v2 database maintenance lease lost")
+		}
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return nil
+		}
+	}
 }

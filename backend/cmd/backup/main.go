@@ -53,7 +53,7 @@ func main() {
 func run(ctx context.Context, args []string, out, errs io.Writer, open openControl, clock func() time.Time) int {
 	if len(args) > 0 {
 		switch args[0] {
-		case "v2-id", "v2-create", "v2-inspect", "v2-restore":
+		case "v2-id", "v2-create", "v2-inspect", "v2-restore", "v2-library-seal":
 			return runV2(ctx, args, out, errs)
 		}
 	}
