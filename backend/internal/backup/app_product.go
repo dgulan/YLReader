@@ -351,6 +351,9 @@ func appFinishRestore(ctx context.Context, c *pgx.Conn, tx pgx.Tx, cols map[stri
 	if e = v2ApplyTables(ctx, c, tx, &v2Payload{meta: m.Data, stage: tmp}, cols); e != nil {
 		return pend(e.Error())
 	}
+	if e = validateAppRestoreReferences(ctx, tx); e != nil {
+		return pend("database source and chapter references")
+	}
 	if e = validateRestoredHeaders(ctx, tx, m.Data.HeaderKeys, o.HeaderKeys); e != nil {
 		return pend("encrypted source verification")
 	}
