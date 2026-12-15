@@ -66,3 +66,21 @@ func TestJSDataSlotUnsupportedPositions(t *testing.T) {
 		}
 	}
 }
+
+func TestRuleMakeUpDoesNotRescanOrdinaryData(t *testing.T) {
+	e := New(sandbox.New(sandbox.Config{}, nil))
+	e.SetVariable("title", "{{result}}")
+	got, err := e.makeUp(t.Context(), "A:$0 B:@get:{title} C:{{result}}", []string{"{{result}}"})
+	if err != nil || got != "A:{{result}} B:{{result}} C:{{result}}" {
+		t.Fatalf("ordinary data was not retained: %q, %v", got, err)
+	}
+}
+
+func TestJSAuthorQuotedAssignmentCompatibility(t *testing.T) {
+	e := New(sandbox.New(sandbox.Config{}, nil))
+	rule := "<js>let title = 'Draft'; if (!'{{result}}') { title = 'Empty'; } else { title = '书签：{{result}}'; } title;</js>"
+	got, err := e.Eval(t.Context(), rule, "Meadow")
+	if err != nil || got != "书签：Meadow" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}

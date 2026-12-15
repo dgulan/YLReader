@@ -3,6 +3,7 @@ package parser
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -30,28 +31,70 @@ func jsTemplateExpr(script string) (ast.Expression, error) {
 	return stmt.Expression, nil
 }
 
-// Goja establishes lexical context. Of its expression forms, only ordinary
-// string values in a standalone expression or a + expression are currently
-// admitted as legacy slots. Keys, regexes, comments and program positions do
-// not become data slots just because their source contains quotes.
-func jsTemplateStrings(expr ast.Expression, out *[]*ast.StringLiteral, depth int) error {
+// Goja establishes lexical context. Walk only positions whose role as
+// a value is known. In particular, never walk assignment targets, call
+// operands, property keys, regexes, template literals, or comments.
+func jsTemplateStrings(node ast.Node, out *[]*ast.StringLiteral, depth int) error {
+	if node == nil {
+		return nil
+	}
 	if depth > 64 {
 		return jsTemplateMigration()
 	}
-	switch x := expr.(type) {
-	case *ast.StringLiteral:
-		*out = append(*out, x)
-	case *ast.Identifier, *ast.NumberLiteral, *ast.BooleanLiteral:
-	case *ast.BinaryExpression:
-		if x.Operator != token.PLUS {
-			return jsTemplateMigration()
+	walk := func(n ast.Node) error { return jsTemplateStrings(n, out, depth+1) }
+	stmts := func(nodes []ast.Statement) error {
+		for _, n := range nodes {
+			if err := walk(n); err != nil {
+				return err
+			}
 		}
-		if err := jsTemplateStrings(x.Left, out, depth+1); err != nil {
+		return nil
+	}
+	switch x := node.(type) {
+	case *ast.Program:
+		return stmts(x.Body)
+	case *ast.BlockStatement:
+		return stmts(x.List)
+	case *ast.ExpressionStatement:
+		return walk(x.Expression)
+	case *ast.IfStatement:
+		if err := walk(x.Test); err != nil {
 			return err
 		}
-		return jsTemplateStrings(x.Right, out, depth+1)
-	default:
-		return jsTemplateMigration()
+		if err := walk(x.Consequent); err != nil {
+			return err
+		}
+		return walk(x.Alternate)
+	case *ast.VariableStatement:
+		for _, b := range x.List {
+			if err := walk(b.Initializer); err != nil {
+				return err
+			}
+		}
+	case *ast.LexicalDeclaration:
+		for _, b := range x.List {
+			if err := walk(b.Initializer); err != nil {
+				return err
+			}
+		}
+	case *ast.AssignExpression:
+		if x.Operator == token.ASSIGN {
+			return walk(x.Right)
+		}
+	case *ast.UnaryExpression:
+		if x.Operator == token.NOT {
+			return walk(x.Operand)
+		}
+	case *ast.BinaryExpression:
+		if x.Operator == token.PLUS || x.Operator == token.EQUAL || x.Operator == token.STRICT_EQUAL ||
+			x.Operator == token.NOT_EQUAL || x.Operator == token.STRICT_NOT_EQUAL {
+			if err := walk(x.Left); err != nil {
+				return err
+			}
+			return walk(x.Right)
+		}
+	case *ast.StringLiteral:
+		*out = append(*out, x)
 	}
 	return nil
 }
@@ -87,15 +130,16 @@ func planJSDataSlots(script string) (string, []jsDataSlot, error) {
 	if strings.Contains(string(masked), "{{") {
 		return "", nil, jsTemplateMigration()
 	}
-	expr, err := jsTemplateExpr(string(masked))
+	expr, err := jsparser.ParseFile(nil, "rule", masked, 0, jsparser.WithDisableSourceMaps)
 	if err != nil {
-		return "", nil, err
+		return "", nil, jsTemplateMigration()
 	}
 	var literals []*ast.StringLiteral
 	if err := jsTemplateStrings(expr, &literals, 0); err != nil {
 		return "", nil, err
 	}
 
+	sort.Slice(literals, func(i, j int) bool { return literals[i].Idx < literals[j].Idx })
 	var slots []jsDataSlot
 	var program strings.Builder
 	last, match := 0, 0
@@ -149,13 +193,16 @@ func planJSDataSlots(script string) (string, []jsDataSlot, error) {
 		return "", nil, jsTemplateMigration()
 	}
 	program.WriteString(script[last:])
-	if _, err := jsTemplateExpr(program.String()); err != nil {
-		return "", nil, err
+	if _, err := jsparser.ParseFile(nil, "rule", program.String(), 0, jsparser.WithDisableSourceMaps); err != nil {
+		return "", nil, jsTemplateMigration()
 	}
 	return program.String(), slots, nil
 }
 
 func (e *Engine) bindJSDataSlots(ctx context.Context, script, content string, input any) (string, map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
 	program, slots, err := planJSDataSlots(script)
 	if err != nil {
 		return "", nil, err

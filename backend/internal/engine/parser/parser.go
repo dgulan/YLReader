@@ -77,6 +77,7 @@ var (
 	getPattern    = regexp.MustCompile(`(?i)@get:\{([^}]+?)\}`)
 	tmplPattern   = regexp.MustCompile(`\{\{([\s\S]*?)\}\}`)
 	dollarPattern = regexp.MustCompile(`\$\d{1,2}`)
+	makeUpPattern = regexp.MustCompile(dollarPattern.String() + "|" + getPattern.String() + "|" + tmplPattern.String())
 )
 
 // Eval 求值规则，返回字符串结果（列表用 "\n" 连接，对齐 Legado getString）。
@@ -382,71 +383,58 @@ func detectMode(rule string) (Mode, string) {
 
 const maxMakeUpOutputBytes = 16 << 20
 
-// makeUp 单遍替换 `$n` 回填、@get:{key} 变量与 {{...}} 模板，避免替换结果被重复扫描引发无限展开。
+// makeUp expands only slots in the original author rule. A returned value
+// never participates in recognition of a later template or variable slot.
 func (e *Engine) makeUp(ctx context.Context, rule string, result []string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	out := dollarPattern.ReplaceAllStringFunc(rule, func(m string) string {
-		var n int
-		for _, c := range m[1:] {
-			n = n*10 + int(c-'0')
-		}
-		if n < len(result) {
-			return result[n]
-		}
-		return m
-	})
-
-	var err error
-	out, err = replaceSubmatchOnce(ctx, out, getPattern, maxMakeUpOutputBytes, func(key string) (string, error) {
-		return e.GetVariable(key), nil
-	})
-	if err != nil {
-		return "", err
-	}
-
 	content := ""
 	if len(result) > 0 {
 		content = result[0]
 	}
-	out, err = replaceSubmatchOnce(ctx, out, tmplPattern, maxMakeUpOutputBytes, func(expr string) (string, error) {
-		return e.evalTemplate(ctx, expr, content)
-	})
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(out), nil
-}
-
-func replaceSubmatchOnce(ctx context.Context, input string, pat *regexp.Regexp, maxBytes int, eval func(sub string) (string, error)) (string, error) {
-	matches := pat.FindAllStringSubmatchIndex(input, -1)
-	if len(matches) == 0 {
-		return input, nil
-	}
-	var b strings.Builder
-	b.Grow(len(input))
+	var out strings.Builder
 	last := 0
-	for _, m := range matches {
+	write := func(value string) bool {
+		if len(value) > maxMakeUpOutputBytes-out.Len() {
+			return false
+		}
+		out.WriteString(value)
+		return true
+	}
+	overflow := fmt.Errorf("%w: template expansion exceeds %d bytes", sandbox.ErrRuleExecution, maxMakeUpOutputBytes)
+	for _, m := range makeUpPattern.FindAllStringSubmatchIndex(rule, -1) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		b.WriteString(input[last:m[0]])
-		val, err := eval(input[m[2]:m[3]])
-		if err != nil {
-			return "", err
+		value := rule[m[0]:m[1]]
+		switch {
+		case m[2] >= 0:
+			value = e.GetVariable(rule[m[2]:m[3]])
+		case m[4] >= 0:
+			var err error
+			value, err = e.evalTemplate(ctx, rule[m[4]:m[5]], content)
+			if err != nil {
+				return "", err
+			}
+		default:
+			n := 0
+			for _, c := range value[1:] {
+				n = n*10 + int(c-'0')
+			}
+			if n < len(result) {
+				value = result[n]
+			}
 		}
-		if b.Len()+len(val) > maxBytes {
-			return "", fmt.Errorf("%w: template expansion exceeds %d bytes", sandbox.ErrRuleExecution, maxBytes)
+		if !write(rule[last:m[0]]) || !write(value) {
+			return "", overflow
 		}
-		b.WriteString(val)
 		last = m[1]
 	}
-	if b.Len()+(len(input)-last) > maxBytes {
-		return "", fmt.Errorf("%w: template expansion exceeds %d bytes", sandbox.ErrRuleExecution, maxBytes)
+	if !write(rule[last:]) {
+		return "", overflow
 	}
-	b.WriteString(input[last:])
-	return b.String(), nil
+	return strings.TrimSpace(out.String()), nil
 }
 
 // evalTemplate 求值 {{...}} 内容：优先 Fast-Path，否则回落 sandbox。
