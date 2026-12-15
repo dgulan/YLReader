@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import { getSession, sessionEvents } from '@/api/client'
 import { withDeadline } from '@/api/deadline'
 
@@ -32,16 +32,17 @@ async function decode(buffer: ArrayBuffer) {
 // server settings or any existing storage key. The filename never leaves the picker.
 export function useReaderDeviceAppearance(apply: Apply = action => action(), pinnedOwner?: string) {
   const choice = ref<Choice>('system'), custom = ref(false), busy = ref(false), error = ref('')
-  let owner = getSession()?.user.id, epoch = 0, face: FontFace | undefined, encoded: string | undefined
+  const face = shallowRef<FontFace>()
+  let owner = getSession()?.user.id, epoch = 0, encoded: string | undefined
   const key = () => 'ylreader-device-font:' + owner
   const family = computed(() => choice.value === 'serif' ? SERIF
-    : choice.value === 'custom' && face ? face.family + ', ' + SYSTEM : SYSTEM)
-  function activate(next?: FontFace) {
-    if (next) document.fonts.add(next)
-    if (face && next !== face) document.fonts.delete(face)
-    face = next; custom.value = Boolean(next)
+    : choice.value === 'custom' && face.value ? face.value.family + ', ' + SYSTEM : SYSTEM)
+  function useRegisteredFace(next?: FontFace) {
+    const prior = face.value
+    face.value = next; custom.value = Boolean(next)
+    if (prior && next !== prior) document.fonts.delete(prior)
   }
-  function reset() { epoch++; activate(); encoded = undefined; choice.value = 'system'; busy.value = false; error.value = '' }
+  function reset() { epoch++; useRegisteredFace(); encoded = undefined; choice.value = 'system'; busy.value = false; error.value = '' }
   function still(token: number) { return token === epoch && !!owner && owner === getSession()?.user.id }
   async function restore() {
     if (!owner) return
@@ -57,7 +58,8 @@ export function useReaderDeviceAppearance(apply: Apply = action => action(), pin
       const buffer = Uint8Array.from(atob(stored.font), c => c.charCodeAt(0)).buffer
       const next = await decode(buffer)
       if (!still(token)) return
-      activate(next); encoded = stored.font
+      document.fonts.add(next)
+      useRegisteredFace(next); encoded = stored.font
       if (stored.choice === 'custom') choice.value = 'custom'
     } catch { if (still(token)) error.value = '本机字体无法恢复，已使用可用字体' }
     finally { if (still(token)) busy.value = false }
@@ -99,11 +101,17 @@ export function useReaderDeviceAppearance(apply: Apply = action => action(), pin
       if (!still(token)) return
       if (buffer.byteLength !== file.size) throw new Error('font length changed')
       const data = encode(fontBytes(buffer))
-      const next = data === encoded && face ? face : await decode(buffer)
+      const next = data === encoded && face.value ? face.value : await decode(buffer)
       if (!still(token)) return
       await apply(() => {
-        if (!still(token) || !persist('custom', data)) return
-        activate(next); encoded = data; choice.value = 'custom'
+        if (!still(token)) return
+        const newlyRegistered = next !== face.value
+        if (newlyRegistered) document.fonts.add(next)
+        if (!persist('custom', data)) {
+          if (newlyRegistered) document.fonts.delete(next)
+          return
+        }
+        useRegisteredFace(next); encoded = data; choice.value = 'custom'
       })
     } catch { if (still(token)) error.value = '字体无法读取或解码，原设置未更改' }
     finally { if (still(token)) busy.value = false }
@@ -116,7 +124,7 @@ export function useReaderDeviceAppearance(apply: Apply = action => action(), pin
       const next = choice.value === 'custom' ? 'system' : choice.value
       error.value = ''
       if (!persist(next)) return
-      activate(); encoded = undefined; choice.value = next
+      useRegisteredFace(); encoded = undefined; choice.value = next
     })
   }
   return { choice, family, custom, busy, error, select, importFont, remove, ready: () => ready }

@@ -237,3 +237,90 @@ it('validates all four supported signatures with a synthetic decoder, ignores du
     else Reflect.deleteProperty(document,'fonts')
   }
 })
+
+it('updates the real reader CSS and preview from font A to B, then restores the bytes of B on cold reopen', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(document, 'fonts')
+  const registry = new Map<string, number>()
+  class SyntheticFace {
+    tag: number
+    constructor(public family: string, bytes: ArrayBuffer) { this.tag = new Uint8Array(bytes)[4]! }
+    async load() { return this }
+  }
+  const register = vi.fn((face: SyntheticFace) => { registry.set(face.family, face.tag) })
+  const release = vi.fn((face: SyntheticFace) => { registry.delete(face.family) })
+  Object.defineProperty(document, 'fonts', { configurable: true, value: { add: register, delete: release } })
+  vi.stubGlobal('FontFace', SyntheticFace)
+  const key = 'ylreader-device-font:' + owner
+  const root = () => host!.querySelector<HTMLElement>('.reader')!
+  const family = () => root().style.getPropertyValue('--reader-family').split(',')[0]!.trim()
+  const picker = () => host!.querySelector<HTMLInputElement>('input[aria-label="导入自定义字体"]')!
+  const fontPreview = () => host!.querySelector<HTMLElement>('[aria-label="字体预览"]')!
+  const resume = pos(0, 0, 3)
+  function selectFile(n: number) {
+    const bytes = Uint8Array.from([119, 79, 70, 50, n, ...Array(11).fill(0)])
+    Object.defineProperty(picker(), 'files', { configurable: true, value: [{ size: bytes.length, arrayBuffer: async () => bytes.buffer }] })
+    picker().dispatchEvent(new Event('change'))
+  }
+  async function openSettings() {
+    await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
+    byLabel('设置')!.click()
+    await vi.waitFor(() => expect(picker()?.disabled).toBe(false))
+  }
+  try {
+    const { content, save } = await setup({ initial: resume })
+    await vi.waitFor(() => expect(visibleTitle()).toContain('0'))
+    expect(family()).toBe('system-ui')
+    await openSettings()
+    selectFile(65)
+    await vi.waitFor(() => {
+      expect(registry.get(family())).toBe(65)
+      expect(fontPreview().style.fontFamily).toContain(family())
+      expect(picker().disabled).toBe(false)
+    })
+    const a = family()
+    selectFile(66)
+    await vi.waitFor(() => expect([...registry.values()]).toEqual([66]))
+    const [b] = registry.keys()
+    await vi.waitFor(() => {
+      expect(family()).toBe(b)
+      expect(fontPreview().style.fontFamily).toContain(b)
+      expect(picker().disabled).toBe(false)
+    })
+    expect(family()).not.toBe(a)
+    expect(release.mock.calls.map(([face]) => face.family)).toEqual([a])
+    const stored = localStorage.getItem(key)!
+    expect(atob(JSON.parse(stored).font).charCodeAt(4)).toBe(66)
+    register.mockImplementationOnce(() => { throw new Error('synthetic font registration failure') })
+    selectFile(67)
+    await vi.waitFor(() => expect(host!.textContent).toContain('字体无法读取或解码'))
+    expect(localStorage.getItem(key)).toBe(stored)
+    expect([...registry.entries()]).toEqual([[b, 66]])
+    expect(family()).toBe(b)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      Object.defineProperty(picker(), 'files', { configurable: true, value: [{ size: 16, arrayBuffer: () => new Promise<ArrayBuffer>(() => {}) }] })
+      picker().dispatchEvent(new Event('change'))
+      await vi.advanceTimersByTimeAsync(2_001)
+    } finally { vi.useRealTimers() }
+    await vi.waitFor(() => expect(host!.textContent).toContain('字体无法读取或解码'))
+    expect(localStorage.getItem(key)).toBe(stored)
+    expect(family()).toBe(b)
+    const theme = host!.querySelector<HTMLSelectElement>('select[aria-label="阅读主题"]')!
+    await vi.waitFor(() => expect(theme.disabled).toBe(false))
+    theme.value = 'scroll'; theme.dispatchEvent(new Event('change'))
+    await vi.waitFor(() => expect(root().style.getPropertyValue('--reader-bg')).toBe('#EAE4DA'))
+    expect(family()).toBe(b)
+    expect(visibleTitle()).toContain('0')
+    expect(content.mock.calls[0]?.[1]).toBe(0)
+    expect(save.mock.calls.every(call => call[1].chapter_index === 0)).toBe(true)
+    close()
+    expect(registry.size).toBe(0)
+    await setup({ initial: resume })
+    await vi.waitFor(() => expect(registry.get(family())).toBe(66))
+    expect(localStorage.getItem(key)).toBe(stored)
+  } finally {
+    close()
+    if (descriptor) Object.defineProperty(document, 'fonts', descriptor)
+    else Reflect.deleteProperty(document, 'fonts')
+  }
+})
