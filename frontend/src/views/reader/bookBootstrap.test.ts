@@ -136,6 +136,11 @@ it.each(['directory', 'offline directory', 'chapter'])('CF-0284 handles a reject
 })
 
 it('CF-0284 reports a failed IndexedDB write after explicitly choosing remote progress', async () => {
+  // The fixture starts at a non-zero character offset. JSDOM has no Range
+  // layout API; provide only geometry so the actual reader reaches the conflict.
+  if (!Range.prototype.getBoundingClientRect) {
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect(0, 100, 1, 1) })
+  }
   const key = bookKey(userId, bookId)
   await db.positions.put({ key, owner: userId, base: progress0, index: 0, offset: 1, dirty: true })
   const put = db.positions.put.bind(db.positions)
