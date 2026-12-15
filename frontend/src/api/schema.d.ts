@@ -55,7 +55,7 @@ export interface paths {
         put?: never;
         /**
          * 吊销当前 refresh token
-         * @description 需要有效 Bearer 认证。省略请求体时返回 204，会话状态不变。提交有效 refresh token 时沿用原撤销行为。此操作不撤销、延长或重新签发 access token。
+         * @description 需要有效 Bearer 认证。只撤销与提交的 refresh token 匹配且归属服务端已认证账号的目标会话。 未知、已撤销或不归属该账号的目标不会引起撤销，均返回 204，不区分目标是否存在。 省略请求体、空对象或未提供 refresh_token 时返回 204，会话状态不变；JSON 字面值 null 或非法 JSON 返回 400 validation_error。 此操作不撤销、延长或重新签发 access token，也不改变 refresh token 的轮换或有效期。
          */
         post: operations["logout"];
         delete?: never;
@@ -1598,13 +1598,14 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 请求处理成功。空请求体不会撤销会话。 */
+            /** @description 幂等处理成功，不披露目标会话是否存在。 */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
         };
     };

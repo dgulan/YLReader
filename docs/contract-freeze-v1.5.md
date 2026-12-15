@@ -27,7 +27,7 @@
 |---|---|
 | docs/architecture.md | 8818fd6c0d043c26615b4bf0f5ff43393e3521cc2be74ecc7524ce3834ffd464 |
 | docs/schema.sql | fa26a8e596a4f2c89bd2ef9713ff1028aeb42925377c25ae26f957a165ba07b0 |
-| docs/openapi.yaml | d035b70fffa96d9d8efa45e4dc9be41a0a4e81158989771d4e177991f4be7115 |
+| docs/openapi.yaml | ed548fd38eae938c910eeaa74993f990d67e72eece376f477b3e3f08a5ab606d |
 | docs/research/1432433gg_reader-next.md | f47d1e87516b6980d86ed7a4b84f3db526770f422c4786b7aa1df5a2c65cb678 |
 | docs/research/changshengyu_openreader.md | 909606b90fe636aeac64ac0cd2e745d960915bba534a5bcae0c2e248778bcde8 |
 | docs/research/changshengyu_reader-dev.md | eaf8a857590c548a3a835c45309f5615f0c6d711afc8bb1649ef8caa8256d9fa |
