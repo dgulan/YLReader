@@ -107,7 +107,13 @@ func checkV2(ctx context.Context, db Database, steps []v2Step) (V2Identity, erro
 		return V2Identity{}, fmt.Errorf("v2 app schema projection unavailable: %w", err)
 	}
 	rows.Close()
-	return i, rows.Err()
+	if err := rows.Err(); err != nil {
+		return V2Identity{}, err
+	}
+	if err := v2CheckCriticalTriggers(ctx, db); err != nil {
+		return V2Identity{}, err
+	}
+	return i, nil
 }
 
 // UpV2 applies only the trusted v2 sequence. It does not adopt a v1 database,
