@@ -279,6 +279,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "schema":
 		return runSchema(args[1:])
+	case "schema-v2":
+		return runSchemaFamily(args[1:], true)
 	case "import-legado-sources":
 		return runImportLegadoSources(args[1:])
 	default:
@@ -286,11 +288,17 @@ func run(args []string) error {
 	}
 }
 
-func runSchema(args []string) error {
+func runSchema(args []string) error { return runSchemaFamily(args, false) }
+
+// The v2 entry does not repurpose the historical v1 CLI or backup contracts.
+func runSchemaFamily(args []string, v2 bool) error {
 	if len(args) == 0 || (args[0] != "status" && args[0] != "check" && args[0] != "up") {
 		return fmt.Errorf("usage: migrator schema status|check|up [--production-confirm-db=<dbname>]")
 	}
 	sub := args[0]
+	if v2 && sub == "status" {
+		return fmt.Errorf("usage: migrator schema-v2 check|up")
+	}
 	if sub != "up" && len(args) != 1 {
 		return fmt.Errorf("usage: migrator schema %s", sub)
 	}
@@ -328,6 +336,20 @@ func runSchema(args []string) error {
 		return fmt.Errorf("cannot initialize database pool")
 	}
 	defer pool.Close()
+
+	if v2 {
+		if sub == "up" {
+			if err = migration.UpV2(ctx, pool); err != nil {
+				return fmt.Errorf("v2 schema migration failed: %w", err)
+			}
+		}
+		identity, err := migration.CheckV2(ctx, pool)
+		if err != nil {
+			return fmt.Errorf("v2 schema check failed: %w", err)
+		}
+		fmt.Printf("schema-v2 %s: ok (instance %s)\n", sub, identity.InstanceID)
+		return nil
+	}
 
 	switch sub {
 	case "status":
