@@ -25,3 +25,5 @@ v2 生产准入要求 Valkey AOF + appendfsync always、noeviction，正文等�
 当前 App edge 无伪装转发且 DB/Valkey 在 internal 网络，独立 Worker 无网络。可部署外联须为 App 单独提供批准的出口，不给 PG/Valkey/Worker 新路径：接入时核验 App 默认路由、可信解析与每次 DNS/IP/重定向校验、HTTPS TLS、目的地址与端口策略，以及禁止借代理绕过应用校验。候选不隐式打开互联网出口；现场外站验证留明确后续授权。无已核定出口的部署不得宣称支持真实外部书源。
 
 100 MiB 为本地上传 HTTP 上限，TXT 仍有其 64 MiB 解析上限。v2 暂存一次只接纳一个上传，忙时返回现有 import_timeout 及 Retry-After。读取阶段有5分钟上限，取消、失败与成功均释放暂存及槽位。99 MiB 左右的合法 EPUB 使用独占暂存，独立单条目解压与总预算保持原值。
+
+候选出口叠加文件为 compose.v2.egress.yaml。只在目标环境单独批准 App 出口后，以基础 Compose 和该叠加文件共同运行。此文件使只有 App 接入的 edge 具有默认网关和出站 NAT；现有 API 宿主端口依旧仅回环，PG/Valkey 仍在 internal 网络，Worker 仍为无网络模式。先用 compose config 复核，未取得环境授权不得启动叠加文件；本轮只验静态实际合并结果，没有启用出口。网络层必须另做可接受目的地址/端口策略及受控实证，正常抓取仍使用现有受检 DNS/IP/重定向合同。

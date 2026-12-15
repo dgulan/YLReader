@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -382,7 +383,19 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 	}
 	searchCtx, stopSearch := context.WithCancel(ctx)
 	defer stopSearch()
-	searchReq, e := http.NewRequestWithContext(searchCtx, "GET", ts.URL+"/api/v1/search?keyword=fixture&scan=true", nil)
+	raised, e := url.Parse(ts.URL)
+	if e != nil {
+		t.Fatal(e)
+	}
+	// Closed real TLS relay: verification trusts only the owned App cert.
+	// Rewriting the upstream Host is explicit, not inferred from client headers.
+	relay := httptest.NewTLSServer(&httputil.ReverseProxy{
+		Transport:     ts.Client().Transport,
+		FlushInterval: -1,
+		Rewrite:       func(x *httputil.ProxyRequest) { x.SetURL(raised) },
+	})
+	defer relay.Close()
+	searchReq, e := http.NewRequestWithContext(searchCtx, "GET", relay.URL+"/api/v1/search?keyword=fixture&scan=true", nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -390,7 +403,7 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 	searchReq.Header.Set(browserAccountHeader, alice.String())
 	searchReq.Header.Set(browserDeviceHeader, p1.DeviceSessionID.String())
 	searchReq.Header.Set("Accept", "application/x-ndjson")
-	searchResp, e := client.Do(searchReq)
+	searchResp, e := relay.Client().Do(searchReq)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -428,7 +441,7 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("client disconnect did not cancel upstream context")
 	}
-	t.Log("real authenticated HTTPS NDJSON flush and upstream cancellation verified")
+	t.Log("real authenticated HTTPS TLS relay NDJSON flush and upstream cancellation verified")
 	t.Run("R2-import-product-route", func(t *testing.T) { runCRuntimeImport(t, expect, origin, tmp, foreign, app, alice) })
 	t.Run("R2-job-product-route", func(t *testing.T) {
 		runCRuntimeJob(t, expect, origin, tmp, foreign, app, alice, r2Fixture, r2Jobs, files)
