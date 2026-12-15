@@ -126,17 +126,35 @@ func parseSearchRequestMode(raw, keyword string, page int, appendDefaults bool) 
 	if strings.HasPrefix(lower, "<js>") || strings.HasPrefix(lower, "@js:") {
 		return r, requestOptionError()
 	}
-	target := raw
-	if loc := searchOptionsStart.FindStringIndex(raw); loc != nil {
-		target = strings.TrimSpace(raw[:loc[0]])
-		normalized, err := normalizeSearchOptions(strings.TrimSpace(raw[loc[0]+1:]))
-		if err != nil {
-			return r, err
-		}
-		options, err := optionObject([]byte(normalized))
-		if err != nil {
-			return r, err
-		}
+	target, options, err := searchRequestParts(raw)
+	if err != nil {
+		return r, err
+	}
+	return buildSearchRequestParts(target, options, keyword, page, appendDefaults)
+}
+
+// Only parse a serialized options object at the boundary where its origin is
+// known. Callers must not concatenate author source and evaluated data.
+func searchRequestParts(raw string) (string, map[string]json.RawMessage, error) {
+	loc := searchOptionsStart.FindStringIndex(raw)
+	if loc == nil {
+		return strings.TrimSpace(raw), nil, nil
+	}
+	options, err := decodeSearchOptions(raw[loc[0]+1:])
+	return strings.TrimSpace(raw[:loc[0]]), options, err
+}
+
+func decodeSearchOptions(raw string) (map[string]json.RawMessage, error) {
+	normalized, err := normalizeSearchOptions(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, err
+	}
+	return optionObject([]byte(normalized))
+}
+
+func buildSearchRequestParts(target string, options map[string]json.RawMessage, keyword string, page int, appendDefaults bool) (searchRequest, error) {
+	r := searchRequest{method: http.MethodGet}
+	if options != nil {
 		for key, value := range options {
 			if key == "headers" {
 				headers, err := optionObject(value)
@@ -279,17 +297,22 @@ func (s *SearchService) buildSearchRequest(ctx context.Context, base, raw, keywo
 		return parseSearchRequest(raw, keyword, page)
 	}
 	prefix, script := raw[:marker[0]], raw[marker[1]:]
-	suffix := ""
+	var authorOptions map[string]json.RawMessage
 	if strings.EqualFold(raw[marker[0]:marker[1]], "<js>") {
 		end := searchJSEnd.FindStringIndex(script)
 		if end == nil {
 			return searchRequest{}, requestOptionError()
 		}
-		suffix = strings.TrimSpace(script[end[1]:])
+		suffix := strings.TrimSpace(script[end[1]:])
 		if suffix != "" {
 			start := searchOptionsStart.FindStringIndex(suffix)
 			if start == nil || start[0] != 0 {
 				return searchRequest{}, requestOptionError()
+			}
+			var err error
+			authorOptions, err = decodeSearchOptions(suffix[1:])
+			if err != nil {
+				return searchRequest{}, err
 			}
 		}
 		script = script[:end[0]]
@@ -301,7 +324,43 @@ func (s *SearchService) buildSearchRequest(ctx context.Context, base, raw, keywo
 	if err != nil {
 		return searchRequest{}, err
 	}
-	// A dynamic URL is already assembled by its rule. Expand explicit templates,
-	// but keep a complete URL exactly as returned when it has no templates.
-	return parseSearchRequestMode(output+suffix, keyword, page, false)
+	return buildEvaluatedSearchRequest(output, authorOptions, keyword, page)
+}
+
+// dynamicPostBody is an opt-in in the fixed, out-of-script author suffix.
+// Only POST and a body string may be returned as options in that mode. Method
+// authority, encoding and headers never come from the evaluated result.
+func buildEvaluatedSearchRequest(output string, author map[string]json.RawMessage, keyword string, page int) (searchRequest, error) {
+	if len(output) > 64<<10 || !utf8.ValidString(output) {
+		return searchRequest{}, requestOptionError()
+	}
+	target, returned, err := searchRequestParts(output)
+	if err != nil {
+		return searchRequest{}, err
+	}
+	optIn, opted := author["dynamicPostBody"]
+	if !opted {
+		if returned != nil {
+			return searchRequest{}, fmt.Errorf("%w: dynamic search options require an author-declared dynamicPostBody suffix; use a fixed author suffix for fixed options", sandbox.ErrUnsupportedRule)
+		}
+		return buildSearchRequestParts(target, author, keyword, page, false)
+	}
+
+	if string(optIn) != "true" || author["method"] != nil || author["body"] != nil ||
+		len(returned) != 2 || returned["method"] == nil || returned["body"] == nil {
+		return searchRequest{}, requestOptionError()
+	}
+	var method string
+	if json.Unmarshal(returned["method"], &method) != nil || !strings.EqualFold(strings.TrimSpace(method), http.MethodPost) {
+		return searchRequest{}, requestOptionError()
+	}
+	options := make(map[string]json.RawMessage, len(author)+1)
+	for k, v := range author {
+		if k != "dynamicPostBody" {
+			options[k] = v
+		}
+	}
+	options["method"] = json.RawMessage(`"POST"`)
+	options["body"] = returned["body"]
+	return buildSearchRequestParts(target, options, keyword, page, false)
 }
