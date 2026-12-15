@@ -295,7 +295,21 @@ func (a *AuthService) Refresh(ctx context.Context, refreshToken string) (*TokenP
 	return pair, nil
 }
 
-// Logout 吊销当前 refresh token（幂等）。
+// LogoutForUser 仅撤销已认证账号自身的目标会话；没有匹配会话时保持幂等。
+func (a *AuthService) LogoutForUser(ctx context.Context, userID uuid.UUID, refreshToken string) error {
+	if userID == uuid.Nil {
+		return ErrUnauthorized
+	}
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
+		return nil
+	}
+	_, err := a.pool.Exec(ctx, `UPDATE auth_sessions SET revoked_at = now()
+		WHERE refresh_token_hash = $1 AND user_id = $2 AND revoked_at IS NULL`, hashToken(refreshToken), userID)
+	return err
+}
+
+// Logout 仅供受信清理调用方处理其持有的会话；HTTP 必须使用 LogoutForUser。
 func (a *AuthService) Logout(ctx context.Context, refreshToken string) error {
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
