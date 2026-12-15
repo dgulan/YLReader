@@ -56,8 +56,11 @@ export async function clearBookCache(owner: string, bookId: string) {
   const books = bookClears.get(owner) ?? new Map<string, symbol>()
   books.set(bookId, Symbol())
   bookClears.set(owner, books)
-  await db.transaction('rw', db.chapters, db.books, db.positions, async () => {
+  const key = bookKey(owner, bookId)
+  await db.transaction('rw', db.chapters, db.books, db.positions, db.jobs, async () => {
     await db.chapters.where('[owner+bookId]').equals([owner, bookId]).delete()
-    await db.books.delete(bookKey(owner, bookId)); await db.positions.delete(bookKey(owner, bookId))
+    await db.books.delete(key)
+    await db.positions.delete(key)
+    await db.jobs.delete(key)
   })
 }

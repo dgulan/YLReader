@@ -33,10 +33,17 @@ it('invalidates only the saved book metadata and chapters while preserving posit
 })
 it('preserves failed deletion and reconciles 404 with book-scoped local cleanup', async () => {
   const state = setup(); await state.load()
+  const keys = ['a:book', 'a:other', 'b:book']
+  await db.jobs.bulkPut(keys.map(key => {
+    const [owner, bookId] = key.split(':') as [string, string]
+    return { key, owner, bookId, job: { id: key, type: 'full_cache', status: 'running', progress: 0, created_at: '' } }
+  }))
   const positions = vi.spyOn(db.positions, 'delete'), jobs = vi.spyOn(db.jobs, 'delete')
   vi.spyOn(api, 'deleteBook').mockRejectedValueOnce(new TypeError('offline')).mockRejectedValueOnce(new ApiError(404, 'not_found', null))
   expect(await state.remove()).toBe(false); expect(state.deleted.value).toBe(false); expect(positions).not.toHaveBeenCalled()
+  expect((await db.jobs.toArray()).map(item => item.key).sort()).toEqual(keys)
   expect(await state.remove()).toBe(true); expect(state.deleted.value).toBe(true); expect(positions).toHaveBeenCalledWith('a:book'); expect(jobs).toHaveBeenCalledWith('a:book')
+  expect((await db.jobs.toArray()).map(item => item.key).sort()).toEqual(['a:other', 'b:book'])
 })
 it('ignores writes returned after account logout', async () => {
   const state = setup(); await state.load(); state.draft.name = '未保存草稿'; let finish!: (value: Model<'Book'>) => void
