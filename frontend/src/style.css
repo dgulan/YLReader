@@ -23,3 +23,18 @@ html, body, #app { max-width: 100%; overflow-x: hidden; box-sizing: border-box; 
   .login-layout, .login-panel { width: 100%; max-width: 100%; min-width: 0; }
   .login-panel input { font-size: 16px !important; }
 }
+
+.pwa-update-notice {
+  position: fixed;
+  top: max(0.5rem, env(safe-area-inset-top));
+  right: 0.5rem;
+  z-index: 50;
+  max-width: min(28rem, calc(100vw - 1rem));
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #8a6b42;
+  border-radius: 0.5rem;
+  background: #fff8e8;
+  color: #382b1e;
+  font-size: 0.85rem;
+  pointer-events: none;
+}
