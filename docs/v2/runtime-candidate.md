@@ -34,3 +34,5 @@ v2 生产准入要求 Valkey AOF + appendfsync always、noeviction，正文等�
 部署明确设置 appendfsync always、no-appendfsync-on-rewrite no、aof-load-truncated no 和 noeviction。正常可读 AOF 恢复不变；检测到截断时 Valkey 不启动，App 不应绕过就绪/准入。先停止流量并封存损坏的独占 AOF、保留既有 PostgreSQL/作业状态，按已验证的恢复流程处置；不执行自动截尾、FLUSH、重建 marker 或误重放作业。
 
 此项只收紧可观测截断，不识别完整但陈旧的一致快照回滚或所有成对见证同时消失。若有快照回退、磁盘/持久化故障或不明重启证据，暂停新流量，确认握手与未确认任务、排空有界在途工作，并用经批准的有身份的新目标处置；不能把 PING、正常 Docker 状态或 marker 存在当作储存世代证明。
+
+R3 App 从 scratch 创建系统 CA 目录时，使用目录可遍历、普通证书只读的符号权限，不能用数字 0444 同时塑造父目录。非 root 10001 必须可遍历 /etc、/etc/ssl、/etc/ssl/certs 并读取 Docker 注入的 resolv.conf 和 CA 文件；不提升 UID、不关 TLS、不改受检地址策略。隔离环境仅使用独占网络的权威测试域，试验根证书只挂在试验 App。
