@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -35,15 +36,16 @@ type CreateBookInput struct {
 
 // BookService 编排书架读写：v_bookshelf 分页、CRUD 与多源合并。
 type BookService struct {
-	pool     *pgxpool.Pool
-	books    *repository.BookRepository
-	mappings *repository.MappingRepository
-	shelf    *repository.BookshelfRepository
-	sources  *repository.SourceRepository
-	storage  storage.Provider
-	log      *slog.Logger
-	ft       Fetcher
-	sb       *sandbox.Sandbox
+	pool        *pgxpool.Pool
+	books       *repository.BookRepository
+	mappings    *repository.MappingRepository
+	shelf       *repository.BookshelfRepository
+	sources     *repository.SourceRepository
+	storage     storage.Provider
+	log         *slog.Logger
+	ft          Fetcher
+	sb          *sandbox.Sandbox
+	localCovers bool
 }
 
 // NewBookService 构造书架服务；storage 为 nil 时删除本地书不会清理文件。
@@ -468,10 +470,48 @@ var coverContentTypes = map[string]bool{
 	"image/x-icon": true, "image/vnd.microsoft.icon": true,
 }
 
+// WithImportedCovers enables authenticated cover reads from the v2 local store.
+func (s *BookService) WithImportedCovers(enabled bool) *BookService {
+	s.localCovers = enabled
+	return s
+}
+
+func (s *BookService) fetchImportedCover(ctx context.Context, bookID uuid.UUID) ([]byte, string, error) {
+	if s.storage == nil {
+		return nil, "", repository.ErrNotFound
+	}
+	for _, ext := range [...]string{"jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "ico"} {
+		r, err := s.storage.Get(ctx, fmt.Sprintf("local/%s/cover.%s", bookID, ext))
+		if err != nil {
+			continue
+		}
+		v, err := io.ReadAll(io.LimitReader(r, maxCoverProxyBytes+1))
+		closeErr := r.Close()
+		if err != nil || closeErr != nil || len(v) == 0 || len(v) > maxCoverProxyBytes {
+			return nil, "", repository.ErrNotFound
+		}
+		t := coverMediaType(v)
+		if !coverContentTypes[t] {
+			return nil, "", repository.ErrNotFound
+		}
+		return v, t, nil
+	}
+	return nil, "", repository.ErrNotFound
+}
+
+func coverMediaType(body []byte) string {
+	t := http.DetectContentType(body)
+	if t == "application/octet-stream" && len(body) >= 16 &&
+		string(body[4:8]) == "ftyp" && (string(body[8:12]) == "avif" || string(body[8:12]) == "avis") {
+		return "image/avif"
+	}
+	return t
+}
+
 // FetchCover 以服务端身份代理抓取书籍封面，供同源 <img> 加载以规避第三方图床防盗链。
 // 只读取当前用户自己的书；外链必须通过 URL/私网预检，抓取走 SSRF 安全的 fetcher。
 func (s *BookService) FetchCover(ctx context.Context, userID, bookID uuid.UUID) ([]byte, string, error) {
-	if s.ft == nil {
+	if s.ft == nil && !s.localCovers {
 		return nil, "", repository.ErrNotFound
 	}
 	b, err := s.books.Get(ctx, s.pool, userID, bookID)
@@ -495,7 +535,10 @@ func (s *BookService) FetchCover(ctx context.Context, userID, bookID uuid.UUID) 
 	if cover == nil {
 		cover = normalizeCoverURL(derefString(b.CoverURL), base)
 	}
-	if cover == nil || ValidateSourceURL(*cover) != nil {
+	if cover == nil && s.localCovers && b.BookType == repository.BookTypeLocal {
+		return s.fetchImportedCover(fetchCtx, bookID)
+	}
+	if cover == nil || s.ft == nil || ValidateSourceURL(*cover) != nil {
 		return nil, "", repository.ErrNotFound
 	}
 	headers := http.Header{
@@ -520,11 +563,7 @@ func (s *BookService) FetchCover(ctx context.Context, userID, bookID uuid.UUID) 
 	if err != nil || resp == nil || resp.StatusCode >= 400 || len(resp.Body) == 0 || len(resp.Body) > maxCoverProxyBytes {
 		return nil, "", repository.ErrNotFound
 	}
-	contentType := http.DetectContentType(resp.Body)
-	if contentType == "application/octet-stream" && len(resp.Body) >= 16 &&
-		string(resp.Body[4:8]) == "ftyp" && (string(resp.Body[8:12]) == "avif" || string(resp.Body[8:12]) == "avis") {
-		contentType = "image/avif"
-	}
+	contentType := coverMediaType(resp.Body)
 	if !coverContentTypes[contentType] {
 		return nil, "", repository.ErrNotFound
 	}

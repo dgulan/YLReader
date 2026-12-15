@@ -49,23 +49,24 @@ function onImageError(event: Event) {
   if (proxy.value) showDirect()
   else src.value = ''
 }
-watch(() => [visible.value, props.bookId, props.url, owner.value, props.base, props.shelfOwner,generation.value] as const, async ([shown, id, raw, user, base, shelfOwner, startGeneration], _, cleanup) => {
-  const context = coverBase(raw ?? '', base)
+watch(() => [visible.value, props.bookId, props.url, owner.value, props.base, props.shelfOwner, props.local, generation.value] as const, async ([shown, id, raw, user, base, shelfOwner, local, startGeneration], _, cleanup) => {
+  const coverKey = raw || (local && id ? 'local:imported-cover' : '')
+  const context = coverBase(coverKey, base)
   src.value = ''
   proxy.value = false
   if (shelfOwner !== undefined && shelfOwner !== user) return
   if (id && user) {
-    invalidateBookCover(user, id, raw || undefined, context)
-    const cached = raw ? cachedBookCover(user, id, raw, context) : undefined
+    invalidateBookCover(user, id, coverKey || undefined, context)
+    const cached = coverKey ? cachedBookCover(user, id, coverKey, context) : undefined
     if (cached) { proxy.value = true; src.value = cached; return }
   }
-  if (!shown || !raw) return
+  if (!shown || !coverKey) return
   if (!id) { showDirect(); return }
   if (!user) return
   let current = true
   cleanup(() => { current = false })
   try {
-    const url = await loadBookCover(user, id, raw, context, foreground)
+    const url = await loadBookCover(user, id, coverKey, context, foreground)
     if (!current || getSession()?.user.id !== user || getSessionGeneration()!==startGeneration) return
     proxy.value = true
     src.value = url

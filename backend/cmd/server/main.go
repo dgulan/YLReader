@@ -369,7 +369,7 @@ func runVariant(v2 bool) error {
 		Sources:            service.NewSourceService(pool).WithFetcher(sourceImportFetcher),
 		Debug:              service.NewDebugService(pool, ft, sb),
 		Search:             service.NewSearchService(pool, ft, sb).WithLogger(log),
-		Books:              service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb),
+		Books:              service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb).WithImportedCovers(v2),
 		Progress:           service.NewProgressService(pool),
 		Mapping:            service.NewMappingService(pool),
 		Overrides:          service.NewOverrideService(pool).WithContent(contentSvc),
