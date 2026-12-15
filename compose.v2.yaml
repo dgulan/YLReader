@@ -1,0 +1,156 @@
+# Uses only prebuilt/prefetched local images. No build/pull step is implicit.
+services:
+  pg:
+    image: ${YLREADER_PG_IMAGE:?postgres:16 immutable local digest required}
+    pull_policy: never
+    environment:
+      POSTGRES_USER: bootstrap
+      POSTGRES_DB: ylreader_v2
+      POSTGRES_PASSWORD: ${YLREADER_PG_BOOTSTRAP_PASSWORD:?bootstrap secret required}
+      YLREADER_MIGRATOR_PASSWORD: ${YLREADER_MIGRATOR_PASSWORD:?migrator secret required}
+      YLREADER_APP_PASSWORD: ${YLREADER_APP_PASSWORD:?app secret required}
+    volumes:
+      - pg:/var/lib/postgresql/data
+      - ./deploy/v2/bootstrap-postgres.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+    networks:
+      private:
+        ipv4_address: ${YLREADER_V2_PG_IP:?private PostgreSQL IPv4 required}
+    shm_size: 128m
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD","pg_isready","-h","127.0.0.1","-U","bootstrap","-d","ylreader_v2"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  valkey:
+    image: ${YLREADER_VALKEY_IMAGE:?Valkey immutable local digest required}
+    pull_policy: never
+    read_only: true
+    user: "999:999"
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    environment:
+      VALKEY_PASSWORD: ${YLREADER_VALKEY_PASSWORD:?valkey secret required}
+    command: ["sh","-ec","exec valkey-server --requirepass \"$$VALKEY_PASSWORD\" --appendonly yes --appendfsync always --maxmemory 64mb --maxmemory-policy noeviction --dir /data"]
+    volumes: [cache:/data]
+    depends_on:
+      permissions: {condition: service_completed_successfully}
+    networks:
+      private:
+        ipv4_address: ${YLREADER_V2_VALKEY_IP:?private Valkey IPv4 required}
+    mem_limit: 192m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD-SHELL","REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping | grep -qx PONG"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+  permissions:
+    # Minimal transient container-only initialization. No host root or network.
+    image: ${YLREADER_PG_IMAGE:?trusted local helper image required}
+    pull_policy: never
+    network_mode: none
+    read_only: true
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN,FOWNER]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["/bin/sh","-ec","chown 10001:10001 /worker1 /worker2 /store; chmod 0700 /worker1 /worker2 /store; chown 999:999 /cache; chmod 0700 /cache"]
+    volumes: [ipc1:/worker1, ipc2:/worker2, storage:/store, cache:/cache]
+  migrate:
+    image: ${YLREADER_APP_IMAGE:?v2 app image required}
+    pull_policy: never
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["/migrator"]
+    command: ["schema-v2","up","--production-confirm-db=ylreader_v2"]
+    environment:
+      DATABASE_URL: postgres://ylreader_migrator:${YLREADER_MIGRATOR_PASSWORD:?migrator secret required}@${YLREADER_V2_PG_IP:?private PostgreSQL IPv4 required}:5432/ylreader_v2?sslmode=disable
+    networks: [private]
+    depends_on:
+      pg: {condition: service_healthy}
+  worker1: &worker
+    image: ${YLREADER_WORKER_IMAGE:?v2 worker image required}
+    pull_policy: never
+    user: "10001:10001"
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 64
+    cpus: 1
+    depends_on:
+      permissions: {condition: service_completed_successfully}
+    volumes: [ipc1:/ipc]
+  worker2:
+    <<: *worker
+    volumes: [ipc2:/ipc]
+  app:
+    image: ${YLREADER_APP_IMAGE:?v2 app image required}
+    pull_policy: never
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=144m,uid=10001,gid=10001,mode=0700
+    environment:
+      ENVIRONMENT: production
+      PORT: "8443"
+      OPS_ADDR: "127.0.0.1:9090"
+      YLREADER_V2_BIND: "0.0.0.0"
+      YLREADER_V2_ORIGIN: ${YLREADER_V2_ORIGIN:?exact HTTPS origin required}
+      YLREADER_V2_TLS_CERT: /tls/fullchain.pem
+      YLREADER_V2_TLS_KEY: /tls/key.pem
+      YLREADER_V2_READY_CA: /tls/ca.pem
+      YLREADER_V2_READY_URL: https://127.0.0.1:8443/readyz
+      STORAGE_DIR: /store
+      YREADER_SANDBOX_SOCKETS: /run/worker-1/worker.sock,/run/worker-2/worker.sock
+      YREADER_SANDBOX_MAX_CONCURRENT: "2"
+      DATABASE_URL: postgres://ylreader_app:${YLREADER_APP_PASSWORD:?app secret required}@${YLREADER_V2_PG_IP:?private PostgreSQL IPv4 required}:5432/ylreader_v2?sslmode=disable
+      VALKEY_URL: redis://:${YLREADER_VALKEY_PASSWORD:?valkey secret required}@${YLREADER_V2_VALKEY_IP:?private Valkey IPv4 required}:6379/0
+      YREADER_HEADER_KEY_primary: ${YLREADER_HEADER_KEY:?header key required}
+      SEED_USERNAME: ${YLREADER_SEED_USER:?seed user required for first run}
+      SEED_PASSWORD: ${YLREADER_SEED_PASSWORD:?seed password required for first run}
+    ports:
+      - "127.0.0.1:${YLREADER_V2_HTTPS_PORT:?local HTTPS port required}:8443"
+    volumes:
+      - storage:/store
+      - ipc1:/run/worker-1:ro
+      - ipc2:/run/worker-2:ro
+      - ${YLREADER_V2_TLS_DIR:?TLS directory with fullchain.pem key.pem ca.pem required}:/tls:ro
+    networks: [private, loopback_edge]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      worker1: {condition: service_started}
+      worker2: {condition: service_started}
+    healthcheck:
+      test: ["CMD","/yreader","--v2-ready-probe"]
+      interval: 3s
+      timeout: 4s
+      retries: 15
+networks:
+  private:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${YLREADER_V2_SUBNET:?unused private subnet required}
+  loopback_edge:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.host_binding_ipv4: "127.0.0.1"
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+      com.docker.network.bridge.enable_icc: "false"
+volumes:
+  pg:
+  cache:
+  storage:
+  ipc1:
+  ipc2:

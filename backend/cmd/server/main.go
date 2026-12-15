@@ -39,10 +39,12 @@ func main() {
 	switch {
 	case len(os.Args) == 1:
 		err = run()
+	case len(os.Args) == 2 && os.Args[1] == "--v2-ready-probe":
+		err = v2ReadyProbe()
 	case len(os.Args) == 2 && os.Args[1] == "--browser-v2":
 		err = runVariant(true)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: server [--browser-v2]")
+		fmt.Fprintln(os.Stderr, "usage: server [--browser-v2|--v2-ready-probe]")
 		os.Exit(2)
 	}
 	if err != nil {
@@ -191,6 +193,37 @@ func runVariant(v2 bool) error {
 		seed = authSvc.EnsureSeedUser
 	}
 
+	// 缓存与就绪探针共享一个 Redis 客户端，避免双配置探测错位。
+	var contentCache cache.Cache
+	cacheURL, cacheAddr := os.Getenv("REDIS_URL"), os.Getenv("REDIS_ADDR")
+	if v2 {
+		cacheURL, cacheAddr = os.Getenv("VALKEY_URL"), ""
+		if cacheURL == "" && !isDevelopmentEnv(env) {
+			log.Error("VALKEY_URL is required for v2 production")
+			return errors.New("v2 production cache/admission is mandatory")
+		}
+	}
+	redisCache, err := cache.ConfiguredRedis(cacheURL, cacheAddr, time.Second)
+	if err != nil {
+		log.Error("invalid Redis configuration", "error", err)
+		return err
+	}
+	if v2 && redisCache != nil {
+		bindCtx, stopBinding := context.WithTimeout(ctx, 5*time.Second)
+		identity, e := migration.CheckV2(bindCtx, pool)
+		var pristine bool
+		if e == nil {
+			e = pool.QueryRow(bindCtx, "SELECT NOT EXISTS(SELECT 1 FROM public.users)").Scan(&pristine)
+		}
+		if e == nil {
+			e = redisCache.BindV2Admission(bindCtx, identity.InstanceID, pristine)
+		}
+		stopBinding()
+		if e != nil {
+			log.Error("v2 Valkey continuity unavailable; admission remains closed")
+			return e
+		}
+	}
 	seedUser := strings.TrimSpace(os.Getenv("SEED_USERNAME"))
 	seedPass := os.Getenv("SEED_PASSWORD")
 	if seedUser != "" && seedPass != "" {
@@ -205,17 +238,18 @@ func runVariant(v2 bool) error {
 		log.Warn("SEED_USERNAME/SEED_PASSWORD not set; no seed user will be created")
 	}
 
-	// 缓存与就绪探针共享一个 Redis 客户端，避免双配置探测错位。
-	var contentCache cache.Cache
-	redisCache, err := cache.ConfiguredRedis(os.Getenv("REDIS_URL"), os.Getenv("REDIS_ADDR"), time.Second)
-	if err != nil {
-		log.Error("invalid Redis configuration", "error", err)
-		return err
-	}
 	var redisPing func(context.Context) error
 	if redisCache != nil {
 		contentCache = redisCache
 		redisPing = redisCache.Ping
+		if v2 {
+			redisPing = func(c context.Context) error {
+				if e := redisCache.Ping(c); e != nil {
+					return e
+				}
+				return redisCache.CheckV2Admission(c)
+			}
+		}
 	} else {
 		log.Warn("Redis not configured; content cache falls back to in-memory and readiness omits Redis")
 		contentCache = cache.NewMemory()
@@ -343,8 +377,27 @@ func runVariant(v2 bool) error {
 	}
 
 	if v2 {
-		httpSrv.Addr = "127.0.0.1:" + port
+		bind := os.Getenv("YLREADER_V2_BIND")
+		if bind == "" {
+			bind = "127.0.0.1"
+		}
+		if bind != "127.0.0.1" && bind != "0.0.0.0" {
+			return errors.New("unsupported v2 explicit listen host")
+		}
+		httpSrv.Addr = bind + ":" + port
 		httpSrv.Handler = srv.BrowserHandler(authV2)
+		httpSrv.IdleTimeout = 90 * time.Second
+		httpSrv.MaxHeaderBytes = 64 * 1024
+		root := os.Getenv("YLREADER_V2_STATIC_DIR")
+		if root != "" {
+			httpSrv.Handler, err = v2StaticHandler(root, httpSrv.Handler)
+			if err != nil {
+				log.Error("v2 application shell missing")
+				return err
+			}
+		} else if !isDevelopmentEnv(env) {
+			return errors.New("v2 production requires a built Vue shell")
+		}
 		httpSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{tlsPair}}
 	}
 

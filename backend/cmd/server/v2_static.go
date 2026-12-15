@@ -1,0 +1,98 @@
+package main
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// The API and probes never fall back to index.html. The immutable cache
+// policy applies only to paths in the Vite assets tree, never sessions.
+func v2StaticHandler(root string, apiHandler http.Handler) (http.Handler, error) {
+	base, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(filepath.Join(base, "index.html"))
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("v2 application shell unavailable")
+	}
+	files := os.DirFS(base)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if p == "/api" || strings.HasPrefix(p, "/api/") || p == "/healthz" || p == "/readyz" {
+			apiHandler.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data: https: http:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if p == "/metrics" || strings.HasPrefix(p, "/metrics/") || p == "/debug" || strings.HasPrefix(p, "/debug/") {
+			http.NotFound(w, r)
+			return
+		}
+		name := strings.TrimPrefix(p, "/")
+		if name == "" {
+			name = "index.html"
+		}
+		if !fs.ValidPath(name) {
+			http.NotFound(w, r)
+			return
+		}
+		entry, e := fs.Stat(files, name)
+		if e != nil || !entry.Mode().IsRegular() {
+			if strings.HasPrefix(name, "assets/") || strings.Contains(filepath.Base(name), ".") {
+				http.NotFound(w, r)
+				return
+			}
+			name = "index.html"
+		}
+		if strings.HasPrefix(name, "assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		http.ServeFileFS(w, r, files, name)
+	}), nil
+}
+
+// This probe targets only the loopback bind in its own App container, uses
+// normal verification, and never contacts the externally configured origin.
+func v2ReadyProbe() error {
+	endpoint, err := url.Parse(os.Getenv("YLREADER_V2_READY_URL"))
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() != "127.0.0.1" || endpoint.Port() == "" ||
+		endpoint.Path != "/readyz" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		return errors.New("v2 probe requires a concrete loopback HTTPS ready endpoint")
+	}
+	ca, err := os.ReadFile(os.Getenv("YLREADER_V2_READY_CA"))
+	if err != nil {
+		return err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return errors.New("v2 probe CA unavailable")
+	}
+	client := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(endpoint.String())
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return errors.New("v2 readiness failed")
+	}
+	return nil
+}

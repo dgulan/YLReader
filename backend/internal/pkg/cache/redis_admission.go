@@ -9,6 +9,7 @@ import (
 
 // Atomic and TTL-based: denied attempts do not extend or reserve the slot.
 const domainAdmissionScript = `
+if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[2] then return -1 end
 local ttl = redis.call('PTTL', KEYS[1])
 if ttl == -2 then
   redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])
@@ -38,7 +39,11 @@ func (r *Redis) Take(ctx context.Context, key string, interval time.Duration) (t
 	if err := ctx.Err(); err != nil {
 		return 0, errAdmission
 	}
-	if err := writeCommand(conn, "EVAL", domainAdmissionScript, "1", key, strconv.FormatInt(ms, 10)); err != nil {
+	args := []string{"EVAL", domainAdmissionScript, "1", key, strconv.FormatInt(ms, 10)}
+	if r.admissionBinding != "" {
+		args = []string{"EVAL", domainAdmissionScript, "2", key, v2AdmissionBindingKey, strconv.FormatInt(ms, 10), r.admissionBinding}
+	}
+	if err := writeCommand(conn, args...); err != nil {
 		return 0, errAdmission
 	}
 	line, err := readLine(bufReader(conn))

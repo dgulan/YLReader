@@ -7,6 +7,7 @@ import (
 )
 
 const sourceAdmissionScript = `
+if #KEYS > 3 and redis.call('GET', KEYS[4]) ~= ARGV[6] then return -1 end
 local n, window, lease = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
 local ttl = redis.call('PTTL', KEYS[1])
 if ttl == -1 then return -1 end
@@ -51,6 +52,7 @@ return 0
 `
 
 const sourceReleaseScript = `
+if #KEYS > 2 and redis.call('GET', KEYS[3]) ~= ARGV[2] then return -1 end
 local mt, lt = redis.call('TYPE', KEYS[1]).ok, redis.call('TYPE', KEYS[2]).ok
 if (mt ~= 'none' and mt ~= 'hash') or (lt ~= 'none' and lt ~= 'zset') then return -1 end
 redis.call('ZREM', KEYS[2], ARGV[1])
@@ -96,10 +98,18 @@ func (r *Redis) TakeSource(ctx context.Context, domain, source, token string, li
 	}
 	args := []string{"EVAL", sourceAdmissionScript, "3", domain, source + ":meta", source + ":leases", token,
 		strconv.Itoa(limit), strconv.FormatInt(window.Milliseconds(), 10), strconv.FormatInt(lease.Milliseconds(), 10), "500"}
+	if r.admissionBinding != "" {
+		args = append([]string{"EVAL", sourceAdmissionScript, "4", domain, source + ":meta", source + ":leases", v2AdmissionBindingKey}, args[6:]...)
+		args = append(args, r.admissionBinding)
+	}
 	return r.admissionEval(ctx, args, max(lease, window).Milliseconds())
 }
 
 func (r *Redis) ReleaseSource(ctx context.Context, source, token string) error {
-	_, err := r.admissionEval(ctx, []string{"EVAL", sourceReleaseScript, "2", source + ":meta", source + ":leases", token}, 0)
+	args := []string{"EVAL", sourceReleaseScript, "2", source + ":meta", source + ":leases", token}
+	if r.admissionBinding != "" {
+		args = []string{"EVAL", sourceReleaseScript, "3", source + ":meta", source + ":leases", v2AdmissionBindingKey, token, r.admissionBinding}
+	}
+	_, err := r.admissionEval(ctx, args, 0)
 	return err
 }
