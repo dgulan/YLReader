@@ -408,7 +408,7 @@ func htmlCharsetDeclared(raw []byte, detected encoding.Encoding) bool {
 	return meta != charmap.Windows1252
 }
 
-// checkRedirect 限制跳数、校验 scheme、跨 host 或 https->http 降级剥离敏感头。
+// checkRedirect validates the destination and enforces the metadata origin on every hop.
 func (f *Fetcher) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= f.cfg.MaxRedirects {
 		return fmt.Errorf("%w: more than %d redirects", ErrRedirectTooMany, f.cfg.MaxRedirects)
@@ -419,53 +419,10 @@ func (f *Fetcher) checkRedirect(req *http.Request, via []*http.Request) error {
 	if err := validateTargetScope(req.URL); err != nil {
 		return err
 	}
-	if len(via) > 0 {
-		origin := via[0].URL
-		prev := via[len(via)-1].URL
-		if prev.Scheme != req.URL.Scheme || !strings.EqualFold(prev.Host, req.URL.Host) {
-			req.Header.Del("Referer")
-		}
-		if isCrossOriginOrDowngrade(origin, req.URL) || isCrossOriginOrDowngrade(prev, req.URL) {
-			stripSensitiveRedirectHeaders(req.Header)
-		}
+	if !redirectMetadataAllowed(req.URL, via) {
+		RemoveUnscopedMetadata(req.Header)
 	}
 	return nil
-}
-
-func isCrossOriginOrDowngrade(prev, next *url.URL) bool {
-	if prev == nil || next == nil {
-		return true
-	}
-	if !strings.EqualFold(prev.Hostname(), next.Hostname()) {
-		return true
-	}
-	return strings.EqualFold(prev.Scheme, "https") && strings.EqualFold(next.Scheme, "http")
-}
-
-func stripSensitiveRedirectHeaders(h http.Header) {
-	if h == nil {
-		return
-	}
-	h.Del("Authorization")
-	h.Del("Proxy-Authorization")
-	h.Del("Cookie")
-	h.Del("Cookie2")
-	for k := range h {
-		canonical := http.CanonicalHeaderKey(k)
-		if strings.HasPrefix(canonical, "X-") || isSensitiveHeaderName(canonical) {
-			h.Del(k)
-		}
-	}
-}
-
-func isSensitiveHeaderName(canonical string) bool {
-	lower := strings.ToLower(canonical)
-	return strings.Contains(lower, "auth") ||
-		strings.Contains(lower, "token") ||
-		strings.Contains(lower, "secret") ||
-		strings.Contains(lower, "session") ||
-		strings.Contains(lower, "cookie") ||
-		strings.Contains(lower, "key")
 }
 
 // dialContext 解析目标全部 IP，过滤被阻断的地址，对剩余 IP 依次拨号，任一成功即返回。

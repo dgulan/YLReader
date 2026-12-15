@@ -3,8 +3,9 @@ package service
 import (
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"strings"
+
+	"yreader/backend/internal/engine/fetcher"
 )
 
 const maxSourceHeaderValueBytes = 8192
@@ -80,59 +81,19 @@ func isAllowedSourceHeader(canonical string) bool {
 	return strings.HasPrefix(canonical, "X-")
 }
 
-// scopeHeadersForTarget scopes source headers to the origin URL.
-// Cross-host navigation or https -> http downgrade strips Cookie, Authorization,
-// Proxy-Authorization, and custom X-* / credential headers.
+// scopeHeadersForTarget limits source metadata to its configured origin.
+// The redirect path applies the same restriction to subsequent requests.
 func scopeHeadersForTarget(originURL, targetURL string, headers http.Header) http.Header {
 	if len(headers) == 0 {
 		return nil
 	}
-	if shouldStripSensitiveHeaders(originURL, targetURL) {
-		return cloneWithoutSensitiveHeaders(headers)
+	if fetcher.SameMetadataOrigin(originURL, targetURL) {
+		return headers
 	}
-	return headers
-}
-
-func shouldStripSensitiveHeaders(originRaw, targetRaw string) bool {
-	orig, err1 := url.Parse(strings.TrimSpace(originRaw))
-	targ, err2 := url.Parse(strings.TrimSpace(targetRaw))
-	if err1 != nil || err2 != nil || orig.Hostname() == "" || targ.Hostname() == "" {
-		return true
-	}
-	if !strings.EqualFold(orig.Hostname(), targ.Hostname()) {
-		return true
-	}
-	return strings.EqualFold(orig.Scheme, "https") && strings.EqualFold(targ.Scheme, "http")
-}
-
-func cloneWithoutSensitiveHeaders(headers http.Header) http.Header {
-	out := make(http.Header, len(headers))
-	for k, vs := range headers {
-		canonical := http.CanonicalHeaderKey(k)
-		if isSensitiveSourceHeader(canonical) {
-			continue
-		}
-		out[canonical] = append([]string(nil), vs...)
-	}
+	out := headers.Clone()
+	fetcher.RemoveUnscopedMetadata(out)
 	if len(out) == 0 {
 		return nil
 	}
 	return out
-}
-
-func isSensitiveSourceHeader(canonical string) bool {
-	switch canonical {
-	case "Authorization", "Proxy-Authorization", "Cookie", "Cookie2":
-		return true
-	}
-	if strings.HasPrefix(canonical, "X-") {
-		return true
-	}
-	lower := strings.ToLower(canonical)
-	return strings.Contains(lower, "auth") ||
-		strings.Contains(lower, "token") ||
-		strings.Contains(lower, "secret") ||
-		strings.Contains(lower, "session") ||
-		strings.Contains(lower, "cookie") ||
-		strings.Contains(lower, "key")
 }

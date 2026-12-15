@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"yreader/backend/internal/engine/replacebudget"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -743,35 +744,7 @@ func applySourceReplaceRegex(content, rule string) string {
 }
 
 func replaceBounded(re *regexp.Regexp, src, repl string, maxBytes int) (string, bool, bool) {
-	var locs [][]int
-	if re.NumSubexp() > 0 && strings.Contains(repl, "$") {
-		locs = re.FindAllStringSubmatchIndex(src, -1)
-	} else {
-		locs = re.FindAllStringIndex(src, -1)
-	}
-	if len(locs) == 0 {
-		return src, false, false
-	}
-	var b strings.Builder
-	b.Grow(min(len(src), maxBytes))
-	last := 0
-	for _, loc := range locs {
-		if b.Len()+(loc[0]-last) > maxBytes {
-			return src, false, true
-		}
-		b.WriteString(src[last:loc[0]])
-		expanded := re.ExpandString(nil, repl, src, loc)
-		if b.Len()+len(expanded) > maxBytes {
-			return src, false, true
-		}
-		b.Write(expanded)
-		last = loc[1]
-	}
-	if b.Len()+(len(src)-last) > maxBytes {
-		return src, false, true
-	}
-	b.WriteString(src[last:])
-	return b.String(), true, false
+	return replacebudget.Apply(re, src, repl, maxBytes, false)
 }
 
 var (

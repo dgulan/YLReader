@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"yreader/backend/internal/engine/replacebudget"
 
 	"yreader/backend/internal/engine/sandbox"
 )
@@ -530,19 +531,15 @@ func applyReplace(list []string, re, replacement string, first bool) []string {
 	if err != nil {
 		return list
 	}
-	out := make([]string, 0, len(list))
+	remaining := maxMakeUpOutputBytes
+	out := make([]string, 0, min(len(list), 4096))
 	for _, s := range list {
-		if first {
-			loc := rege.FindStringSubmatchIndex(s)
-			if loc == nil {
-				out = append(out, s)
-				continue
-			}
-			expanded := rege.ExpandString(nil, replacement, s, loc)
-			out = append(out, s[:loc[0]]+string(expanded)+s[loc[1]:])
-		} else {
-			out = append(out, rege.ReplaceAllString(s, replacement))
+		next, _, capped := replacebudget.Apply(rege, s, replacement, remaining, first)
+		if capped || len(next) > remaining {
+			return list // never publish a partially replaced result
 		}
+		out = append(out, next)
+		remaining -= len(next)
 	}
 	return out
 }
