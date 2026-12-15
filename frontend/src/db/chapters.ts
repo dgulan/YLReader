@@ -52,15 +52,16 @@ export async function clearUserCache(owner: string) {
   await db.transaction('rw', db.chapters, db.books, db.positions, db.preferences, db.jobs, async () => { await db.chapters.where('owner').equals(owner).delete(); await db.books.where('owner').equals(owner).delete(); await db.positions.where('owner').equals(owner).delete(); await db.preferences.delete(owner); await db.jobs.where('owner').equals(owner).delete() })
 }
 
-export async function clearBookCache(owner: string, bookId: string) {
+export async function clearBookCache(owner: string, bookId: string, options: { deletedBook?: boolean } = {}) {
   const books = bookClears.get(owner) ?? new Map<string, symbol>()
   books.set(bookId, Symbol())
   bookClears.set(owner, books)
   const key = bookKey(owner, bookId)
-  await db.transaction('rw', db.chapters, db.books, db.positions, db.jobs, async () => {
+  const tables = [db.chapters, db.books, db.positions]
+  await db.transaction('rw', options.deletedBook ? [...tables, db.jobs] : tables, async () => {
     await db.chapters.where('[owner+bookId]').equals([owner, bookId]).delete()
     await db.books.delete(key)
     await db.positions.delete(key)
-    await db.jobs.delete(key)
+    if (options.deletedBook) await db.jobs.delete(key)
   })
 }

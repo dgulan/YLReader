@@ -49,7 +49,7 @@ async function remove(book: Model<'Book'>) {
     await api.deleteBook(book.id)
     invalidateBookCover(owner, book.id)
     let cacheFailed = false
-    try { await clearBookCache(owner, book.id) }
+    try { await clearBookCache(owner, book.id, { deletedBook: true }) }
     catch { cacheFailed = true }
     if (disposed || getSession()?.user.id !== owner) return
     if (books.value?.items.length === 1 && page.value > 1) page.value--
