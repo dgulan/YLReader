@@ -5,7 +5,7 @@ export interface CachedPreferences { owner: string; values: ReaderPreferences; p
 export interface CachedJob { key: string; owner: string; bookId: string; job: Model<'Job'> }
 export interface CachedChapter { key: string; owner: string; bookId: string; index: number; context: string; content: Model<'ChapterContent'> }
 export interface CachedBook { key: string; owner: string; book: Model<'Book'>; toc: Model<'ChapterList'> }
-export interface LocalPosition { key: string; owner: string; base: Model<'Progress'>; index: number; offset: number; dirty: boolean }
+export interface LocalPosition { key: string; owner: string; base: Model<'Progress'>; index: number; offset: number; dirty: boolean; writer?: string }
 class ReaderDB extends Dexie {
   chapters!: Table<CachedChapter, string>
   books!: Table<CachedBook, string>

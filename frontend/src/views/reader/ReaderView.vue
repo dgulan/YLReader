@@ -75,6 +75,7 @@ function toggleToolbar(event: MouseEvent) {
 }
 const route = useRoute(), router = useRouter(), config = useReaderConfig()
 const owner = getSession()?.user.id ?? ''
+const positionWriter = crypto.randomUUID()
 const fontAppearance = useReaderDeviceAppearance(changeAppearance, owner)
 const cacheOwnerActive = ref(Boolean(owner))
 const cacheSourceChanging = ref(false)
@@ -315,19 +316,33 @@ async function recheckMissingConflict() {
 const matchedChapterCount = computed(() => entries.value.filter(entry => typeof entry.id === 'number').length)
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
 const status = computed(() => conflict.value ? '进度有冲突' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
-async function persistLocal(selectedRemote?: Model<'Progress'>) {
+class NewerReadingCheckpoint extends Error {}
+async function persistLocal(selectedRemote?: Model<'Progress'>, acknowledgement = false) {
   const base = selectedRemote ?? baseProgress.value
   if ((!selectedRemote && recovery.value) || !base || getSession()?.user.id !== owner || disposed) return
   // A checkpoint must not queue the old position behind an in-flight remote selection.
   if (!selectedRemote && remotePositionWrite) return remotePositionWrite
-  const book = bookId.value, epoch = saveEpoch
-  const current = () => !disposed && epoch === saveEpoch && book === bookId.value && getSession()?.user.id === owner
+  const book = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
+  const current = () => !disposed && epoch === saveEpoch && book === bookId.value && getSession()?.user.id === owner && session === getSessionGeneration()
   const visiblePosition = { index: index.value, offset: offset.value }
   const position = selectedRemote ? visiblePosition : localBeforeRemote ?? visiblePosition
   try {
-    await db.positions.put({ key: bookKey(owner, book), owner, base: { ...base }, ...position, dirty: !selectedRemote && dirty.value })
+    const row = { key: bookKey(owner, book), owner, base: { ...base }, ...position, dirty: !selectedRemote && dirty.value, writer: positionWriter }
+    if (selectedRemote || (!acknowledgement && row.dirty)) {
+      await db.positions.put(row)
+    } else {
+      await db.transaction('rw', db.positions, async () => {
+        const stored = await db.positions.get(row.key)
+        if (!current()) return
+        // A delayed acknowledgment or an idle clean checkpoint may not
+        // clear another tab's draft. Read and compare in the same IDB transaction.
+        if (acknowledgement && stored?.writer !== positionWriter) throw new NewerReadingCheckpoint()
+        if (!acknowledgement && stored?.dirty && stored.writer !== positionWriter) return
+        await db.positions.put(row)
+      })
+    }
     if (current()) localFault.value = false
-  } catch (e) { if (current()) localFault.value = true; throw e }
+  } catch (e) { if (current() && !(e instanceof NewerReadingCheckpoint)) localFault.value = true; throw e }
 }
 function readingOffset() {
   if (!body.value || !viewport.value) return offset.value
@@ -363,8 +378,8 @@ function conflictProgress(e: ApiError) {
 const saveProgressTask = singleFlight(async (): Promise<boolean> => {
   if (reviewing.value || recovery.value) return false
   if (disposed || getSession()?.user.id !== owner || !baseProgress.value || !book.value) return true
-  const requestedBook = bookId.value, epoch = saveEpoch
-  const current = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner
+  const requestedBook = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
+  const current = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner && session === getSessionGeneration()
   try {
     try { await persistLocal() } catch { if (current()) saveError.value = '本机记录未保存，请保持页面打开并重试保存' }
     if (!current()) return false
@@ -391,8 +406,15 @@ const saveProgressTask = singleFlight(async (): Promise<boolean> => {
       if (!current()) return false
       baseProgress.value = next; dirty.value = revision !== sentRevision; saveError.value = ''; uncertain.value = false
       // The server has acknowledged this version. A local failure cannot undo it.
-      try { await persistLocal() }
-      catch { if (current()) saveError.value = dirty.value ? '上次进度已同步，但新位置及本机记录仍待保存，请保持页面打开并重试' : '进度已同步，但本机记录更新失败，请保持页面打开并重试保存'; return false }
+      try { await persistLocal(undefined, true) }
+      catch (e) {
+        if (current()) {
+          saveError.value = e instanceof NewerReadingCheckpoint
+            ? '本机阅读记录已变化或被清理，迟到回执未覆盖该记录。'
+            : dirty.value ? '上次进度已同步，但新位置及本机记录仍待保存，请保持页面打开并重试' : '进度已同步，但本机记录更新失败，请保持页面打开并重试保存'
+        }
+        return false
+      }
       if (!current()) return false
     }
     return true
