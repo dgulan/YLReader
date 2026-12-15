@@ -886,7 +886,7 @@ export interface components {
             /** @default 默认 */
             book_source_group: string;
             /**
-             * @description 0=HTML,1=JSON,2=CSS
+             * @description 0=HTML,1=JSON,2=CSS；省略或 null 时按 0 处理。
              * @default 0
              */
             book_source_type: number;
@@ -911,7 +911,7 @@ export interface components {
             book_source_url?: string;
             book_source_name?: string;
             book_source_group?: string;
-            /** @description 0=HTML,1=JSON,2=CSS */
+            /** @description 0=HTML,1=JSON,2=CSS；省略或 null 时保留现有类型。 */
             book_source_type?: number;
             enabled?: boolean;
             enabled_explore?: boolean;
@@ -1087,7 +1087,7 @@ export interface components {
             latest_chapter_at?: string | null;
             /** Format: date-time */
             last_read_at?: string | null;
-            /** @description 书架列表派生字段。在线书缺少活跃书源时为 true，详情可省略。 */
+            /** @description 书架列表派生字段。仅在线书的 active_source_id 为 null 时是 true；不表示书源被禁用或不可用。详情可省略。 */
             needs_source?: boolean;
             /** @description 书架列表派生的当前生效章节覆盖数量，详情可省略。 */
             override_count?: number;
@@ -1355,7 +1355,7 @@ export interface components {
             /** @description 正则匹配表达式（不可为空）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。 */
             pattern: string;
             /**
-             * @description 替换文本（允许空字符串，表示删除匹配内容）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
+             * @description 替换文本（允许空字符串，表示删除匹配内容）。创建或更新时，省略或 null 都按空字符串处理。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
              * @default
              */
             replacement: string;
@@ -2520,6 +2520,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReplaceRule"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             422: components["responses"]["UnprocessableEntity"];
         };
     };

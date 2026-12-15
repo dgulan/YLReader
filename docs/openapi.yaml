@@ -980,6 +980,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ReplaceRule'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
 
@@ -1516,7 +1518,7 @@ components:
         book_source_url: { type: string, format: uri, pattern: '^https?://' }
         book_source_name: { type: string, minLength: 1, maxLength: 128 }
         book_source_group: { type: string, maxLength: 64, default: 默认 }
-        book_source_type: { type: integer, minimum: 0, maximum: 2, default: 0, description: "0=HTML,1=JSON,2=CSS" }
+        book_source_type: { type: integer, minimum: 0, maximum: 2, default: 0, description: "0=HTML,1=JSON,2=CSS；省略或 null 时按 0 处理。" }
         enabled: { type: boolean, default: true }
         enabled_explore: { type: boolean, default: true }
         weight: { type: integer, default: 0 }
@@ -1538,7 +1540,7 @@ components:
         book_source_url: { type: string, format: uri }
         book_source_name: { type: string, maxLength: 128 }
         book_source_group: { type: string, maxLength: 64 }
-        book_source_type: { type: integer, minimum: 0, maximum: 2, description: "0=HTML,1=JSON,2=CSS" }
+        book_source_type: { type: integer, minimum: 0, maximum: 2, description: "0=HTML,1=JSON,2=CSS；省略或 null 时保留现有类型。" }
         enabled: { type: boolean }
         enabled_explore: { type: boolean }
         weight: { type: integer }
@@ -1786,7 +1788,7 @@ components:
         last_read_at: { type: string, format: date-time, nullable: true }
         needs_source:
           type: boolean
-          description: 书架列表派生字段。在线书缺少活跃书源时为 true，详情可省略。
+          description: 书架列表派生字段。仅在线书的 active_source_id 为 null 时是 true；不表示书源被禁用或不可用。详情可省略。
         override_count:
           type: integer
           minimum: 0
@@ -2105,7 +2107,7 @@ components:
           maxLength: 1024
           default: ''
           description: >-
-            替换文本（允许空字符串，表示删除匹配内容）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度），
+            替换文本（允许空字符串，表示删除匹配内容）。创建或更新时，省略或 null 都按空字符串处理。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度），
             由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
         scope: { type: string, enum: [content, title, all], default: content }
         is_enabled: { type: boolean, default: true }

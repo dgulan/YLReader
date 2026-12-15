@@ -280,7 +280,7 @@ type Book struct {
 	LatestChapterTitle *string            `json:"latest_chapter_title"`
 	Name               string             `json:"name"`
 
-	// NeedsSource 书架列表派生字段。在线书缺少活跃书源时为 true，详情可省略。
+	// NeedsSource 书架列表派生字段。仅在线书的 active_source_id 为 null 时是 true；不表示书源被禁用或不可用。详情可省略。
 	NeedsSource      *bool   `json:"needs_source,omitempty"`
 	NormalizedAuthor *string `json:"normalized_author,omitempty"`
 	NormalizedName   *string `json:"normalized_name,omitempty"`
@@ -734,7 +734,7 @@ type ReplaceRuleCreate struct {
 	// Pattern 正则匹配表达式（不可为空）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
 	Pattern string `json:"pattern"`
 
-	// Replacement 替换文本（允许空字符串，表示删除匹配内容）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
+	// Replacement 替换文本（允许空字符串，表示删除匹配内容）。创建或更新时，省略或 null 都按空字符串处理。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
 	Replacement *string                 `json:"replacement,omitempty"`
 	Scope       *ReplaceRuleCreateScope `json:"scope,omitempty"`
 }
@@ -752,7 +752,7 @@ type ReplaceRuleUpdate struct {
 	// Pattern 正则匹配表达式（不可为空）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
 	Pattern string `json:"pattern"`
 
-	// Replacement 替换文本（允许空字符串，表示删除匹配内容）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
+	// Replacement 替换文本（允许空字符串，表示删除匹配内容）。创建或更新时，省略或 null 都按空字符串处理。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
 	Replacement *string                 `json:"replacement,omitempty"`
 	Scope       *ReplaceRuleUpdateScope `json:"scope,omitempty"`
 }
@@ -906,7 +906,7 @@ type SourceCreate struct {
 	BookSourceGroup *string `json:"book_source_group,omitempty"`
 	BookSourceName  string  `json:"book_source_name"`
 
-	// BookSourceType 0=HTML,1=JSON,2=CSS
+	// BookSourceType 0=HTML,1=JSON,2=CSS；省略或 null 时按 0 处理。
 	BookSourceType *int                    `json:"book_source_type,omitempty"`
 	BookSourceUrl  string                  `json:"book_source_url"`
 	Charset        *string                 `json:"charset"`
@@ -948,7 +948,7 @@ type SourceUpdate struct {
 	BookSourceGroup *string `json:"book_source_group,omitempty"`
 	BookSourceName  *string `json:"book_source_name,omitempty"`
 
-	// BookSourceType 0=HTML,1=JSON,2=CSS
+	// BookSourceType 0=HTML,1=JSON,2=CSS；省略或 null 时保留现有类型。
 	BookSourceType *int                    `json:"book_source_type,omitempty"`
 	BookSourceUrl  *string                 `json:"book_source_url,omitempty"`
 	Charset        *string                 `json:"charset"`
