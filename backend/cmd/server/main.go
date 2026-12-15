@@ -262,6 +262,10 @@ func runVariant(v2 bool) error {
 		DomainLimiter:    fetcher.NewDomainLimiter(admission),
 		OnBlockedRequest: api.RecordBlockedRequest,
 	})
+	sourceImportFetcher := ft
+	if v2 {
+		sourceImportFetcher = ft.ForSourceImport()
+	}
 	sandboxCfg.OnEvaluation = api.RecordSandboxEvaluation
 	sb := sandbox.New(sandboxCfg, sandboxFetcher{ft: ft})
 	var sandboxPing func(context.Context) error
@@ -332,28 +336,29 @@ func runVariant(v2 bool) error {
 	}()
 
 	srv := api.NewServer(api.Deps{
-		Auth:          authSvc,
-		Sources:       service.NewSourceService(pool).WithFetcher(ft),
-		Debug:         service.NewDebugService(pool, ft, sb),
-		Search:        service.NewSearchService(pool, ft, sb).WithLogger(log),
-		Books:         service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb),
-		Progress:      service.NewProgressService(pool),
-		Mapping:       service.NewMappingService(pool),
-		Overrides:     service.NewOverrideService(pool).WithContent(contentSvc),
-		TOC:           tocSvc,
-		Content:       contentSvc,
-		Import:        service.NewImportService(pool, storageProvider, log),
-		ImportTimeout: importTimeout,
-		Settings:      service.NewSettingsService(pool, log),
-		Bookmarks:     service.NewBookmarkService(pool, log),
-		ReplaceRules:  service.NewReplaceRuleService(pool, log),
-		Jobs:          jobSvc,
-		Storage:       storageProvider,
-		DBPing:        func(c context.Context) error { return pool.Ping(c) },
-		RedisPing:     redisPing,
-		SandboxPing:   sandboxPing,
-		SchemaPing:    checkSchema,
-		Log:           log,
+		Auth:               authSvc,
+		Sources:            service.NewSourceService(pool).WithFetcher(sourceImportFetcher),
+		Debug:              service.NewDebugService(pool, ft, sb),
+		Search:             service.NewSearchService(pool, ft, sb).WithLogger(log),
+		Books:              service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb),
+		Progress:           service.NewProgressService(pool),
+		Mapping:            service.NewMappingService(pool),
+		Overrides:          service.NewOverrideService(pool).WithContent(contentSvc),
+		TOC:                tocSvc,
+		Content:            contentSvc,
+		Import:             service.NewImportService(pool, storageProvider, log),
+		ImportTimeout:      importTimeout,
+		BoundImportStaging: v2,
+		Settings:           service.NewSettingsService(pool, log),
+		Bookmarks:          service.NewBookmarkService(pool, log),
+		ReplaceRules:       service.NewReplaceRuleService(pool, log),
+		Jobs:               jobSvc,
+		Storage:            storageProvider,
+		DBPing:             func(c context.Context) error { return pool.Ping(c) },
+		RedisPing:          redisPing,
+		SandboxPing:        sandboxPing,
+		SchemaPing:         checkSchema,
+		Log:                log,
 	})
 
 	opsAddr := strings.TrimSpace(os.Getenv("OPS_ADDR"))

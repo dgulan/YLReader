@@ -1,4 +1,4 @@
-# Offline context supplied by scripts/build-v2-local.sh from the frozen build.
+# Offline context supplied by the frozen offline build steps in docs/v2/runtime-candidate.md from the frozen build.
 FROM scratch
 COPY --chmod=0555 yreader /yreader
 COPY --chmod=0555 migrator /migrator

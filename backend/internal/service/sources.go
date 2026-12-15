@@ -17,7 +17,7 @@ import (
 
 const (
 	maxRemoteSourceURLBytes     = 2048
-	maxRemoteSourcePayloadBytes = 32 << 20
+	maxRemoteSourcePayloadBytes = fetcher.SourceImportMaxBodyBytes
 )
 
 // ErrImportPayloadTooLarge 表示远程书源响应体超出 32 MiB 上限。
@@ -66,6 +66,9 @@ func (s *SourceService) FetchSourcesFromURL(ctx context.Context, rawURL string) 
 		return "", fmt.Errorf("%w: remote fetcher unavailable", fetcher.ErrUpstreamError)
 	}
 	resp, err := s.ft.Get(ctx, trimmed, nil)
+	if errors.Is(err, fetcher.ErrBodyTooLarge) {
+		return "", ErrImportPayloadTooLarge
+	}
 	if err != nil {
 		return "", err
 	}

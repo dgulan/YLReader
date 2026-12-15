@@ -20,28 +20,29 @@ import (
 
 // Deps 是构造 API 服务的依赖集合。
 type Deps struct {
-	Auth          *service.AuthService
-	Sources       *service.SourceService
-	Debug         *service.DebugService
-	Search        *service.SearchService
-	Books         *service.BookService
-	Progress      *service.ProgressService
-	Mapping       *service.MappingService
-	Overrides     *service.OverrideService
-	TOC           *service.TOCService
-	Content       *service.ContentService
-	Import        LocalImporter
-	ImportTimeout time.Duration
-	Settings      *service.SettingsService
-	Bookmarks     *service.BookmarkService
-	ReplaceRules  *service.ReplaceRuleService
-	Jobs          *service.JobService
-	Storage       storage.Provider
-	DBPing        func(context.Context) error
-	RedisPing     func(context.Context) error
-	SchemaPing    func(context.Context) error
-	SandboxPing   func(context.Context) error
-	Log           *slog.Logger
+	Auth               *service.AuthService
+	Sources            *service.SourceService
+	Debug              *service.DebugService
+	Search             *service.SearchService
+	Books              *service.BookService
+	Progress           *service.ProgressService
+	Mapping            *service.MappingService
+	Overrides          *service.OverrideService
+	TOC                *service.TOCService
+	Content            *service.ContentService
+	Import             LocalImporter
+	ImportTimeout      time.Duration
+	BoundImportStaging bool
+	Settings           *service.SettingsService
+	Bookmarks          *service.BookmarkService
+	ReplaceRules       *service.ReplaceRuleService
+	Jobs               *service.JobService
+	Storage            storage.Provider
+	DBPing             func(context.Context) error
+	RedisPing          func(context.Context) error
+	SchemaPing         func(context.Context) error
+	SandboxPing        func(context.Context) error
+	Log                *slog.Logger
 }
 
 // Server 实现全部已冻结的 OpenAPI 操作。
@@ -60,6 +61,7 @@ type Server struct {
 	Content       *service.ContentService
 	Import        LocalImporter
 	importTimeout time.Duration
+	importStage   chan struct{}
 	Settings      *service.SettingsService
 	Bookmarks     *service.BookmarkService
 	ReplaceRules  *service.ReplaceRuleService
@@ -82,6 +84,11 @@ func NewServer(d Deps) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
+	var importStage chan struct{}
+	if d.BoundImportStaging {
+		// One 100 MiB staging file at a time in the 144 MiB v2 temporary filesystem.
+		importStage = make(chan struct{}, 1)
+	}
 	return &Server{
 		Auth:          d.Auth,
 		Sources:       d.Sources,
@@ -95,6 +102,7 @@ func NewServer(d Deps) *Server {
 		Content:       d.Content,
 		Import:        d.Import,
 		importTimeout: d.ImportTimeout,
+		importStage:   importStage,
 		Settings:      d.Settings,
 		Bookmarks:     d.Bookmarks,
 		ReplaceRules:  d.ReplaceRules,

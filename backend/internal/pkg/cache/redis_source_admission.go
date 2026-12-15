@@ -6,8 +6,9 @@ import (
 	"time"
 )
 
-const sourceAdmissionScript = `
-if #KEYS > 3 and redis.call('GET', KEYS[4]) ~= ARGV[6] then return -1 end
+const sourceAdmissionScript = v2AdmissionWitnessLua + `
+local v2 = #KEYS > 3
+if v2 and (not bound(KEYS[4],ARGV[6]) or not domain_valid(KEYS[1],KEYS[5],KEYS[4]) or not source_valid(KEYS[2],KEYS[3],KEYS[6],KEYS[4])) then return -1 end
 local n, window, lease = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
 local ttl = redis.call('PTTL', KEYS[1])
 if ttl == -1 then return -1 end
@@ -28,12 +29,11 @@ if mt ~= 'none' then
   if not tokens or not updated or not (updated >= 0 and updated <= now) or not (tokens >= 0 and tokens <= n) then return -1 end
 end
 if redis.call('ZCARD', KEYS[3]) > 256 then return -1 end
-redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', now)
-local count = redis.call('ZCARD', KEYS[3])
+local count = redis.call('ZCOUNT', KEYS[3], '('..now, '+inf')
 local cap = 256
 if window == 0 then cap = n end
 if count >= cap then
-  local first = redis.call('ZRANGE', KEYS[3], 0, 0, 'WITHSCORES')
+  local first = redis.call('ZRANGEBYSCORE', KEYS[3], '('..now, '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
   return math.max(1, tonumber(first[2])-now)
 end
 if window > 0 then
@@ -42,17 +42,26 @@ if window > 0 then
 end
 if ttl >= 0 then return math.max(1, ttl) end
 local lifetime = math.max(lease, window)
-redis.call('SET', KEYS[1], '1', 'PX', ARGV[5])
+if v2 then
+  local expires = now + tonumber(ARGV[5])
+  redis.call('SET', KEYS[5], '1', 'PXAT', expires)
+  redis.call('SET', KEYS[1], '1', 'PXAT', expires)
+else
+  redis.call('SET', KEYS[1], '1', 'PX', ARGV[5])
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', now)
 redis.call('ZADD', KEYS[3], now+lease, ARGV[1])
 if window > 0 then tokens = tokens-1 else tokens = 0 end
 redis.call('HSET', KEYS[2], 'p', policy, 't', tostring(tokens), 'u', tostring(now))
-redis.call('PEXPIRE', KEYS[2], lifetime)
-redis.call('PEXPIRE', KEYS[3], lifetime)
+redis.call('PEXPIREAT', KEYS[2], now+lifetime)
+redis.call('PEXPIREAT', KEYS[3], now+lifetime)
+if v2 and not save_source(KEYS[2],KEYS[3],KEYS[6]) then return -1 end
 return 0
 `
 
-const sourceReleaseScript = `
-if #KEYS > 2 and redis.call('GET', KEYS[3]) ~= ARGV[2] then return -1 end
+const sourceReleaseScript = v2AdmissionWitnessLua + `
+local v2 = #KEYS > 2
+if v2 and (not bound(KEYS[3],ARGV[2]) or not source_valid(KEYS[1],KEYS[2],KEYS[4],KEYS[3])) then return -1 end
 local mt, lt = redis.call('TYPE', KEYS[1]).ok, redis.call('TYPE', KEYS[2]).ok
 if (mt ~= 'none' and mt ~= 'hash') or (lt ~= 'none' and lt ~= 'zset') then return -1 end
 redis.call('ZREM', KEYS[2], ARGV[1])
@@ -63,6 +72,7 @@ local p = redis.call('HGET', KEYS[1], 'p')
 if p and string.sub(p, -2) == '/0' and redis.call('ZCARD', KEYS[2]) == 0 then
   redis.call('DEL', KEYS[1], KEYS[2])
 end
+if v2 and not save_source(KEYS[1],KEYS[2],KEYS[4]) then return -1 end
 return 0
 `
 
@@ -99,7 +109,7 @@ func (r *Redis) TakeSource(ctx context.Context, domain, source, token string, li
 	args := []string{"EVAL", sourceAdmissionScript, "3", domain, source + ":meta", source + ":leases", token,
 		strconv.Itoa(limit), strconv.FormatInt(window.Milliseconds(), 10), strconv.FormatInt(lease.Milliseconds(), 10), "500"}
 	if r.admissionBinding != "" {
-		args = append([]string{"EVAL", sourceAdmissionScript, "4", domain, source + ":meta", source + ":leases", v2AdmissionBindingKey}, args[6:]...)
+		args = append([]string{"EVAL", sourceAdmissionScript, "6", domain, source + ":meta", source + ":leases", v2AdmissionBindingKey, domain + ":witness", source + ":witness"}, args[6:]...)
 		args = append(args, r.admissionBinding)
 	}
 	return r.admissionEval(ctx, args, max(lease, window).Milliseconds())
@@ -108,7 +118,7 @@ func (r *Redis) TakeSource(ctx context.Context, domain, source, token string, li
 func (r *Redis) ReleaseSource(ctx context.Context, source, token string) error {
 	args := []string{"EVAL", sourceReleaseScript, "2", source + ":meta", source + ":leases", token}
 	if r.admissionBinding != "" {
-		args = []string{"EVAL", sourceReleaseScript, "3", source + ":meta", source + ":leases", v2AdmissionBindingKey, token, r.admissionBinding}
+		args = []string{"EVAL", sourceReleaseScript, "4", source + ":meta", source + ":leases", v2AdmissionBindingKey, source + ":witness", token, r.admissionBinding}
 	}
 	_, err := r.admissionEval(ctx, args, 0)
 	return err

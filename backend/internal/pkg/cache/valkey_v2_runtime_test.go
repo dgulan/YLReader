@@ -100,6 +100,52 @@ func TestValkeyV2DockerAdmission(t *testing.T) {
 	if e = bad.Ping(ctx); e == nil {
 		t.Fatal("no-auth client accepted")
 	}
+	// The durability marker survives these deletions. Only the scoped
+	// synthetic fixture, authenticated and identified above, is modified.
+	for _, which := range []string{"domain", "source-meta", "source-leases", "source-witness"} {
+		t.Run("partial-loss-"+which, func(t *testing.T) {
+			domain, source := key+":"+which+":domain", key+":"+which+":source"
+			lost := domain
+			if which == "domain" {
+				if d, e := r.Take(ctx, domain, 5*time.Second); e != nil || d != 0 {
+					t.Fatalf("setup active domain: %v %v", d, e)
+				}
+			} else {
+				if d, e := r.TakeSource(ctx, domain, source, "original", 1, 0, 5*time.Second); e != nil || d != 0 {
+					t.Fatalf("setup active source: %v %v", d, e)
+				}
+				if e := r.ReleaseSource(ctx, source, "stale-token"); e != nil {
+					t.Fatal(e)
+				}
+				if d, e := r.TakeSource(ctx, domain+":other", source, "second", 1, 0, 5*time.Second); e != nil || d <= 0 {
+					t.Fatalf("old token released a live lease: %v %v", d, e)
+				}
+				lost = source + ":" + which[len("source-"):]
+			}
+			if n, e := r.Delete(ctx, lost); e != nil || n != 1 {
+				t.Fatalf("setup partial loss: %d %v", n, e)
+			}
+			if e := r.CheckV2Admission(ctx); e != nil {
+				t.Fatal("binding missing before partial-state check")
+			}
+			if which == "domain" {
+				if _, e := r.Take(ctx, domain, 5*time.Second); e == nil {
+					t.Fatal("lost domain admitted")
+				}
+			} else if _, e := r.TakeSource(ctx, domain+":new", source, "third", 1, 0, 5*time.Second); e == nil {
+				t.Fatal("lost source admitted")
+			}
+			if e := r.CheckV2Admission(ctx); e == nil {
+				t.Fatal("corruption did not latch app readiness")
+			}
+			if _, e := r.Take(ctx, key+":unrelated", 5*time.Second); e == nil {
+				t.Fatal("latched corruption admitted unrelated work")
+			}
+			if e := restoreMarker(); e != nil {
+				t.Fatal(e)
+			}
+		})
+	}
 	var admitted atomic.Int32
 	var wg sync.WaitGroup
 	for n := 0; n < 16; n++ {

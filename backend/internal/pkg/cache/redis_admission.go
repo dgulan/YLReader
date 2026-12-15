@@ -8,11 +8,19 @@ import (
 )
 
 // Atomic and TTL-based: denied attempts do not extend or reserve the slot.
-const domainAdmissionScript = `
-if #KEYS > 1 and redis.call('GET', KEYS[2]) ~= ARGV[2] then return -1 end
+const domainAdmissionScript = v2AdmissionWitnessLua + `
+local v2 = #KEYS > 1
+if v2 and (not bound(KEYS[2],ARGV[2]) or not domain_valid(KEYS[1],KEYS[3],KEYS[2])) then return -1 end
 local ttl = redis.call('PTTL', KEYS[1])
 if ttl == -2 then
-  redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])
+  if v2 then
+    local clock = redis.call('TIME')
+    local expiry = tonumber(clock[1])*1000 + math.floor(tonumber(clock[2])/1000) + tonumber(ARGV[1])
+    redis.call('SET', KEYS[3], '1', 'PXAT', expiry)
+    redis.call('SET', KEYS[1], '1', 'PXAT', expiry)
+  else
+    redis.call('SET', KEYS[1], '1', 'PX', ARGV[1])
+  end
   return 0
 end
 if ttl < 0 then return -1 end
@@ -41,7 +49,7 @@ func (r *Redis) Take(ctx context.Context, key string, interval time.Duration) (t
 	}
 	args := []string{"EVAL", domainAdmissionScript, "1", key, strconv.FormatInt(ms, 10)}
 	if r.admissionBinding != "" {
-		args = []string{"EVAL", domainAdmissionScript, "2", key, v2AdmissionBindingKey, strconv.FormatInt(ms, 10), r.admissionBinding}
+		args = []string{"EVAL", domainAdmissionScript, "3", key, v2AdmissionBindingKey, key + ":witness", strconv.FormatInt(ms, 10), r.admissionBinding}
 	}
 	if err := writeCommand(conn, args...); err != nil {
 		return 0, errAdmission

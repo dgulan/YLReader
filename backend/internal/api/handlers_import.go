@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -51,6 +53,24 @@ func (s *Server) ImportLocalBook(w http.ResponseWriter, r *http.Request, params 
 		return
 	}
 
+	if s.importStage != nil {
+		// A busy tmpfs is an exhausted processing budget, not a smaller file limit.
+		select {
+		case s.importStage <- struct{}{}:
+			defer func() { <-s.importStage }()
+		default:
+			writeImportBudgetExceeded(w, r)
+			return
+		}
+		c := http.NewResponseController(w)
+		if err := c.SetReadDeadline(time.Now().Add(5 * time.Minute)); err != nil {
+			// Do not enter the staging window on a transport without a bounded read.
+			writeImportBudgetExceeded(w, r)
+			return
+		}
+		defer c.SetReadDeadline(time.Time{})
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxLocalImportBytes)
 	tmp, err := os.CreateTemp("", "yreader_upload_*.tmp")
 	if err != nil {
@@ -71,6 +91,11 @@ func (s *Server) ImportLocalBook(w http.ResponseWriter, r *http.Request, params 
 		}
 		if requestErr := requestCtx.Err(); requestErr != nil && errors.Is(err, requestErr) {
 			writeLocalImportRequestError(w, r, requestErr)
+			return
+		}
+		var netErr net.Error
+		if s.importStage != nil && errors.As(err, &netErr) && netErr.Timeout() {
+			writeImportBudgetExceeded(w, r)
 			return
 		}
 		writeError(w, r, err)
@@ -113,8 +138,7 @@ func (s *Server) ImportLocalBook(w http.ResponseWriter, r *http.Request, params 
 			return
 		}
 		if requestErr == nil && (errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)) {
-			w.Header().Set("Retry-After", "10")
-			writeErrorCode(w, r, http.StatusGatewayTimeout, "import_timeout")
+			writeImportBudgetExceeded(w, r)
 			return
 		}
 		if errors.Is(err, service.ErrDRMProtected) {
@@ -233,4 +257,9 @@ func toAPIBookForImport(b *repository.Book) Book {
 	apiBook := toAPIBook(b, nil)
 	apiBook.Progress = nil
 	return apiBook
+}
+
+func writeImportBudgetExceeded(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", "10")
+	writeErrorCode(w, r, http.StatusGatewayTimeout, "import_timeout")
 }
