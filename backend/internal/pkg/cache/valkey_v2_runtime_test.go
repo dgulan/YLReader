@@ -49,6 +49,30 @@ func TestValkeyV2DockerAdmission(t *testing.T) {
 	if e = r.BindV2Admission(ctx, string(binding), false); e != nil {
 		t.Fatal(e)
 	}
+	if phase := os.Getenv("YLREADER_ISOLATED_VALKEY_LEASE_PHASE"); phase != "" {
+		domain, source := key+":aof-domain", key+":aof-source"
+		switch phase {
+		case "hold":
+			if d, e := r.TakeSource(ctx, domain, source, "old-live", 1, 0, 30*time.Second); e != nil || d != 0 {
+				t.Fatalf("cannot hold active starting lease: %v %v", d, e)
+			}
+			t.Log("actual 30-second live source lease recorded before Valkey restart")
+		case "after-restart":
+			if d, e := r.TakeSource(ctx, domain+":other", source, "different", 1, 0, 30*time.Second); e != nil || d <= 0 {
+				t.Fatalf("AOF did not preserve the active lease/witness: %v %v", d, e)
+			}
+			if e := r.ReleaseSource(ctx, source, "old-live"); e != nil {
+				t.Fatal(e)
+			}
+			if d, e := r.TakeSource(ctx, domain+":other", source, "different", 1, 0, 30*time.Second); e != nil || d != 0 {
+				t.Fatalf("not admitted after controlled release: %v %v", d, e)
+			}
+			t.Log("actual active lease survived authenticated AOF restart; owner release reopened only this source")
+		default:
+			t.Fatal("unknown owned-fixture lease phase")
+		}
+		return
+	}
 	if _, e = r.Delete(ctx, v2AdmissionBindingKey); e != nil {
 		t.Fatal(e)
 	}

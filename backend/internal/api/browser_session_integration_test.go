@@ -117,8 +117,10 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 		t.Fatal(e)
 	}
 	streamFixture := &browserStreamFixture{slowStarted: make(chan struct{}, 1), slowCanceled: make(chan struct{}, 1)}
-	server := NewServer(Deps{Search: service.NewSearchService(app, streamFixture, nil), Books: service.NewBookService(app, files, nil).WithFetcher(browserCoverFixture{}, nil),
-		Sources: service.NewSourceService(app), Storage: files,
+	r2Fixture := &cRuntimeFetcher{jobStarted: make(chan struct{}, 1), jobStopped: make(chan struct{}, 1)}
+	r2Jobs := newCRuntimeJobs(app, r2Fixture, files)
+	server := NewServer(Deps{Jobs: r2Jobs, Search: service.NewSearchService(app, streamFixture, nil), Books: service.NewBookService(app, files, nil).WithFetcher(browserCoverFixture{}, nil),
+		Sources: service.NewSourceService(app).WithFetcher(r2Fixture), Storage: files,
 		Import:   service.NewImportService(app, files, nil),
 		Content:  service.NewContentService(app, nil, nil, nil, files, nil),
 		Progress: service.NewProgressService(app),
@@ -427,6 +429,8 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 		t.Fatal("client disconnect did not cancel upstream context")
 	}
 	t.Log("real authenticated HTTPS NDJSON flush and upstream cancellation verified")
+	t.Run("R2-import-product-route", func(t *testing.T) { runCRuntimeImport(t, expect, origin, tmp, foreign, app, alice) })
+	t.Run("R2-job-product-route", func(t *testing.T) { runCRuntimeJob(t, expect, origin, tmp, foreign, app, alice, r2Fixture, r2Jobs) })
 	t.Log("real source repository + service/HTTP body CAS, protected export, TXT import and private chapter verified")
 	_, b = expect(200, "GET", "auth/sessions", "", pers, "", "")
 	if bytes.Contains(b, []byte(p3.DeviceSessionID.String())) {
@@ -522,13 +526,26 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 		})
 	}()
 	go func() { defer close(bDone); svc.RunPruning(pruneCtx, 10*time.Millisecond, nil) }()
-	select {
-	case e := <-ticks:
-		if e != nil {
-			t.Fatal(e)
+	// With two prune workers the first callback can precede the other
+	// transaction committing. Keep the same assertion, wait for the row.
+	pruneDeadline := time.NewTimer(3 * time.Second)
+	defer pruneDeadline.Stop()
+waitPrune:
+	for {
+		select {
+		case e := <-ticks:
+			if e != nil {
+				t.Fatal(e)
+			}
+			var remain int
+			if e := app.QueryRow(ctx, "SELECT count(*) FROM browser_sessions WHERE id=$1", p3.DeviceSessionID).Scan(&remain); e != nil {
+				t.Fatal(e)
+			} else if remain == 0 {
+				break waitPrune
+			}
+		case <-pruneDeadline.C:
+			t.Fatal("maintenance did not prune expired row before deadline")
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("maintenance tick never completed")
 	}
 	stopPrune()
 	for _, d := range []chan struct{}{aDone, bDone} {
