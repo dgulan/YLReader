@@ -140,10 +140,14 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 
 		start := time.Now()
 		body, repl, replacement, first := splitReplace(sr.rule)
-		body, err := e.makeUp(ctx, body, result)
-		if err != nil {
-			rec.record(sr.traceMode, sr.rule, input, start, nil, err)
-			return nil, err
+		// JavaScript uses fixed author code and bound values, not rule makeup.
+		if sr.mode != ModeJS {
+			var err error
+			body, err = e.makeUp(ctx, body, result)
+			if err != nil {
+				rec.record(sr.traceMode, sr.rule, input, start, nil, err)
+				return nil, err
+			}
 		}
 		var next []string
 		var evalErr error
@@ -160,7 +164,7 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 				if i == 0 {
 					nodeResult = initialJSResult
 				}
-				next, evalErr = e.evalMode(ctx, sr.mode, body, modeInput, nodeResult)
+				next, evalErr = e.evalMode(ctx, sr.mode, body, modeInput, nodeResult, input)
 			}
 		} else {
 			next = result
@@ -472,7 +476,7 @@ func (e *Engine) stepVariables(input any) map[string]any {
 }
 
 // evalMode 按模式求值规则体，返回列表结果。
-func (e *Engine) evalMode(ctx context.Context, mode Mode, rule string, result []string, nodeResult *any) ([]string, error) {
+func (e *Engine) evalMode(ctx context.Context, mode Mode, rule string, result []string, nodeResult *any, slotContent string) ([]string, error) {
 	content := ""
 	if len(result) > 0 {
 		content = result[0]
@@ -486,7 +490,11 @@ func (e *Engine) evalMode(ctx context.Context, mode Mode, rule string, result []
 		if e.sb == nil {
 			return nil, sandbox.ErrRuleExecution
 		}
-		out, err := e.sb.Eval(ctx, rule, e.stepVariables(stepInput))
+		program, vars, err := e.bindJSDataSlots(ctx, rule, slotContent, stepInput)
+		if err != nil {
+			return nil, err
+		}
+		out, err := e.sb.Eval(ctx, program, vars)
 		if err != nil {
 			return nil, err
 		}

@@ -86,7 +86,11 @@ func (e *Engine) evalJSBody(ctx context.Context, script, content string) (string
 	if e.sb == nil {
 		return "", sandbox.ErrRuleExecution
 	}
-	return e.sb.Eval(ctx, script, e.stepVariables(content))
+	program, vars, err := e.bindJSDataSlots(ctx, script, content, content)
+	if err != nil {
+		return "", err
+	}
+	return e.sb.Eval(ctx, program, vars)
 }
 
 // evalJSValue 执行 JS 并返回导出后的 Go 值（用于数组/对象切分）。
@@ -94,7 +98,11 @@ func (e *Engine) evalJSValue(ctx context.Context, script, content string) (any, 
 	if e.sb == nil {
 		return nil, sandbox.ErrRuleExecution
 	}
-	return e.sb.EvalValue(ctx, script, e.stepVariables(content))
+	program, vars, err := e.bindJSDataSlots(ctx, script, content, content)
+	if err != nil {
+		return nil, err
+	}
+	return e.sb.EvalValue(ctx, program, vars)
 }
 
 // nodesFromJSValue 把 JS 导出值包装为节点列表：数组逐项，对象→NodeJSON，
