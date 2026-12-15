@@ -29,6 +29,7 @@ if mt ~= 'none' then
   if not tokens or not updated or not (updated >= 0 and updated <= now) or not (tokens >= 0 and tokens <= n) then return -1 end
 end
 if redis.call('ZCARD', KEYS[3]) > 256 then return -1 end
+if not v2 then redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', now) end
 local count = redis.call('ZCOUNT', KEYS[3], '('..now, '+inf')
 local cap = 256
 if window == 0 then cap = n end
@@ -53,9 +54,14 @@ redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', now)
 redis.call('ZADD', KEYS[3], now+lease, ARGV[1])
 if window > 0 then tokens = tokens-1 else tokens = 0 end
 redis.call('HSET', KEYS[2], 'p', policy, 't', tostring(tokens), 'u', tostring(now))
-redis.call('PEXPIREAT', KEYS[2], now+lifetime)
-redis.call('PEXPIREAT', KEYS[3], now+lifetime)
-if v2 and not save_source(KEYS[2],KEYS[3],KEYS[6]) then return -1 end
+if v2 then
+  redis.call('PEXPIREAT', KEYS[2], now+lifetime)
+  redis.call('PEXPIREAT', KEYS[3], now+lifetime)
+  if not save_source(KEYS[2],KEYS[3],KEYS[6]) then return -1 end
+else
+  redis.call('PEXPIRE', KEYS[2], lifetime)
+  redis.call('PEXPIRE', KEYS[3], lifetime)
+end
 return 0
 `
 

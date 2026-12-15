@@ -262,7 +262,7 @@ func runVariant(v2 bool) error {
 		DomainLimiter:    fetcher.NewDomainLimiter(admission),
 		OnBlockedRequest: api.RecordBlockedRequest,
 	})
-	sourceImportFetcher := ft
+	var sourceImportFetcher service.Fetcher = ft
 	if v2 {
 		sourceImportFetcher = ft.ForSourceImport()
 	}

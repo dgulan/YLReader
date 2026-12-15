@@ -66,7 +66,7 @@ func (s *SourceService) FetchSourcesFromURL(ctx context.Context, rawURL string) 
 		return "", fmt.Errorf("%w: remote fetcher unavailable", fetcher.ErrUpstreamError)
 	}
 	resp, err := s.ft.Get(ctx, trimmed, nil)
-	if errors.Is(err, fetcher.ErrBodyTooLarge) {
+	if errors.Is(err, fetcher.ErrSourceImportTooLarge) {
 		return "", ErrImportPayloadTooLarge
 	}
 	if err != nil {

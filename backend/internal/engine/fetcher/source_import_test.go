@@ -72,7 +72,7 @@ func TestSourceImportBoundedHTTP(t *testing.T) {
 			return d.DialContext(c, network, srv.Listener.Addr().String())
 		},
 	})
-	if _, e := f.Get(t.Context(), sourceFixtureURL+"/legacy", nil); !errors.Is(e, ErrBodyTooLarge) {
+	if _, e := f.Get(t.Context(), sourceFixtureURL+"/legacy", nil); !errors.Is(e, ErrBodyTooLarge) || errors.Is(e, ErrSourceImportTooLarge) {
 		t.Fatalf("ordinary 16 MiB boundary: %v", e)
 	}
 	imp := f.ForSourceImport()
@@ -85,7 +85,7 @@ func TestSourceImportBoundedHTTP(t *testing.T) {
 		t.Run(tt.path, func(t *testing.T) {
 			r, e := imp.Get(t.Context(), sourceFixtureURL+tt.path, nil)
 			if tt.size == 0 {
-				if !errors.Is(e, ErrBodyTooLarge) {
+				if !errors.Is(e, ErrBodyTooLarge) || !errors.Is(e, ErrSourceImportTooLarge) {
 					t.Fatalf("expected size rejection: %v", e)
 				}
 			} else if e != nil || len(r.Body) != tt.size || !strings.HasPrefix(string(r.Body[:len(valid)]), valid) {

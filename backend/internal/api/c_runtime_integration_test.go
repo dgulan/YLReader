@@ -35,7 +35,7 @@ func (f *cRuntimeFetcher) Get(ctx context.Context, target string, _ http.Header)
 		b := []byte(`[{"bookSourceUrl":"https://imported.fixture.invalid","bookSourceName":"R2 Import"}]`)
 		return reply(append(b, bytes.Repeat([]byte(" "), (17<<20)-len(b))...))
 	case "https://cf0074.fixture.invalid/oversize":
-		return nil, fetcher.ErrBodyTooLarge
+		return nil, fetcher.ErrSourceImportTooLarge
 	case "https://cf0074.fixture.invalid/records":
 		return reply([]byte("[" + strings.Repeat(`{"bookSourceUrl":"https://ignored.fixture.invalid","bookSourceName":"Ignored"},`, 5000) + `{"bookSourceUrl":"https://ignored2.fixture.invalid","bookSourceName":"Ignored"}]`))
 	case "https://jobs.fixture.invalid/chapter":
