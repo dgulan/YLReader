@@ -71,6 +71,8 @@ func TestWave59CF0215HelperMain(t *testing.T) {
 	if os.Getenv(wave59HelperEnv) != "main" {
 		return
 	}
+	// The helper process is a go test binary; emulate the historical server CLI, not go test flags.
+	os.Args = os.Args[:1]
 	main()
 }
 

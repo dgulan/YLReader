@@ -20,16 +20,16 @@ import (
 )
 
 const (
-	wave57HelperEnv       = "WAVE57_CF0217_HELPER"
-	wave57ObserveDSNEnv   = "WAVE57_CF0217_OBSERVE_DSN"
-	wave57AppNameEnv      = "WAVE57_CF0217_APP_NAME"
-	wave57PostSeedGuard   = "invalid-redis-scheme://w57-post-seed-guard"
-	wave57DeferMarker     = "WAVE57_DEFER_EXECUTED"
-	wave57RunErrPrefix    = "WAVE57_RUN_ERR="
-	wave57RunOKMarker     = "WAVE57_RUN_OK"
-	wave57PGActivePrefix  = "WAVE57_PG_ACTIVE_AFTER_RETURN="
-	wave57ValidSecret     = "0123456789abcdef0123456789abcdef"
-	wave57ValidHeaderKey  = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	wave57HelperEnv      = "WAVE57_CF0217_HELPER"
+	wave57ObserveDSNEnv  = "WAVE57_CF0217_OBSERVE_DSN"
+	wave57AppNameEnv     = "WAVE57_CF0217_APP_NAME"
+	wave57PostSeedGuard  = "invalid-redis-scheme://w57-post-seed-guard"
+	wave57DeferMarker    = "WAVE57_DEFER_EXECUTED"
+	wave57RunErrPrefix   = "WAVE57_RUN_ERR="
+	wave57RunOKMarker    = "WAVE57_RUN_OK"
+	wave57PGActivePrefix = "WAVE57_PG_ACTIVE_AFTER_RETURN="
+	wave57ValidSecret    = "0123456789abcdef0123456789abcdef"
+	wave57ValidHeaderKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 )
 
 // TestWave57CF0217HelperRun executes the real production run() inside an isolated
@@ -65,6 +65,8 @@ func TestWave57CF0217HelperMain(t *testing.T) {
 	if os.Getenv(wave57HelperEnv) != "main" {
 		return
 	}
+	// The helper process is a go test binary; emulate the historical server CLI, not go test flags.
+	os.Args = os.Args[:1]
 	main()
 }
 
@@ -293,16 +295,16 @@ func TestWave57CF0217_SeedUserFailureFailsClosedAndCleansPool(t *testing.T) {
 		opsAddr := fmt.Sprintf("127.0.0.1:%d", opsPort)
 
 		res := wave57RunSubprocess(t, "run", map[string]string{
-			"ENVIRONMENT":         "development",
-			"JWT_SECRET":          wave57ValidSecret,
-			"DATABASE_URL":        wave57WithAppName(t, dsn, appName),
-			"SEED_USERNAME":       strings.Repeat("a", 65), // exceeds CHECK (char_length(username) BETWEEN 1 AND 64)
-			"SEED_PASSWORD":       "wave57-seed-password",
-			"REDIS_URL":           wave57PostSeedGuard,
-			"PORT":                strconv.Itoa(mainPort),
-			"OPS_ADDR":            opsAddr,
-			wave57ObserveDSNEnv:   dsn,
-			wave57AppNameEnv:      appName,
+			"ENVIRONMENT":       "development",
+			"JWT_SECRET":        wave57ValidSecret,
+			"DATABASE_URL":      wave57WithAppName(t, dsn, appName),
+			"SEED_USERNAME":     strings.Repeat("a", 65), // exceeds CHECK (char_length(username) BETWEEN 1 AND 64)
+			"SEED_PASSWORD":     "wave57-seed-password",
+			"REDIS_URL":         wave57PostSeedGuard,
+			"PORT":              strconv.Itoa(mainPort),
+			"OPS_ADDR":          opsAddr,
+			wave57ObserveDSNEnv: dsn,
+			wave57AppNameEnv:    appName,
 		})
 
 		if res.ExitCode != 0 {
