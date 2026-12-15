@@ -36,11 +36,11 @@
 1. 启动全新同版本 PostgreSQL、Valkey、双 Worker 专属资源，执行可信迁移但不要启动 App 或种子初始化。库卷用**目标专属的正确非空文件副本**，与源脱钩，同一书库不能同时供两个可写实例使用；库内容验证阶段不写入、不改名、不删除。
 2. 比对目标数据库实例身份、书库快照 UUID、Valkey 新空卷及当次进程 run_id。使用受限的目标 migrator 角色，归档、密码及私有加密材料放置在受保护入口；不要发布宿主或公网端口。
 3. 运行实际 CLI：
-   
+
    ~~~sh
    /backup v2-restore --storage /store --file /archive/new.v2 --key-file /keys/archive.key --instance NEW_DB_UUID --library-id SNAPSHOT_UUID --valkey-run-id NEW_VALKEY_RUN_ID
    ~~~
-   
+
    只有完成整个归档认证、schema/身份核对、逐对象实读匹配、数据和序列读回、Valkey 新身份初始化并提交后才接流量。负例分为“预检失败未写入”和“已进入恢复目标 pending”；都不能通过启动 App 来掩盖错误。
 4. 如果知道目标已 pending，保留现场，严禁手改标记、清 Valkey、自动重试、重绑或覆盖非空数据。新尝试用另一套全新目标。如果提交回执不明，先隔离并独立只读读回目标身份、restore_pending、数据/摘要、实际对象和 Valkey 标记/运行身份；不能假定未知回执必然回滚或必然 pending。只有核验准确目标完成状态才解封入口。原数据库及归档保留。日常备份恢复不独立回滚旧 Valkey。
 
