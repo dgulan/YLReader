@@ -159,3 +159,34 @@ func TestWorkerContainerIntegration(t *testing.T) {
 		}
 	})
 }
+
+// TestRemoteSmallResponseBudget exercises the production wire client and real
+// no-network Worker. The returned synthetic strings never exceed three bytes.
+func TestRemoteSmallResponseBudget(t *testing.T) {
+	path := os.Getenv("TEST_SANDBOX_WORKER_SOCKET")
+	if path == "" {
+		t.Skip("requires separately isolated worker container")
+	}
+	const successfulReplyBytes = 38 // 13 header + 25 JSON/base64 for "abc"
+	var callbacks atomic.Int32
+	s, err := NewRemote(Config{}, workerHTTPFunc(func(ctx context.Context, method, url string, body []byte) ([]byte, error) {
+		callbacks.Add(1)
+		return []byte("abc"), nil
+	}), []string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.remote.responseBudgetBytes = 2 * successfulReplyBytes
+	out, err := s.Eval(t.Context(), "java.get('https://fixture.invalid/one')+java.get('https://fixture.invalid/two')", nil)
+	if err != nil || out != "abcabc" || callbacks.Load() != 2 {
+		t.Fatalf("exact result=%q cb=%d %v", out, callbacks.Load(), err)
+	}
+	out, err = s.Eval(t.Context(), "java.get('https://fixture.invalid/one');java.get('https://fixture.invalid/two');java.get('https://fixture.invalid/three')", nil)
+	if !errors.Is(err, ErrRuleExecution) || out != "" || callbacks.Load() != 5 {
+		t.Fatalf("bounded overflow result=%q cb=%d %v", out, callbacks.Load(), err)
+	}
+	out, err = s.Eval(t.Context(), "java.get('https://fixture.invalid/next')", nil)
+	if err != nil || out != "abc" || callbacks.Load() != 6 {
+		t.Fatalf("next evaluation result=%q cb=%d %v", out, callbacks.Load(), err)
+	}
+}

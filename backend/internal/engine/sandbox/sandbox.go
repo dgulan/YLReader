@@ -236,6 +236,11 @@ func (s *Sandbox) evaluate(parent context.Context, script string, vars map[strin
 			} else if goja.IsUndefined(value) || goja.IsNull(value) {
 				result = ""
 			} else {
+				// Check the rope's UTF-16 length before flattening into UTF-8.
+				if text, ok := value.(goja.String); ok && text.Length() > s.cfg.OutputLimit {
+					err = ErrSandboxOutputLimit
+					return
+				}
 				out := value.String()
 				if len(out) > s.cfg.OutputLimit {
 					err = ErrSandboxOutputLimit

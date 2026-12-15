@@ -255,8 +255,11 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 		if mode.binaryLimit > 0 {
 			limit = min(limit, mode.binaryLimit)
 		}
-		prefix, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
+		prefix, readErr := readBudgetedResponse(ctx, resp.Body, limit, false)
 		resp.Body.Close()
+		if errors.Is(readErr, ErrResponseBudget) {
+			return nil, readErr
+		}
 		if challengeResponse(resp.StatusCode, resp.Header, prefix) {
 			return nil, ErrChallengeRequired
 		}
@@ -335,7 +338,7 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 	if mode.binaryLimit > 0 {
 		limit = min(limit, mode.binaryLimit)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	raw, err := readBudgetedResponse(ctx, resp.Body, limit, true)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUpstreamError, err)
 	}
@@ -360,7 +363,7 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 			}
 		}
 		r := transform.NewReader(bytes.NewReader(raw), detected.NewDecoder())
-		data, err = io.ReadAll(io.LimitReader(r, limit+1))
+		data, err = readBudgetedResponse(ctx, r, limit, true)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrUpstreamError, err)
 		}

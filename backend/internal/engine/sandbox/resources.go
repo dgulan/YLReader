@@ -223,6 +223,9 @@ func (b *valueBudget) output(value goja.Value, depth int, active map[*goja.Objec
 			return nil, ErrRuleExecution
 		}
 	}
+	if text, ok := value.(goja.String); ok && text.Length() > b.bytes {
+		return nil, ErrSandboxOutputLimit
+	}
 	v := value.Export()
 	switch v.(type) {
 	case string:
