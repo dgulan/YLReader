@@ -40,11 +40,12 @@ func serverRunID(info []byte) (string, error) {
 	id := ""
 	mode := ""
 	for _, line := range strings.Split(string(info), "\r\n") {
-		if strings.HasPrefix(line, "redis_mode:") {
+		field, value, present := strings.Cut(line, ":")
+		if present && (field == "redis_mode" || field == "server_mode") {
 			if mode != "" {
 				return "", ErrIdentityObservation
 			}
-			mode = strings.TrimPrefix(line, "redis_mode:")
+			mode = value
 			if mode != "standalone" {
 				return "", ErrIdentityObservation
 			}

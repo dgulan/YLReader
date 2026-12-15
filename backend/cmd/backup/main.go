@@ -51,6 +51,13 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out, errs io.Writer, open openControl, clock func() time.Time) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "v2-id", "v2-create", "v2-inspect", "v2-restore":
+			return runV2(ctx, args, out, errs)
+		}
+	}
+
 	if len(args) > 0 && (args[0] == "inspect" || args[0] == "plan") {
 		return runPreview(ctx, args, out, errs, open, clock)
 	}

@@ -126,6 +126,35 @@ func runVariant(v2 bool) error {
 		return err
 	}
 	dbCancel()
+	// On the single supported LocalFS volume, hold both leases for the
+	// entire product lifetime (including job drain). Backups refuse an
+	// active instance instead of pretending a PG dump covers its files.
+	if v2 {
+		fileLease, e := storage.V2StorageLease(storageDir, false)
+		if e != nil {
+			log.Error("v2 storage requires a ready volume outside maintenance")
+			return e
+		}
+		defer fileLease.Close()
+		leaseCtx, stopLease := context.WithTimeout(ctx, 5*time.Second)
+		holder, e := pool.Acquire(leaseCtx)
+		if e != nil {
+			stopLease()
+			return errors.New("v2 maintenance connection unavailable")
+		}
+		session := holder.Hijack()
+		defer func() {
+			end, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = session.Close(end)
+		}()
+		e = migration.V2Lease(leaseCtx, session, false)
+		stopLease()
+		if e != nil {
+			log.Error("v2 database maintenance in progress")
+			return e
+		}
+	}
 	checkSchema := func(c context.Context) error { return repository.CheckSchema(c, pool) }
 	if v2 {
 		checkSchema = func(c context.Context) error {
