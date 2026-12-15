@@ -31,6 +31,7 @@ type wave08Rows struct {
 	pgx.Rows
 	next, total int
 	scan        func(...any) error
+	raw         [][]byte
 }
 
 func (r *wave08Rows) Next() bool {
@@ -41,6 +42,7 @@ func (r *wave08Rows) Next() bool {
 func (r *wave08Rows) Scan(dest ...any) error { return r.scan(dest...) }
 func (r *wave08Rows) Close()                 {}
 func (r *wave08Rows) Err() error             { return nil }
+func (r *wave08Rows) RawValues() [][]byte    { return r.raw }
 
 type wave08DB struct {
 	pgx.Tx
@@ -99,8 +101,10 @@ func (db *wave08DB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, er
 		db.ruleQueries = append(db.ruleQueries, sql)
 		return &wave08Rows{}, nil
 	case strings.Contains(sql, "LEFT JOIN chapter_source_overrides"):
-		return &wave08Rows{total: 1, scan: func(d ...any) error {
-			*d[5].(*string) = "Stored chapter"
+		// The joined freshness column precedes the chapter data. RawValues
+		// distinguishes a present chapter from a stamp-only result.
+		return &wave08Rows{total: 1, raw: [][]byte{nil, {1}}, scan: func(d ...any) error {
+			*d[6].(*string) = "Stored chapter"
 			return nil
 		}}, nil
 	case strings.Contains(sql, "FROM chapters c") && strings.Contains(sql, "ORDER BY c.sort_order"):
