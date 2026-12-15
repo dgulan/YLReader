@@ -31,7 +31,7 @@ services:
     cap_drop: [ALL]
     environment:
       VALKEY_PASSWORD: ${YLREADER_VALKEY_PASSWORD:?valkey secret required}
-    command: ["sh","-ec","exec valkey-server --requirepass \"$$VALKEY_PASSWORD\" --appendonly yes --appendfsync always --maxmemory 64mb --maxmemory-policy noeviction --dir /data"]
+    command: ["sh","-ec","exec valkey-server --requirepass \"$$VALKEY_PASSWORD\" --appendonly yes --appendfsync always --no-appendfsync-on-rewrite no --aof-load-truncated no --maxmemory 64mb --maxmemory-policy noeviction --dir /data"]
     volumes: [cache:/data]
     depends_on:
       permissions: {condition: service_completed_successfully}

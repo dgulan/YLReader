@@ -27,3 +27,10 @@ v2 生产准入要求 Valkey AOF + appendfsync always、noeviction，正文等�
 100 MiB 为本地上传 HTTP 上限，TXT 仍有其 64 MiB 解析上限。v2 暂存一次只接纳一个上传，忙时返回现有 import_timeout 及 Retry-After。读取阶段有5分钟上限，取消、失败与成功均释放暂存及槽位。99 MiB 左右的合法 EPUB 使用独占暂存，独立单条目解压与总预算保持原值。
 
 候选出口叠加文件为 compose.v2.egress.yaml。只在目标环境单独批准 App 出口后，以基础 Compose 和该叠加文件共同运行。此文件使只有 App 接入的 edge 具有默认网关和出站 NAT；现有 API 宿主端口依旧仅回环，PG/Valkey 仍在 internal 网络，Worker 仍为无网络模式。先用 compose config 复核，未取得环境授权不得启动叠加文件；本轮只验静态实际合并结果，没有启用出口。网络层必须另做可接受目的地址/端口策略及受控实证，正常抓取仍使用现有受检 DNS/IP/重定向合同。
+
+
+## R3：AOF 不完整尾部
+
+部署明确设置 appendfsync always、no-appendfsync-on-rewrite no、aof-load-truncated no 和 noeviction。正常可读 AOF 恢复不变；检测到截断时 Valkey 不启动，App 不应绕过就绪/准入。先停止流量并封存损坏的独占 AOF、保留既有 PostgreSQL/作业状态，按已验证的恢复流程处置；不执行自动截尾、FLUSH、重建 marker 或误重放作业。
+
+此项只收紧可观测截断，不识别完整但陈旧的一致快照回滚或所有成对见证同时消失。若有快照回退、磁盘/持久化故障或不明重启证据，暂停新流量，确认握手与未确认任务、排空有界在途工作，并用经批准的有身份的新目标处置；不能把 PING、正常 Docker 状态或 marker 存在当作储存世代证明。
