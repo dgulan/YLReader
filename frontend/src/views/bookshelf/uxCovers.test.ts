@@ -131,3 +131,27 @@ it('ignores late cover bytes from a previous bookshelf after switching accounts'
   expect(fetcher.mock.calls.map(([url])=>url)).toEqual(['/api/v1/books/old/cover','/api/v1/books/new/cover'])
   expect(create).toHaveBeenCalledTimes(1)
 })
+
+it('requests an imported local book cover without an external URL, and never exposes it after logout', async () => {
+  setSession({access_token:'fixture-local',refresh_token:'fixture-local',token_type:'Bearer',expires_in:900,
+    user:{id:'local-owner',username:'local-owner',role:'user',token_version:1,created_at:''}})
+  vi.spyOn(api, 'books').mockResolvedValue({items:[{id:'local-epub',name:'Imported fixture',book_type:'local',cover_url:null,total_chapters:1}],
+    total:1,page:1,page_size:20} as Model<'BookPage'>)
+  const RealURL = URL
+  const revoke = vi.fn()
+  vi.stubGlobal('URL', class extends RealURL {
+    static createObjectURL() { return 'blob:local-fixture' }
+    static revokeObjectURL = revoke
+  })
+  const fetcher = vi.fn(async (url: string) => {
+    expect(url).toMatch(/\/books\/local-epub\/cover$/)
+    return new Response(new Blob(['fixture'], {type:'image/png'}), {headers:{'Content-Type':'image/png'}})
+  })
+  vi.stubGlobal('fetch', fetcher)
+  await mount()
+  await vi.waitFor(() => expect(host.querySelector('.book-cover img')?.getAttribute('src')).toBe('blob:local-fixture'))
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  setSession(null)
+  await vi.waitFor(() => expect(host.querySelector('.book-cover img')).toBeNull())
+  expect(revoke).toHaveBeenCalledWith('blob:local-fixture')
+})
