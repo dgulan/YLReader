@@ -430,7 +430,9 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 	}
 	t.Log("real authenticated HTTPS NDJSON flush and upstream cancellation verified")
 	t.Run("R2-import-product-route", func(t *testing.T) { runCRuntimeImport(t, expect, origin, tmp, foreign, app, alice) })
-	t.Run("R2-job-product-route", func(t *testing.T) { runCRuntimeJob(t, expect, origin, tmp, foreign, app, alice, r2Fixture, r2Jobs) })
+	t.Run("R2-job-product-route", func(t *testing.T) {
+		runCRuntimeJob(t, expect, origin, tmp, foreign, app, alice, r2Fixture, r2Jobs, files)
+	})
 	t.Log("real source repository + service/HTTP body CAS, protected export, TXT import and private chapter verified")
 	_, b = expect(200, "GET", "auth/sessions", "", pers, "", "")
 	if bytes.Contains(b, []byte(p3.DeviceSessionID.String())) {

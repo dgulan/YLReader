@@ -100,7 +100,7 @@ func runCRuntimeImport(t *testing.T, expect cRuntimeExpect, origin string, owner
 	t.Log("R2 actual v2 HTTPS API/PG: synthetic remote payload 17 MiB, dry-run zero writes, one stored row, duplicate stable, over budget 413, >5000 records 422, owner isolation")
 }
 
-func runCRuntimeJob(t *testing.T, expect cRuntimeExpect, origin string, owner, other *http.Cookie, app *pgxpool.Pool, uid uuid.UUID, f *cRuntimeFetcher, jobs *service.JobService) {
+func runCRuntimeJob(t *testing.T, expect cRuntimeExpect, origin string, owner, other *http.Cookie, app *pgxpool.Pool, uid uuid.UUID, f *cRuntimeFetcher, jobs *service.JobService, files storage.Provider) {
 	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
 	defer stop()
 	jobs.StartWorkers(ctx)
