@@ -22,7 +22,7 @@ REQUIRED_RUNS = [
     "bash scripts/release/ci-v2.sh compose",
     "bash scripts/release/ci-v2.sh layout",
 ]
-EXPECTED_ACTIONS = ["actions/checkout@v4", "actions/setup-go@v5", "actions/setup-node@v4"]
+EXPECTED_ACTIONS = ["actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff", "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"]
 
 
 class WorkflowError(ValueError):
@@ -49,7 +49,7 @@ def check(ok, reason):
 
 def validate(model):
     check(set(model) == {"name", "on", "permissions", "jobs"}, "unexpected workflow keys")
-    check(model["on"] == {"pull_request": None, "push": {"branches": ["**"]}}, "unexpected trigger; no tag, schedule, or manual entry")
+    check(model["on"] == {"pull_request": None}, "unexpected trigger; no tag, schedule, or manual entry")
     check(model["permissions"] == {"contents": "read"}, "only contents:read is allowed")
     check(set(model["jobs"]) == {"validate"}, "no publish or downstream job exists")
     job = model["jobs"]["validate"]
@@ -87,7 +87,7 @@ def validate(model):
         {"persist-credentials": False}, {"go-version": "1.27.5", "cache": False}, {"node-version": "22.23.5"},
     ], "credentials, cache or setup version drift")
     check([step.get("uses") for step in job["steps"][:4]] ==
-          ["actions/checkout@v4", None, "actions/setup-go@v5", "actions/setup-node@v4"], "tool setup order drift")
+          ["actions/checkout@11d5960a326750d5838078e36cf38b85af677262", None, "actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff", "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"], "tool setup order drift")
 
 
 def negative_cases(model):
@@ -101,7 +101,8 @@ def negative_cases(model):
         else:
             raise WorkflowError("false acceptance: " + label)
 
-    rejected("tag trigger", lambda m: m["on"]["push"].update(tags=["v*"]))
+    rejected("tag trigger", lambda m: m["on"].update(push={"tags":["v*"]}))
+    rejected("branch push trigger", lambda m: m["on"].update(push={"branches":["**"]}))
     rejected("manual trigger", lambda m: m["on"].update(workflow_dispatch={}))
     rejected("token write", lambda m: m["permissions"].update(packages="write"))
     rejected("downstream publisher", lambda m: m["jobs"].update(publish={"needs": "validate"}))
@@ -117,10 +118,10 @@ def main():
     args = parser.parse_args()
     try:
         files = sorted(p.name for p in PATH.iterdir() if p.suffix in {".yml", ".yaml"})
-        check(files == ["release.yml"], "unexpected extra workflow route")
-        model = yaml.load((PATH / "release.yml").read_text(encoding="utf-8"), Loader=UniqueLoader)
+        check(files == ["v2-readonly-validation.yml"], "unexpected extra workflow route")
+        model = yaml.load((PATH / "v2-readonly-validation.yml").read_text(encoding="utf-8"), Loader=UniqueLoader)
         validate(model)
-        print("One read-only validation job; PR and branch push only; no publication edge.")
+        print("One read-only validation job; PR only; no publication edge.")
         if args.self_test:
             negative_cases(model)
     except (TypeError, ValueError, KeyError, yaml.YAMLError) as error:
