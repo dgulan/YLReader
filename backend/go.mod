@@ -2,6 +2,8 @@ module yreader/backend
 
 go 1.26.11
 
+toolchain go1.27.5
+
 require (
 	filippo.io/age v1.3.2
 	github.com/PuerkitoBio/goquery v1.9.2
@@ -15,8 +17,8 @@ require (
 	github.com/prometheus/client_golang v1.20.5
 	github.com/tidwall/gjson v1.17.1
 	go.uber.org/goleak v1.3.0
-	golang.org/x/crypto v0.59.0
-	golang.org/x/net v0.62.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.5.0

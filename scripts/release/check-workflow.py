@@ -68,7 +68,7 @@ def validate(model):
         check(not re.search(r"\$\{\{|\b(?:docker\s+(?:push|login)|gh\s+|git\s+push|curl\s+|wget\s+)", run), "unexpected outgoing command or interpolated context")
         if "\n" in run:
             statements = [
-                'test "$(go version)" = "go version go1.26.11 linux/amd64"',
+                'test "$(go version)" = "go version go1.27.5 linux/amd64"',
                 'test "$(node --version)" = "v22.23.5"',
                 'test "$(npm --version)" = "10.9.9"',
                 'export GOTOOLCHAIN=local GOENV=off GOTELEMETRY=off',
@@ -84,7 +84,7 @@ def validate(model):
     check(existing == EXPECTED_ACTIONS and positions == REQUIRED_RUNS, "required validation entrance or order missing")
     actions = [step for step in job["steps"] if "uses" in step]
     check([step["with"] for step in actions] == [
-        {"persist-credentials": False}, {"go-version": "1.26.11", "cache": False}, {"node-version": "22.23.5"},
+        {"persist-credentials": False}, {"go-version": "1.27.5", "cache": False}, {"node-version": "22.23.5"},
     ], "credentials, cache or setup version drift")
     check([step.get("uses") for step in job["steps"][:4]] ==
           ["actions/checkout@v4", None, "actions/setup-go@v5", "actions/setup-node@v4"], "tool setup order drift")

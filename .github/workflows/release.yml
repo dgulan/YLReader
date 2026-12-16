@@ -20,7 +20,7 @@ jobs:
         run: python3 scripts/release/check-workflow.py
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.27.5"
           cache: false
       - uses: actions/setup-node@v4
         with:
@@ -28,7 +28,7 @@ jobs:
       - name: Prepare fixed dependencies on the dedicated CI runner
         shell: bash
         run: |
-          test "$(go version)" = "go version go1.26.11 linux/amd64"
+          test "$(go version)" = "go version go1.27.5 linux/amd64"
           test "$(node --version)" = "v22.23.5"
           test "$(npm --version)" = "10.9.9"
           export GOTOOLCHAIN=local GOENV=off GOTELEMETRY=off

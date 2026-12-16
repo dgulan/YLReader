@@ -20,7 +20,7 @@ clean(){ env -i PATH="$PATH" HOME="$scratch/home" TMPDIR="$scratch/t" LANG=C.UTF
   GOENV=off GOTELEMETRY=off "$@"; }
 go_ready(){
   [[ -d "$modcache" && -n "$gocache" ]]
-  [[ $(clean go version) == 'go version go1.26.11 linux/amd64' ]]
+  [[ $(clean go version) == 'go version go1.27.5 linux/amd64' ]]
 }
 node_ready(){
   [[ $(clean node --version) == 'v22.23.5' && $(clean npm --version) == '10.9.9' ]]

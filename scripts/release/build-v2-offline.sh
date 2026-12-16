@@ -47,7 +47,7 @@ docker run "${common[@]}" --name "$id-go" --tmpfs /tmp:rw,nosuid,nodev,mode=1777
   -e 'CGO_ENABLED=0' -e GOCACHE=/build -e GOMODCACHE=/modules -e GOOS=linux -e GOARCH=amd64 -e GOAMD64=v1 \
   --workdir /src --entrypoint /bin/sh "$E01_HELPER_ID" -exc '
     umask 077
-    test "$(/go/bin/go env GOVERSION)" = go1.26.11
+    test "$(/go/bin/go env GOVERSION)" = go1.27.5
     /go/bin/go version
     for spec in server:yreader backup:backup migrator:migrator sandboxworker:sandboxworker; do
       /go/bin/go build -mod=readonly -buildvcs=false -p 3 -trimpath -ldflags="-s -w" -o "/out/${spec#*:}" "./cmd/${spec%:*}"
