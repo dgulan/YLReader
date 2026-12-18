@@ -30,5 +30,5 @@ export function isCacheableShellURL(rawUrl: string, origin: string, method = 'GE
   if (parsed.origin !== origin) return false
   if (parsed.pathname === '/api' || parsed.pathname.startsWith('/api/')) return false
   if (parsed.pathname.startsWith('/assets/')) return !parsed.search
-  return /^(?:\/(?:login|bookshelf|admin|settings(?:\/(?:sessions|replace-rules))?)\/?|\/(?:reader\/[^/.]+|books\/[^/.]+\/(?:cache|edit)|admin\/sources\/[^/.]+)\/?|\/(?:manifest\.webmanifest|icon\.svg)?)$/.test(parsed.pathname)
+  return /^(?:\/(?:login|bookshelf|admin|settings(?:\/(?:accounts|sessions|replace-rules))?)\/?|\/(?:reader\/[^/.]+|books\/[^/.]+\/(?:cache|edit)|admin\/sources\/[^/.]+)\/?|\/(?:manifest\.webmanifest|icon\.svg)?)$/.test(parsed.pathname)
 }

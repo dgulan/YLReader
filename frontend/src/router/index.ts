@@ -5,6 +5,7 @@ const router = createRouter({ history: createWebHistory(import.meta.env.BASE_URL
   { path: '/login', name: 'login', component: () => import('@/views/admin/LoginView.vue') },
   { path: '/bookshelf', name: 'bookshelf', component: () => import('@/views/bookshelf/BookshelfView.vue') },
   { path: '/admin', name: 'admin', component: () => import('@/views/admin/AdminView.vue') },
+  { path: '/settings/accounts', name: 'accounts', component: () => import('@/views/admin/AccountsView.vue') },
   { path: '/settings/sessions', name: 'sessions', component: () => import('@/views/admin/SessionsView.vue') },
   { path: '/settings', name: 'settings', component: () => import('@/views/admin/SettingsView.vue') },
   { path: '/settings/replace-rules', name: 'replace-rules', component: () => import('@/views/admin/ReplaceRulesView.vue') },

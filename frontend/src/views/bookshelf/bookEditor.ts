@@ -118,7 +118,7 @@ export function useBookEditor(bookId: Ref<string>) {
     try {
       const patch = bookPatch(draft, book.value.version); busy.value = true
       const value = await api.updateBook(id, patch); if (!valid(token)) return false
-      invalidateBookCover(owner, id, value.custom_cover_url || value.cover_url || undefined)
+      invalidateBookCover(owner, id, value.custom_cover_url || value.cover_url || undefined, undefined, value.version)
       apply({ ...value, progress: value.progress ?? book.value?.progress })
       try { await db.transaction('rw', db.books, db.chapters, async () => { await db.books.delete(bookKey(owner, id)); await db.chapters.where('[owner+bookId]').equals([owner, id]).delete() }); if (valid(token)) notice.value = '书籍信息已保存，重新打开章节即可更新本机缓存' }
       catch { if (valid(token)) notice.value = '书籍信息已保存，但本机缓存更新失败，请联网重新打开章节' }

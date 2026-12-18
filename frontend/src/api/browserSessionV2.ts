@@ -237,8 +237,50 @@ export class BrowserSessionV2 {
     })
   }
 
+  changePassword(current: string, replacement: string): Promise<void> {
+    return this.changeCredential('password', current, replacement)
+  }
+
+  rename(current: string, replacement: string): Promise<void> {
+    return this.changeCredential('username', current, replacement)
+  }
+
+  private changeCredential(kind: 'password' | 'username', current: string, replacement: string): Promise<void> {
+    const unconfirmed = kind + '_change_unconfirmed'
+    return this.queue(async () => {
+      const {generation, user, device}=this.snapshot()
+      if (!user || !device) throw new BrowserSessionError(401,'account_not_confirmed')
+      let r: Response
+      try {
+        r=await withDeadline(signal=>this.perform('/auth/'+kind,{
+          method:'POST',signal,headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({current_password:current,[kind === 'username' ? 'new_username' : 'new_password']:replacement}),
+        },user.id,device))
+      } catch {
+        if (generation===this.generation) { this.invalidate(); this.announce() }
+        throw new BrowserSessionError(503,unconfirmed)
+      }
+      if (generation!==this.generation) throw new BrowserSessionError(409,unconfirmed)
+      if (r.status===204) {
+        this.publish('signed-out',null); this.announce(); return
+      }
+      if (r.status===401) this.publish('signed-out',null)
+      if (kind==='username' && (r.status===409 || r.status===503)) {
+        const payload = await withDeadline(() => r.json()).catch(() => null)
+        if (generation!==this.generation) throw new BrowserSessionError(409,unconfirmed)
+        if (r.status===409 && payload?.error?.code==='account_conflict') throw new BrowserSessionError(409,'account_conflict')
+        if (r.status===503 && payload?.error?.code==='account_rename_unavailable') throw new BrowserSessionError(503,'account_rename_unavailable')
+      }
+      if (r.status===409 || r.status>=500) {
+        this.invalidate(); this.announce()
+        throw new BrowserSessionError(r.status,unconfirmed)
+      }
+      throw new BrowserSessionError(r.status,r.status===422?'invalid_current_password':kind+'_change_failed')
+    })
+  }
+
   async productRequest(path: string, init: RequestInit = {}): Promise<Response> {
-    if (path.startsWith('/auth/')) throw new BrowserSessionError(400, 'use_session_entry_point')
+    if (path.startsWith('/auth/') && !/^\/auth\/users(?:\?after=[a-f0-9-]+|\/[a-f0-9-]+)?$/i.test(path)) throw new BrowserSessionError(400, 'use_session_entry_point')
     const generation = this.generation, owner = this.account?.id
     if (!owner || this.status !== 'signed-in') throw new BrowserSessionError(401, 'account_not_confirmed')
     const r = await this.perform(path, init, owner, this.device)

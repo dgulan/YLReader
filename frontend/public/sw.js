@@ -6,7 +6,7 @@ const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION
 const injected = '__YLREADER_PRECACHE_ASSETS__'
 const STATIC_ASSETS = Array.isArray(injected) ? injected : []
 const PINNED = new Set(['/manifest.webmanifest', '/icon.svg', ...STATIC_ASSETS])
-const APP_ROUTE = /^(?:\/(?:login|bookshelf|admin|settings(?:\/(?:sessions|replace-rules))?)\/?|\/(?:reader\/[^/.]+|books\/[^/.]+\/(?:cache|edit)|admin\/sources\/[^/.]+)\/?|\/)$/
+const APP_ROUTE = /^(?:\/(?:login|bookshelf|admin|settings(?:\/(?:accounts|sessions|replace-rules))?)\/?|\/(?:reader\/[^/.]+|books\/[^/.]+\/(?:cache|edit)|admin\/sources\/[^/.]+)\/?|\/)$/
 
 function isCacheableResponse(response, url) {
   if (!response || response.status !== 200 || response.type !== 'basic' || response.redirected || response.url !== url) return false

@@ -16,14 +16,15 @@ export function ruleInput(draft: RuleDraft): RuleDraft {
 }
 export function useReplaceRules() {
   const owner = getSession()?.user.id ?? '', items = ref<Model<'ReplaceRule'>[]>([]), busy = ref(false), error = ref(''), notice = ref(''), savedId = ref<string>()
+  const listState = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle')
   let generation = 0
   onScopeDispose(() => { generation++ })
   const valid = (token: number) => Boolean(owner) && token === generation && getSession()?.user.id === owner
   async function load() {
     if (!valid(generation) || busy.value) return
-    const token = generation; busy.value = true; error.value = ''
-    try { const list = await api.replaceRules(); if (valid(token)) items.value = list }
-    catch (e) { if (valid(token)) error.value = errorText(e) }
+    const token = generation; busy.value = true; error.value = ''; listState.value = 'loading'
+    try { const list = await api.replaceRules(); if (valid(token)) { items.value = list; listState.value = 'ready' } }
+    catch (e) { if (valid(token)) { error.value = errorText(e); listState.value = 'failed' } }
     finally { if (valid(token)) busy.value = false }
   }
   async function changed(token: number) {
@@ -53,5 +54,5 @@ export function useReplaceRules() {
     } catch (e) { if (valid(token)) error.value = errorText(e); return false }
     finally { if (valid(token)) busy.value = false }
   }
-  return { items, busy, error, notice, savedId, load, save, remove }
+  return { items, busy, listState, error, notice, savedId, load, save, remove }
 }

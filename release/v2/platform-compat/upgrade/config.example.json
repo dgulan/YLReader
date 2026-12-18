@@ -1,0 +1,26 @@
+{
+  "source_project": "ylreader-lxc-rc1",
+  "source_env": "/replace/explicitly-configured-source.env",
+  "source_files": [
+    "/replace/actual-source-compose-layer-1.yaml",
+    "/replace/actual-source-compose-layer-2.yaml",
+    "/replace/actual-source-compose-layer-3.yaml",
+    "/replace/actual-source-compose-layer-4.yaml",
+    "/replace/actual-source-compose-layer-5.yaml",
+    "/replace/actual-source-compose-layer-6.yaml",
+    "/replace/actual-source-compose-layer-7.yaml",
+    "/replace/actual-source-compose-layer-8.yaml"
+  ],
+  "source_url": "https://192.0.2.10:18443",
+  "source_ca": "/opt/ylreader-v2-rc1/rc1-test-ca.pem",
+  "expected_instance": "replace-with-read-only-confirmed-v2-instance-uuid",
+  "target_project": "ylreader-lxc-f6r2-verify",
+  "target_subnet": "10.253.173.0/24",
+  "target_port": 18454,
+  "candidate_tar": "/root/private-upgrade-attempt/YLReader-v2-r4-f6-r21-local-app.tar",
+  "verification_file": "/root/private-upgrade-attempt/private-verification.json",
+  "state_dir": "/root/private-upgrade-attempt/attempt-01",
+  "public_url": "https://<existing-public-ip>:8513",
+  "public_ca": "/replace/existing-public-ca.pem",
+  "public_bind": "192.0.2.10"
+}

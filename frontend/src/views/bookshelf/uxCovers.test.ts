@@ -155,3 +155,88 @@ it('requests an imported local book cover without an external URL, and never exp
   await vi.waitFor(() => expect(host.querySelector('.book-cover img')).toBeNull())
   expect(revoke).toHaveBeenCalledWith('blob:local-fixture')
 })
+
+it('keeps a slot free for newly visible work after overscan has filled the queue', async () => {
+  const id = 'cover-queue-owner'
+  setSession({user: {id, username:id, role:'user', created_at:''}})
+  const start: string[] = []
+  const release: Array<(r: Response) => void> = []
+  vi.stubGlobal('fetch', vi.fn((url: string) => {
+    start.push(url)
+    return new Promise<Response>(resolve => release.push(resolve))
+  }))
+  const RealURL = URL
+  vi.stubGlobal('URL', class extends RealURL {
+    static createObjectURL() { return 'blob:queue' }
+    static revokeObjectURL() {}
+  })
+  const waiting = Array.from({length: 4}, (_, i) => loadBookCover(id, 'overscan-' + i, 'local:imported-cover'))
+  const settled = Promise.allSettled(waiting)
+  try {
+    await vi.waitFor(() => expect(start.length).toBeGreaterThanOrEqual(3))
+    expect(start).toHaveLength(3)
+    const visible = loadBookCover(id, 'view', 'local:imported-cover', '', true)
+    waiting.push(visible)
+    void visible.catch(() => {})
+    await vi.waitFor(() => expect(start[3]).toMatch(/view\/cover$/))
+  } finally {
+    setSession(null)
+    release.forEach(resolve => resolve(new Response(new Blob(['cover']), {headers: {'Content-Type':'image/png'}})))
+    await settled
+  }
+})
+
+it('preserves the already decoded remounted cover when its visibility callback arrives later', async () => {
+  const observer: IntersectionObserverCallback[] = []
+  vi.stubGlobal('IntersectionObserver',class {
+    constructor(callback:IntersectionObserverCallback){observer.push(callback)}
+    observe() {}
+    disconnect() {}
+  })
+  setSession({user:{id:'warm-reader',username:'warm-reader',role:'user',created_at:''}})
+  vi.spyOn(api,'books').mockResolvedValue({items:[{id:'warm-book',name:'Warm book',book_type:'local',total_chapters:1}],total:1,page:1,page_size:20} as Model<'BookPage'>)
+  const RealURL=URL
+  vi.stubGlobal('URL',class extends RealURL {
+    static createObjectURL(){return 'blob:warm'}
+    static revokeObjectURL(){}
+  })
+  const fetcher=vi.fn(async()=>new Response(new Blob(['cover']),{headers:{'Content-Type':'image/png'}}))
+  vi.stubGlobal('fetch',fetcher)
+  await loadBookCover('warm-reader','warm-book','local:imported-cover')
+  await mount()
+  await vi.waitFor(()=>expect(host.querySelector('img.book-cover-img')).not.toBeNull())
+  const img=host.querySelector('img.book-cover-img')!
+  img.dispatchEvent(new Event('load'));await nextTick()
+  expect(img.closest('.has-image')).not.toBeNull()
+  observer[0]!([{isIntersecting:true,boundingClientRect:new DOMRect(0,0,40,70)} as IntersectionObserverEntry],{} as IntersectionObserver)
+  await nextTick()
+  expect(host.querySelector('img.book-cover-img')).toBe(img)
+  expect(img.closest('.has-image')).not.toBeNull()
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it('revokes the old cover on a newer book revision even when the URL stays the same', async () => {
+  vi.stubGlobal('IntersectionObserver',undefined)
+  setSession({user:{id:'rev-owner',username:'rev-owner',role:'user',created_at:''}})
+  const page=(version:number):Model<'BookPage'> => ({items:[{id:'rev-book',version,name:'Revision sample',book_type:'online',cover_url:'https://covers.fixture.invalid/same.jpg',total_chapters:1}],total:1,page:1,page_size:20} as Model<'BookPage'>)
+  vi.spyOn(api,'books').mockResolvedValueOnce(page(1)).mockResolvedValueOnce(page(2)).mockResolvedValue(page(2))
+  const RealURL=URL
+  const revoke=vi.fn(); let seq=0
+  vi.stubGlobal('URL',class extends RealURL {
+    static createObjectURL(){return 'blob:revision-'+(++seq)}
+    static revokeObjectURL=revoke
+  })
+  const fetcher=vi.fn(async()=>new Response(new Blob(['cover']),{headers:{'Content-Type':'image/jpeg'}}))
+  vi.stubGlobal('fetch',fetcher)
+  const img=()=>host.querySelector('img.book-cover-img')?.getAttribute('src')
+  await mount()
+  await vi.waitFor(()=>expect(img()).toBe('blob:revision-1'))
+  app!.unmount(); app=undefined; host.remove()
+  await mount()
+  await vi.waitFor(()=>expect(img()).toBe('blob:revision-2'))
+  expect(revoke).toHaveBeenCalledWith('blob:revision-1')
+  app!.unmount(); app=undefined; host.remove()
+  await mount()
+  await vi.waitFor(()=>expect(img()).toBe('blob:revision-2'))
+  expect(fetcher).toHaveBeenCalledTimes(2)
+})

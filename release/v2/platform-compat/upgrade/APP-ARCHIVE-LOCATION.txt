@@ -1,0 +1,1 @@
+Select the published immutable artifact and verify its byte count and SHA-256. Local field artifact directories are not published.

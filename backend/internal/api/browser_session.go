@@ -3,10 +3,8 @@ package api
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -26,19 +24,26 @@ const browserAuthPrefix = "/api/v1/auth/"
 // startup/route/contract cutover is performed, it is not the legacy server's
 // authentication middleware. It never accepts bearer or query credentials.
 type BrowserAuth struct {
-	sessions     *service.BrowserSessions
-	origin       string
-	host         string
-	loginLimiter browserLoginRate
-	now          func() time.Time
+	sessions       *service.BrowserSessions
+	primary        BrowserEntrance
+	loginBudget    browserLoginBudget
+	loginLimiter   browserLoginRate
+	accountLimiter browserLoginRate
+	now            func() time.Time
 }
 
 func NewBrowserAuth(sessions *service.BrowserSessions, origin string) (*BrowserAuth, error) {
-	o, err := url.Parse(origin)
-	if sessions == nil || err != nil || o.Scheme != "https" || o.Host == "" || o.User != nil || o.Path != "" || o.RawQuery != "" || o.ForceQuery || o.Fragment != "" || "https://"+o.Host != origin {
-		return nil, errors.New("browser auth requires an exact configured HTTPS origin")
+	e, err := NewBrowserEntrance([]string{origin}, "")
+	if err != nil {
+		return nil, err
 	}
-	return &BrowserAuth{sessions: sessions, origin: origin, host: o.Host, now: time.Now}, nil
+	return NewBrowserAuthWithEntrance(sessions, e)
+}
+func NewBrowserAuthWithEntrance(sessions *service.BrowserSessions, e BrowserEntrance) (*BrowserAuth, error) {
+	if sessions == nil || len(e.origins) == 0 {
+		return nil, errors.New("browser session boundary unavailable")
+	}
+	return &BrowserAuth{sessions: sessions, primary: e, now: time.Now}, nil
 }
 
 // Match the existing Nginx protection: sustained 10 requests/minute with
@@ -47,6 +52,7 @@ type browserLoginRate struct {
 	mu          sync.Mutex
 	lastCleanup time.Time
 	buckets     map[netip.Addr]browserLoginBucket
+	overflow    browserLoginBucket
 }
 type browserLoginBucket struct {
 	at     time.Time
@@ -54,15 +60,10 @@ type browserLoginBucket struct {
 }
 
 func (l *browserLoginRate) allow(at time.Time, addr string) bool {
-	host, _, e := net.SplitHostPort(addr)
-	if e != nil {
+	ip, ok := browserPeer(addr)
+	if !ok {
 		return false
 	}
-	ip, e := netip.ParseAddr(host)
-	if e != nil {
-		return false
-	}
-	ip = ip.Unmap()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.buckets == nil {
@@ -77,20 +78,13 @@ func (l *browserLoginRate) allow(at time.Time, addr string) bool {
 		l.lastCleanup = at
 	}
 	b, exists := l.buckets[ip]
-	if !exists {
-		if len(l.buckets) >= 4096 {
-			return false
-		}
-		b = browserLoginBucket{at: at, credit: 6}
+	if !exists && len(l.buckets) >= browserLoginEntries {
+		l.overflow, ok = consumeBrowserBudget(l.overflow, at, 2, 1.0/10)
+		return ok
 	}
-	b.credit = min(6, b.credit+max(0, at.Sub(b.at).Seconds()/6))
-	b.at = at
-	allowed := b.credit >= 1
-	if allowed {
-		b.credit--
-	}
+	b, ok = consumeBrowserBudget(b, at, 6, 1.0/6)
 	l.buckets[ip] = b
-	return allowed
+	return ok
 }
 
 func requestBrowserSecret(r *http.Request) string {
@@ -116,14 +110,17 @@ func (b *BrowserAuth) sameOriginWrite(r *http.Request) bool {
 	}
 	origins := r.Header.Values("Origin")
 	if len(origins) > 0 {
-		return len(origins) == 1 && origins[0] == b.origin
+		return len(origins) == 1 && func() bool {
+			a, _, err := browserOrigin(origins[0])
+			return err == nil && "https://"+a == browserTarget(r).origin
+		}()
 	}
 	ref := r.Header.Values("Referer")
 	if len(ref) != 1 {
 		return false
 	}
-	u, err := url.Parse(ref[0])
-	return err == nil && u.User == nil && u.Scheme == "https" && u.Host == b.host && u.Opaque == ""
+	o, ok := browserReferer(ref[0])
+	return ok && o == browserTarget(r).origin
 }
 
 func browserUnsafe(method string) bool {
@@ -161,14 +158,8 @@ func accountResponse(a service.BrowserAccount) browsercontract.User {
 // next must be a v2 product router (no other auth middleware). Public
 // health routes may be mounted outside this boundary, never arbitrary API routes.
 func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return b.defaultEntrance(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
-		// No trust in client forwarding headers; terminate TLS here until
-		// a separately constrained reverse-proxy topology is wired and tested.
-		if r.TLS == nil || r.Host != b.host {
-			writeErrorCode(w, r, http.StatusForbidden, "forbidden")
-			return
-		}
 		if browserUnsafe(r.Method) && !b.sameOriginWrite(r) {
 			writeErrorCode(w, r, http.StatusForbidden, "forbidden")
 			return
@@ -181,11 +172,36 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				return
 			}
 			var req browsercontract.LoginRequest
-			if err := decodeJSON(w, r, &req, "username", "password"); err != nil {
+			if err := decodeBrowserBody(w, r, &req, "username", "password"); err != nil {
 				writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 				return
 			}
-			u, i, secret, err := b.sessions.Login(r.Context(), req.Username, req.Password, req.Remember != nil && *req.Remember)
+			if len(req.Username) > 256 {
+				writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			// A slow or malformed request body must not hold a global
+			// authentication-work slot. Only parsed inputs reach this gate.
+			release, ok := b.loginBudget.enter(b.now())
+			if !ok {
+				w.Header().Set("Retry-After", "6")
+				writeErrorCode(w, r, http.StatusTooManyRequests, "rate_limited")
+				return
+			}
+			defer release()
+			authCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			defer cancel()
+			key, keyErr := b.sessions.LoginAccountKey(authCtx, req.Username)
+			if keyErr != nil {
+				b.rejectAuth(w, r, keyErr)
+				return
+			}
+			if !b.loginBudget.account(b.now(), key) {
+				w.Header().Set("Retry-After", "12")
+				writeErrorCode(w, r, http.StatusTooManyRequests, "rate_limited")
+				return
+			}
+			u, i, secret, err := b.sessions.Login(authCtx, req.Username, req.Password, req.Remember != nil && *req.Remember)
 			if err != nil {
 				b.rejectAuth(w, r, err)
 				return
@@ -284,6 +300,8 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				clearBrowserCookie(w)
 			}
 			w.WriteHeader(http.StatusNoContent)
+		case path == browserAuthPrefix+"password" || path == browserAuthPrefix+"username" || path == browserAuthPrefix+"users" || strings.HasPrefix(path, browserAuthPrefix+"users/"):
+			b.accountManagement(w, r, principal)
 		case strings.HasPrefix(path, browserAuthPrefix):
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")
 		default:
@@ -292,5 +310,5 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxUserID, principal.UserID)))
 		}
-	})
+	}))
 }

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +47,7 @@ type BookService struct {
 	ft          Fetcher
 	sb          *sandbox.Sandbox
 	localCovers bool
+	coverCache  *coverCache
 }
 
 // NewBookService 构造书架服务；storage 为 nil 时删除本地书不会清理文件。
@@ -518,49 +520,109 @@ func (s *BookService) FetchCover(ctx context.Context, userID, bookID uuid.UUID) 
 	if err != nil {
 		return nil, "", err
 	}
-	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	origin := ""
-	if b.ActiveSourceID != nil {
-		if src, serr := s.sources.Get(ctx, s.pool, userID, *b.ActiveSourceID); serr == nil {
-			origin = src.BookSourceURL
-			fetchCtx = sourceFetchContext(fetchCtx, src)
-		}
+	target, origin, base, src, err := s.coverTarget(ctx, userID, b)
+	if err != nil {
+		return nil, "", err
 	}
-	base := origin
-	if b.ActiveBookURL != nil && validateHTTPURL(*b.ActiveBookURL) == nil {
-		base = *b.ActiveBookURL
+	if target == "" && s.localCovers && b.BookType == repository.BookTypeLocal {
+		return s.fetchImportedCover(ctx, bookID)
 	}
-	cover := normalizeCoverURL(derefString(b.CustomCoverURL), base)
-	if cover == nil {
-		cover = normalizeCoverURL(derefString(b.CoverURL), base)
-	}
-	if cover == nil && s.localCovers && b.BookType == repository.BookTypeLocal {
-		return s.fetchImportedCover(fetchCtx, bookID)
-	}
-	if cover == nil || s.ft == nil || ValidateSourceURL(*cover) != nil {
+	if target == "" || s.ft == nil {
 		return nil, "", repository.ErrNotFound
 	}
 	headers := http.Header{
 		"User-Agent": {"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
 		"Accept":     {"image/*"},
 	}
-	for _, candidate := range []string{origin, base, *cover} {
+	for _, candidate := range []string{origin, base, target} {
 		if ValidateSourceURL(candidate) == nil {
 			referer, _ := url.Parse(candidate)
 			headers.Set("Referer", (&url.URL{Scheme: referer.Scheme, Host: referer.Host, Path: "/"}).String())
 			break
 		}
 	}
+
+	fetch := func(work context.Context) ([]byte, string, error) {
+		if src != nil {
+			work = sourceFetchContext(work, src)
+		}
+		return s.fetchRemoteCover(work, target, headers)
+	}
+	if s.coverCache == nil || (src != nil && !src.Enabled) {
+		work, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return fetch(work)
+	}
+	fields := []string{"cover-jpeg-png-v1", strconv.FormatInt(b.Version, 10), target, base, origin,
+		headers.Get("Referer"), headers.Get("User-Agent"), headers.Get("Accept")}
+	if src != nil {
+		fields = append(fields, src.ID.String(), strconv.FormatInt(src.Version, 10), string(src.Header), derefString(src.ConcurrentRate))
+	}
+	key := coverCacheKey(userID, bookID, fields)
+	stillCurrent := func(work context.Context) bool {
+		current, e := s.books.Get(work, s.pool, userID, bookID)
+		if e != nil || current.Version != b.Version {
+			return false
+		}
+		u, o, ba, cs, e := s.coverTarget(work, userID, current)
+		if e != nil || u != target || o != origin || ba != base || (cs == nil) != (src == nil) {
+			return false
+		}
+		return cs == nil || (cs.Enabled && cs.ID == src.ID && cs.Version == src.Version)
+	}
+	data, ct, e := s.coverCache.get(ctx, key, func(work context.Context) ([]byte, string, error) {
+		data, ct, e := fetch(work)
+		if e != nil {
+			return nil, "", e
+		}
+		if !stillCurrent(work) {
+			return nil, "", repository.ErrNotFound
+		}
+		return data, ct, nil
+	})
+	if e != nil {
+		return nil, "", e
+	}
+	if !stillCurrent(ctx) {
+		return nil, "", repository.ErrNotFound
+	}
+	return data, ct, nil
+}
+
+func (s *BookService) coverTarget(ctx context.Context, userID uuid.UUID, b *repository.Book) (target, origin, base string, src *repository.BookSource, err error) {
+	if b.ActiveSourceID != nil {
+		src, err = s.sources.Get(ctx, s.pool, userID, *b.ActiveSourceID)
+		if err == nil {
+			origin = src.BookSourceURL
+		} else if s.coverCache != nil {
+			return "", "", "", nil, err
+		}
+	}
+	base = origin
+	if b.ActiveBookURL != nil && validateHTTPURL(*b.ActiveBookURL) == nil {
+		base = *b.ActiveBookURL
+	}
+	u := normalizeCoverURL(derefString(b.CustomCoverURL), base)
+	if u == nil {
+		u = normalizeCoverURL(derefString(b.CoverURL), base)
+	}
+	if u != nil && ValidateSourceURL(*u) == nil {
+		target = *u
+	}
+	return target, origin, base, src, nil
+}
+
+func (s *BookService) fetchRemoteCover(ctx context.Context, target string, headers http.Header) ([]byte, string, error) {
 	var resp *fetcher.Response
+	var err error
 	if images, ok := s.ft.(interface {
 		GetImage(context.Context, string, http.Header, int64) (*fetcher.Response, error)
 	}); ok {
-		resp, err = images.GetImage(fetchCtx, *cover, headers, maxCoverProxyBytes)
+		resp, err = images.GetImage(ctx, target, headers, maxCoverProxyBytes)
 	} else {
-		resp, err = s.ft.Get(fetchCtx, *cover, headers)
+		resp, err = s.ft.Get(ctx, target, headers)
 	}
-	if err != nil || resp == nil || resp.StatusCode >= 400 || len(resp.Body) == 0 || len(resp.Body) > maxCoverProxyBytes {
+	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || len(resp.Body) == 0 || len(resp.Body) > maxCoverProxyBytes {
 		return nil, "", repository.ErrNotFound
 	}
 	contentType := coverMediaType(resp.Body)

@@ -253,21 +253,53 @@ func buildSearchRequestParts(target string, options map[string]json.RawMessage, 
 		}
 		encodedKeyword = encoded
 	}
-	replace := func(value string) string {
-		return strings.NewReplacer("{{key}}", url.QueryEscape(encodedKeyword), "{{page}}", strconv.Itoa(page)).Replace(value)
-	}
+	encodedQuery := url.QueryEscape(encodedKeyword)
+	pageValue := strconv.Itoa(page)
 	if r.method == http.MethodGet {
-		r.url = replace(target)
-		if appendDefaults {
+		r.url = expandSearchTarget(target, encodedQuery, pageValue)
+		if appendDefaults && !strings.Contains(target, "{{key}}") && !strings.Contains(target, "{{page}}") {
 			r.url = expandSearchURL(target, encodedKeyword, page)
 		}
 	} else {
-		r.url, r.body = replace(target), replace(r.body)
+		r.url = expandSearchTarget(target, encodedQuery, pageValue)
+		r.body = strings.NewReplacer("{{key}}", encodedQuery, "{{page}}", pageValue).Replace(r.body)
 		if len(r.body) > 64<<10 {
 			return r, requestOptionError()
 		}
 	}
 	return r, nil
+}
+
+// Expand the fixed template before URL validation. Space in a URI path is
+// %20; only a query or form interprets '+' as space. Keep existing escapes
+// and the previous authority, query and fragment handling unchanged.
+func expandSearchTarget(target, encodedQuery, page string) string {
+	if !strings.Contains(target, "{{key}}") {
+		return strings.ReplaceAll(target, "{{page}}", page)
+	}
+	query := strings.NewReplacer("{{key}}", encodedQuery, "{{page}}", page)
+	start, end := 0, len(target)
+	if i := strings.IndexAny(target, "?#"); i >= 0 {
+		end = i
+	}
+	lower := strings.ToLower(target[:end])
+	authority := 0
+	switch {
+	case strings.HasPrefix(lower, "https://"):
+		authority = len("https://")
+	case strings.HasPrefix(lower, "http://"):
+		authority = len("http://")
+	case strings.HasPrefix(lower, "//"):
+		authority = 2
+	}
+	if authority != 0 {
+		start = end
+		if i := strings.IndexByte(target[authority:end], '/'); i >= 0 {
+			start = authority + i
+		}
+	}
+	path := strings.NewReplacer("{{key}}", strings.ReplaceAll(encodedQuery, "+", "%20"), "{{page}}", page)
+	return query.Replace(target[:start]) + path.Replace(target[start:end]) + query.Replace(target[end:])
 }
 
 func normalizeSearchCharset(value string) string {

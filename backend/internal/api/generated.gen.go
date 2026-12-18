@@ -1156,7 +1156,7 @@ type SearchBooksParams struct {
 	// Scan 为 NDJSON 增加逐源探测进度，普通 JSON 响应忽略此参数。
 	Scan *bool `form:"scan,omitempty" json:"scan,omitempty"`
 
-	// SourceIds 省略则使用用户全部启用且可搜索的书源；显式传入时最多 20 个
+	// SourceIds 省略则使用当前账号全部启用且可搜索的在线书源，不受显式选源上限限制；显式传入 UUID 列表，重复 UUID 忽略，去重后最多 200 个（超出返回 400，不截断）。无效 UUID 或空的 source_ids= 返回 400。
 	SourceIds *[]openapi_types.UUID `form:"source_ids,omitempty" json:"source_ids,omitempty"`
 	Page      *Page                 `form:"page,omitempty" json:"page,omitempty"`
 	PageSize  *PageSize             `form:"page_size,omitempty" json:"page_size,omitempty"`

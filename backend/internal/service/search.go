@@ -75,13 +75,15 @@ type SearchOutcome struct {
 
 // SearchService 编排多源并发搜索。
 type SearchService struct {
-	pool      *pgxpool.Pool
-	sources   *repository.SourceRepository
-	ft        Fetcher
-	sb        *sandbox.Sandbox
-	health    *SourceHealthService
-	logger    *slog.Logger
-	admission searchAdmission
+	pool        *pgxpool.Pool
+	sources     *repository.SourceRepository
+	ft          Fetcher
+	sb          *sandbox.Sandbox
+	health      *SourceHealthService
+	logger      *slog.Logger
+	admission   searchAdmission
+	diagnostics bool
+	traceKey    uuid.UUID
 }
 
 // NewSearchService 构造搜索服务。
@@ -174,6 +176,7 @@ func (s *SearchService) searchSources(ctx context.Context, userID uuid.UUID, sou
 		group  GroupResult
 		err    error
 		weight int32
+		trace  *searchSourceTrace
 	}
 	results := make([]result, len(sources))
 	jobs := make(chan int)
@@ -182,20 +185,44 @@ func (s *SearchService) searchSources(ctx context.Context, userID uuid.UUID, sou
 	completed := 0
 	request := searchAdmissionRequest{userID: userID}
 	foldedKeyword := foldSearchText(keyword)
+	var traceID uuid.UUID
+	var queuedAt time.Time
+	if s.diagnostics {
+		traceID = uuid.New()
+		queuedAt = time.Now()
+	}
 	run := func(index int) (res result) {
 		src := sources[index]
+		probeCtx := ctx
+		if s.diagnostics {
+			res.trace = &searchSourceTrace{Round: traceID, SourceSlot: index + 1, SourceKey: s.traceSourceKey(userID, src.ID)}
+			probeCtx = context.WithValue(ctx, searchSourceTraceKey{}, res.trace)
+		}
+		var waited time.Time
+		if res.trace != nil {
+			waited = time.Now()
+		}
 		defer func() {
 			if recover() != nil {
 				res.err = fmt.Errorf("search source panic")
 			}
 		}()
-		if err := s.admission.acquire(ctx, &request); err != nil {
+		err := s.admission.acquire(ctx, &request)
+		if res.trace != nil {
+			res.trace.QueueUS = time.Since(queuedAt).Microseconds()
+			res.trace.AdmissionUS = time.Since(waited).Microseconds()
+		}
+		if err != nil {
 			res.err = err
 			return
 		}
 		defer s.admission.release()
 		start := time.Now()
-		items, err := s.searchOne(ctx, src, keyword, page, pageSize)
+		if res.trace != nil {
+			res.trace.Started = true
+			defer func() { res.trace.ExecutionUS = time.Since(start).Microseconds() }()
+		}
+		items, err := s.searchOne(probeCtx, src, keyword, page, pageSize)
 		if err != nil {
 			res.err = err
 			return
@@ -214,9 +241,16 @@ func (s *SearchService) searchSources(ctx context.Context, userID uuid.UUID, sou
 		workers.Go(func() {
 			for index := range jobs {
 				res := run(index)
-				results[index] = res
 				if onProbe != nil || (onGroup != nil && res.err == nil && len(res.group.Items) > 0) {
+					var pubStart time.Time
+					if res.trace != nil {
+						pubStart = time.Now()
+					}
 					publish.Lock()
+					if res.trace != nil {
+						res.trace.PublishWaitUS = time.Since(pubStart).Microseconds()
+						pubStart = time.Now()
+					}
 					if ctx.Err() == nil {
 						if onGroup != nil && res.err == nil && len(res.group.Items) > 0 {
 							onGroup(res.group)
@@ -227,7 +261,11 @@ func (s *SearchService) searchSources(ctx context.Context, userID uuid.UUID, sou
 						}
 					}
 					publish.Unlock()
+					if res.trace != nil {
+						res.trace.PublishWorkUS = time.Since(pubStart).Microseconds()
+					}
 				}
+				results[index] = res
 			}
 		})
 	}
@@ -238,6 +276,9 @@ dispatch:
 		case <-ctx.Done():
 			for j := i; j < len(sources); j++ {
 				results[j].err = ctx.Err()
+				if s.diagnostics {
+					results[j].trace = &searchSourceTrace{Round: traceID, SourceSlot: j + 1, SourceKey: s.traceSourceKey(userID, sources[j].ID), QueueUS: time.Since(queuedAt).Microseconds()}
+				}
 			}
 			break dispatch
 		}
@@ -246,6 +287,9 @@ dispatch:
 	workers.Wait()
 	var ranked []result
 	for i, res := range results {
+		if res.trace != nil {
+			s.reportProbe(res.trace, res.err, len(res.group.Items))
+		}
 		if res.err != nil {
 			out.Failures = append(out.Failures, SearchFailure{SourceID: sources[i].ID, Err: res.err})
 		} else {
@@ -366,16 +410,32 @@ func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSourc
 	ctx, cancel := context.WithTimeout(ctx, searchSourceTimeout)
 	defer cancel()
 	ctx = sourceFetchContext(ctx, src)
+	t, _ := ctx.Value(searchSourceTraceKey{}).(*searchSourceTrace)
+	var report func(fetcher.SearchFetchAttempt)
+	if t != nil {
+		report = func(x fetcher.SearchFetchAttempt) { t.Attempts = append(t.Attempts, x) }
+	}
+	if t != nil {
+		ctx = fetcher.WithSearchDiagnostics(ctx, report)
+	}
+	fail := func(err error) { timedSearchHealth(t, func() { s.health.RecordFailure(src.UserID, src.ID, err) }) }
+	ruleStart := time.Now()
 	rules := parseSearchRules(src.Rules)
 	if rules.SearchURL == "" || rules.BookList == "" {
+		if t != nil {
+			t.RequestRuleUS = time.Since(ruleStart).Microseconds()
+		}
 		err := fmt.Errorf("%w: source has no search rule", sandbox.ErrUnsupportedRule)
-		s.health.RecordFailure(src.UserID, src.ID, err)
+		fail(err)
 		return nil, err
 	}
 
 	request, err := s.buildSearchRequest(ctx, src.BookSourceURL, rules.SearchURL, keyword, page)
+	if t != nil {
+		t.RequestRuleUS = time.Since(ruleStart).Microseconds()
+	}
 	if err != nil {
-		s.health.RecordFailure(src.UserID, src.ID, err)
+		fail(err)
 		return nil, err
 	}
 	target := resolveURL(src.BookSourceURL, request.url)
@@ -392,7 +452,7 @@ func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSourc
 		err = requestOptionError()
 	}
 	if err != nil {
-		s.health.RecordFailure(src.UserID, src.ID, err)
+		fail(err)
 		return nil, err
 	}
 	if resp == nil {
@@ -401,7 +461,7 @@ func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSourc
 	if resp.StatusCode >= 400 {
 		// 4xx/5xx 拦截：绝不把错误页送入 bookList 解析。
 		err = fmt.Errorf("%w: upstream status %d", &fetcher.HTTPStatusError{StatusCode: resp.StatusCode}, resp.StatusCode)
-		s.health.RecordFailure(src.UserID, src.ID, err)
+		fail(err)
 		return nil, err
 	}
 
@@ -411,6 +471,7 @@ func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSourc
 	}
 	body := string(resp.Body)
 	vars := map[string]any{"key": keyword, "page": page}
+	parseStart := time.Now()
 	items, err := s.parseBookList(ctx, body, base, rules, vars)
 	if len(items) == 0 && ctx.Err() == nil {
 		// A fragment is client-side navigation, not a different HTTP document.
@@ -420,14 +481,18 @@ func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSourc
 			items, err = []BookItem{item}, nil
 		}
 	}
+	if t != nil {
+		t.ParseUS = time.Since(parseStart).Microseconds()
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
 	if err != nil {
-		s.health.RecordFailure(src.UserID, src.ID, err)
+		fail(err)
 		return nil, err
 	}
-	s.health.RecordSuccess(src.UserID, src.ID, time.Since(start))
+	elapsed := time.Since(start)
+	timedSearchHealth(t, func() { s.health.RecordSuccess(src.UserID, src.ID, elapsed) })
 	return items, nil
 }
 
@@ -551,8 +616,7 @@ func parseSearchRules(raw json.RawMessage) searchRules {
 func expandSearchURL(tpl, keyword string, page int) string {
 	enc := url.QueryEscape(keyword)
 	if strings.Contains(tpl, "{{key}}") || strings.Contains(tpl, "{{page}}") {
-		out := strings.ReplaceAll(tpl, "{{key}}", enc)
-		return strings.ReplaceAll(out, "{{page}}", strconv.Itoa(page))
+		return expandSearchTarget(tpl, enc, strconv.Itoa(page))
 	}
 	target, fragment, hasFragment := strings.Cut(tpl, "#")
 	sep := "?"

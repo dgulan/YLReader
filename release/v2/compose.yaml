@@ -55,8 +55,8 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN,FOWNER]
     security_opt: [no-new-privileges:true]
-    entrypoint: ["/bin/sh","-ec","chown 10001:10001 /worker1 /worker2 /store; chmod 0700 /worker1 /worker2 /store; chown 999:999 /cache; chmod 0700 /cache"]
-    volumes: [ipc1:/worker1, ipc2:/worker2, storage:/store, cache:/cache]
+    entrypoint: ["/bin/sh","-ec","chown 10001:10001 /worker1 /worker2 /store /cover-cache; chmod 0700 /worker1 /worker2 /store /cover-cache; chown 999:999 /cache; chmod 0700 /cache"]
+    volumes: [ipc1:/worker1, ipc2:/worker2, storage:/store, cache:/cache, cover_cache:/cover-cache]
   migrate:
     image: ${YLREADER_APP_IMAGE:?v2 app image required}
     pull_policy: never
@@ -111,6 +111,7 @@ services:
       YLREADER_V2_READY_CA: /tls/ca.pem
       YLREADER_V2_READY_URL: https://127.0.0.1:8443/readyz
       STORAGE_DIR: /store
+      YLREADER_V2_COVER_CACHE: "1"
       YREADER_SANDBOX_SOCKETS: /run/worker-1/worker.sock,/run/worker-2/worker.sock
       YREADER_SANDBOX_MAX_CONCURRENT: "2"
       DATABASE_URL: postgres://ylreader_app:${YLREADER_APP_PASSWORD:?app secret required}@${YLREADER_V2_PG_IP:?private PostgreSQL IPv4 required}:5432/ylreader_v2?sslmode=disable
@@ -122,6 +123,7 @@ services:
       - "127.0.0.1:${YLREADER_V2_HTTPS_PORT:?local HTTPS port required}:8443"
     volumes:
       - storage:/store
+      - cover_cache:/cover-cache
       - ipc1:/run/worker-1:ro
       - ipc2:/run/worker-2:ro
       - ${YLREADER_V2_TLS_DIR:?TLS directory with fullchain.pem key.pem ca.pem required}:/tls:ro
@@ -152,5 +154,6 @@ volumes:
   pg:
   cache:
   storage:
+  cover_cache:
   ipc1:
   ipc2:

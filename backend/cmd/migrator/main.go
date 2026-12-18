@@ -280,12 +280,49 @@ func run(args []string) error {
 	case "schema":
 		return runSchema(args[1:])
 	case "schema-v2":
+		if len(args) > 1 && (args[1] == "username-acl-enable" || args[1] == "username-acl-disable") {
+			return runV2UsernameACL(args[1:])
+		}
 		return runSchemaFamily(args[1:], true)
 	case "import-legado-sources":
 		return runImportLegadoSources(args[1:])
 	default:
 		return fmt.Errorf("usage: migrator <schema status|check|up [--production-confirm-db=<dbname>]> | <import-legado-sources --user=<username> --file=<path> [--dry-run] [--production-confirm-db=<dbname>]>")
 	}
+}
+
+func runV2UsernameACL(args []string) error {
+	if len(args) != 3 || !strings.HasPrefix(args[1], "--instance=") {
+		return fmt.Errorf("usage: migrator schema-v2 username-acl-enable|username-acl-disable --instance=<uuid> --production-confirm-db=ylreader_v2")
+	}
+	instance, err := uuid.Parse(strings.TrimPrefix(args[1], "--instance="))
+	if err != nil || instance == uuid.Nil {
+		return fmt.Errorf("expected v2 instance UUID required")
+	}
+	database, err := parseSchemaUpArgs(args[2:])
+	if err != nil || database != "ylreader_v2" {
+		return fmt.Errorf("explicit ylreader_v2 database confirmation required")
+	}
+	cfg, err := authorizeSchemaUpTarget(os.Getenv("DATABASE_URL"), database, os.LookupEnv)
+	if err != nil {
+		return err
+	}
+	if cfg.ConnConfig.Database != database {
+		return fmt.Errorf("confirmed database name does not match destination")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("cannot initialize database pool")
+	}
+	defer pool.Close()
+	enabled := args[0] == "username-acl-enable"
+	if err = migration.SetV2UsernameACL(ctx, pool, instance, enabled); err != nil {
+		return err
+	}
+	fmt.Printf("schema-v2 username ACL enabled=%t (instance %s)\n", enabled, instance)
+	return nil
 }
 
 func runSchema(args []string) error { return runSchemaFamily(args, false) }

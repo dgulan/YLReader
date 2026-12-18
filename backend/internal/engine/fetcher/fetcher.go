@@ -187,6 +187,7 @@ func (f *Fetcher) Get(ctx context.Context, rawURL string, header http.Header) (*
 
 // Fetch 发起请求，执行 SSRF 校验、重定向策略、幂等重试与编码转换。
 func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.Header, body io.Reader) (*Response, error) {
+	reportAttempt, _ := ctx.Value(searchPolicyKey{}).(searchReporter)
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("%w: parse url: %v", ErrUnsafeURL, err)
@@ -206,8 +207,24 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
+		var measured *attemptTiming
+		if reportAttempt != nil {
+			measured = &attemptTiming{data: SearchFetchAttempt{Number: attempt + 1}, start: time.Now()}
+		}
+		report := func(result error) {
+			if measured != nil {
+				reportAttempt(measured.finish(result))
+			}
+		}
 		if attempt > 0 {
-			if err := sleepBackoff(ctx, f.cfg.backoff(attempt)); err != nil {
+			delay := f.cfg.backoff(attempt)
+			wait := time.Now()
+			err := sleepBackoff(ctx, delay)
+			if measured != nil {
+				measured.data.BackoffUS = time.Since(wait).Microseconds()
+			}
+			if err != nil {
+				report(err)
 				return nil, err
 			}
 		}
@@ -219,8 +236,14 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 			}
 			attemptBody = replayed
 		}
-		resp, err := f.do(ctx, method, rawURL, header, attemptBody)
+		httpCtx := ctx
+		if measured != nil {
+			httpCtx = measured.attach(ctx)
+			measured.data.Started = true
+		}
+		resp, err := f.do(httpCtx, method, rawURL, header, attemptBody)
 		if err != nil {
+			report(err)
 			lastErr = err
 			if !isRetryableErr(err) {
 				if observe := f.cfg.OnBlockedRequest; observe != nil {
@@ -233,21 +256,28 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 			}
 			continue
 		}
+		if measured != nil {
+			measured.data.Status = resp.StatusCode
+		}
 		if resp.StatusCode < 500 {
 			if challengeHeader(resp.Header) {
 				resp.Body.Close()
+				report(ErrChallengeRequired)
 				return nil, ErrChallengeRequired
 			}
-			decoded, err := f.decodeWithContext(ctx, resp, rawURL)
+			decoded, err := f.decodeWithContext(httpCtx, resp, rawURL)
 			if err == nil && challengeResponse(decoded.StatusCode, decoded.Header, decoded.Body) {
+				report(ErrChallengeRequired)
 				return nil, ErrChallengeRequired
 			}
+			report(err)
 			return decoded, err
 		}
 		// 5xx：幂等请求重试。
 		lastErr = &HTTPStatusError{StatusCode: resp.StatusCode}
 		if challengeHeader(resp.Header) {
 			resp.Body.Close()
+			report(ErrChallengeRequired)
 			return nil, ErrChallengeRequired
 		}
 		limit := min(f.cfg.MaxBodyBytes, challengeInspectionLimit)
@@ -255,14 +285,17 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 		if mode.binaryLimit > 0 {
 			limit = min(limit, mode.binaryLimit)
 		}
-		prefix, readErr := readBudgetedResponse(ctx, resp.Body, limit, false)
+		prefix, readErr := readSearchResponse(httpCtx, resp.Body, limit, false)
 		resp.Body.Close()
 		if errors.Is(readErr, ErrResponseBudget) {
+			report(readErr)
 			return nil, readErr
 		}
 		if challengeResponse(resp.StatusCode, resp.Header, prefix) {
+			report(ErrChallengeRequired)
 			return nil, ErrChallengeRequired
 		}
+		report(lastErr)
 	}
 	// 两个重试耗尽出口（5xx 与网络/TLS）统一包装 ErrUpstreamError，
 	// 供上层 errors.Is 精确映射为 502 source_request_failed。
@@ -338,7 +371,7 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 	if mode.binaryLimit > 0 {
 		limit = min(limit, mode.binaryLimit)
 	}
-	raw, err := readBudgetedResponse(ctx, resp.Body, limit, true)
+	raw, err := readSearchResponse(ctx, resp.Body, limit, true)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUpstreamError, err)
 	}
@@ -448,7 +481,7 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 				reason: ssrfBlockReason(ip),
 			}
 		}
-		return dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		return measuredDial(ctx, dial, network, net.JoinHostPort(ip.Unmap().String(), port))
 	}
 
 	resolve := cfg.resolveFunc
@@ -457,7 +490,7 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 			return net.DefaultResolver.LookupNetIP(ctx, network, host)
 		}
 	}
-	ips, err := resolve(ctx, "ip", host)
+	ips, err := measuredResolve(ctx, resolve, host)
 	if err != nil {
 		return nil, err
 	}
@@ -482,7 +515,7 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 		}
 		attempted++
 		target := ip.Unmap()
-		conn, err := dial(ctx, network, net.JoinHostPort(target.String(), port))
+		conn, err := measuredDial(ctx, dial, network, net.JoinHostPort(target.String(), port))
 		if err == nil {
 			return conn, nil
 		}

@@ -148,7 +148,7 @@ watch(sourceId, () => {
 }, { immediate: true, flush: 'sync' })
 </script>
 <template>
-  <main class="page-width"><RouterLink to="/admin">← 书源列表</RouterLink><div class="page-heading"><div><span class="eyebrow">书源工作台</span><h1>{{ source?.book_source_name ?? (sessionInvalidated ? '书源编辑' : '加载书源') }}</h1></div></div>
+  <main class="page-width settings-density"><RouterLink to="/admin">← 书源列表</RouterLink><div class="page-heading"><div><h1>{{ source?.book_source_name ?? (sessionInvalidated ? '书源编辑' : '加载书源') }}</h1></div></div>
     <ElAlert v-if="sessionInvalidated" title="会话已变更，请返回书源列表重新打开。" type="info" :closable="false" />
     <ElAlert v-if="error" :title="error" type="error" :closable="false" /><div v-if="stale" class="button-row"><ElButton :disabled="busy" @click="syncVersionKeepDraft">同步最新版本号（保留草稿）</ElButton><ElButton :disabled="busy" @click="reload">重新加载服务端配置</ElButton></div><ElAlert v-if="notice" :title="notice" type="success" /><ElAlert v-if="readonly" title="本地书库虚拟源不可在此修改" type="info" />
     <p v-if="source" class="muted">健康度：失败 {{ source.failure_count ?? 0 }} 次 · 平均响应 {{ source.respond_time ?? 0 }} ms · 版本 v{{ source.version }}</p>

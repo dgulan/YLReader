@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -42,6 +41,13 @@ func main() {
 		err = run()
 	case len(os.Args) == 2 && os.Args[1] == "--v2-ready-probe":
 		err = v2ReadyProbe()
+	case len(os.Args) >= 2 && os.Args[1] == "--v2-reset-password":
+		err = resetV2Password(os.Args[2:], os.Stdin, os.Getenv("DATABASE_URL"))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		} else {
+			fmt.Fprintln(os.Stdout, "Password replaced; previous sessions revoked")
+		}
 	case len(os.Args) == 2 && os.Args[1] == "--browser-v2":
 		err = runVariant(true)
 	default:
@@ -75,12 +81,12 @@ func runVariant(v2 bool) error {
 	}
 	env := strings.TrimSpace(os.Getenv("ENVIRONMENT"))
 	var secret string
-	var tlsPair tls.Certificate
+	var endpoints v2EntranceConfig
 	if v2 {
-		tlsPair, err = tls.LoadX509KeyPair(os.Getenv("YLREADER_V2_TLS_CERT"), os.Getenv("YLREADER_V2_TLS_KEY"))
+		endpoints, err = v2Entrances()
 		if err != nil {
-			log.Error("v2 local HTTPS certificate or key unavailable")
-			return errors.New("v2 HTTPS certificate is required")
+			log.Error("invalid v2 HTTPS configuration", "reason", err.Error())
+			return err
 		}
 	} else {
 		secret = os.Getenv("JWT_SECRET")
@@ -222,7 +228,7 @@ func runVariant(v2 bool) error {
 			log.Error("invalid v2 browser session configuration")
 			return e
 		}
-		authV2, e = api.NewBrowserAuth(browser, os.Getenv("YLREADER_V2_ORIGIN"))
+		authV2, e = api.NewBrowserAuthWithEntrance(browser, endpoints.primary.entrance)
 		if e != nil {
 			log.Error("invalid v2 browser origin")
 			return e
@@ -376,12 +382,16 @@ func runVariant(v2 bool) error {
 		wp.Shutdown(shutdownTimeout)
 	}()
 
+	bookSvc := service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb).WithImportedCovers(v2)
+	if v2 && os.Getenv("YLREADER_V2_COVER_CACHE") == "1" {
+		defer bookSvc.WithCoverCache(shutdownCtx, "/cover-cache", storageDir)()
+	}
 	srv := api.NewServer(api.Deps{
 		Auth:               authSvc,
 		Sources:            service.NewSourceService(pool).WithFetcher(sourceImportFetcher),
 		Debug:              service.NewDebugService(pool, ft, sb),
-		Search:             service.NewSearchService(pool, ft, sb).WithLogger(log),
-		Books:              service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb).WithImportedCovers(v2),
+		Search:             service.NewSearchService(pool, ft, sb).WithLogger(log).WithSearchDiagnostics(os.Getenv("YLREADER_SEARCH_DIAGNOSTICS") == "1"),
+		Books:              bookSvc,
 		Progress:           service.NewProgressService(pool),
 		Mapping:            service.NewMappingService(pool),
 		Overrides:          service.NewOverrideService(pool).WithContent(contentSvc),
@@ -407,6 +417,12 @@ func runVariant(v2 bool) error {
 	if opsAddr == "" {
 		opsAddr = "127.0.0.1:9090"
 	}
+	if v2 {
+		host, _, err := net.SplitHostPort(opsAddr)
+		if err != nil || (host != "127.0.0.1" && host != "::1") {
+			return errors.New("v2 operations listener must remain on loopback")
+		}
+	}
 	opsSrv := &http.Server{
 		Addr:              opsAddr,
 		Handler:           srv.OpsHandler(),
@@ -423,22 +439,12 @@ func runVariant(v2 bool) error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	var publicHTTP *http.Server
 	if v2 {
-		bind := os.Getenv("YLREADER_V2_BIND")
-		if bind == "" {
-			bind = "127.0.0.1"
-		}
-		if bind != "127.0.0.1" && bind != "0.0.0.0" {
-			return errors.New("unsupported v2 explicit listen host")
-		}
-		httpSrv.Addr = bind + ":" + port
-		httpSrv.BaseContext = func(net.Listener) context.Context { return ctx }
-		httpSrv.Handler = srv.BrowserHandler(authV2)
-		httpSrv.IdleTimeout = 90 * time.Second
-		httpSrv.MaxHeaderBytes = 64 * 1024
+		handler := srv.BrowserHandler(authV2)
 		root := os.Getenv("YLREADER_V2_STATIC_DIR")
 		if root != "" {
-			httpSrv.Handler, err = v2StaticHandler(root, httpSrv.Handler)
+			handler, err = v2StaticHandler(root, handler)
 			if err != nil {
 				log.Error("v2 application shell missing")
 				return err
@@ -446,7 +452,11 @@ func runVariant(v2 bool) error {
 		} else if !isDevelopmentEnv(env) {
 			return errors.New("v2 production requires a built Vue shell")
 		}
-		httpSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{tlsPair}}
+		httpSrv = v2HTTPServer(endpoints.primary, ctx, authV2.AtEntrance(endpoints.primary.entrance, handler))
+		if endpoints.public != nil {
+			ep := *endpoints.public
+			publicHTTP = v2HTTPServer(ep, ctx, authV2.AtEntrance(ep.entrance, handler))
+		}
 	}
 
 	srvCtx, srvCancel := context.WithCancel(shutdownCtx)
@@ -463,7 +473,11 @@ func runVariant(v2 bool) error {
 	log.Info("yreader backend listening", "port", port, "ops_addr", opsAddr)
 	var mainErr error
 	if v2 {
-		mainErr = serveUntilCanceledWith(srvCtx, httpSrv, func() error { return httpSrv.ListenAndServeTLS("", "") })
+		go endpoints.primary.cert.watch(srvCtx, log, "primary")
+		if endpoints.public != nil {
+			go endpoints.public.cert.watch(srvCtx, log, "public")
+		}
+		mainErr = serveV2(srvCtx, httpSrv, publicHTTP)
 	} else {
 		mainErr = serveUntilCanceled(srvCtx, httpSrv)
 	}

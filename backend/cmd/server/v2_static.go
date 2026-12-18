@@ -3,7 +3,9 @@ package main
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -91,7 +93,13 @@ func v2ReadyProbe() error {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	var report struct {
+		Status string
+		Checks map[string]string
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 2049))
+	if resp.StatusCode != http.StatusOK || readErr != nil || len(raw) > 2048 || json.Unmarshal(raw, &report) != nil || report.Status != "ok" || len(report.Checks) != 4 ||
+		report.Checks["postgres"] != "ok" || report.Checks["redis"] != "ok" || report.Checks["schema"] != "ok" || report.Checks["sandbox"] != "ok" {
 		return errors.New("v2 readiness failed")
 	}
 	return nil

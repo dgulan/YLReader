@@ -24,6 +24,28 @@ import { detectHorizontalSwipe, type TouchPoint } from './touchNavigation'
 import { rememberCacheJob } from '@/views/admin/cacheTask'
 import { cacheRange, clampLineHeight, loadLineHeight, saveLineHeight } from './lineHeight'
 const lineHeight = ref(loadLineHeight()), cacheNotice = ref(''), settingsOpen = ref(false)
+const booting = ref(false)
+const readerFooter = ref<HTMLElement>(), settingsToggle = ref<HTMLButtonElement>(), settingsClose = ref<HTMLButtonElement>()
+const footerHeight = ref<number>()
+let footerObserver: ResizeObserver | undefined
+onMounted(() => {
+  const footer = readerFooter.value
+  if (!footer || typeof ResizeObserver === 'undefined') return
+  footerObserver = new ResizeObserver(() => {
+    const height = Math.ceil(footer.getBoundingClientRect().height)
+    if (height > 0) footerHeight.value = height
+  })
+  footerObserver.observe(footer)
+})
+onBeforeUnmount(() => footerObserver?.disconnect())
+async function toggleSettings(open = !settingsOpen.value) {
+  settingsOpen.value = open
+  await nextTick()
+  if (settingsOpen.value !== open) return
+  const target = open ? settingsClose.value : settingsToggle.value
+  target?.focus({ preventScroll: true })
+}
+
 const pendingCaches = ref(new Set<string>())
 let cacheAttempt = 0
 let cacheGeneration = 0
@@ -546,7 +568,7 @@ async function boot(refresh = false) {
   bookController.abort(); bookController = new AbortController(); controller.abort()
   const signal = bookController.signal, requestedBook = bookId.value
   function check() { signal.throwIfAborted(); if (!owner || getSession()?.user.id !== owner) throw new DOMException('Aborted', 'AbortError') }
-  loading.value = true; restoring.value = false; offline.value = false; content.value = undefined; error.value = ''; conflict.value = undefined; dirty.value = false; saveError.value = ''
+  booting.value = true; loading.value = true; restoring.value = false; offline.value = false; content.value = undefined; error.value = ''; conflict.value = undefined; dirty.value = false; saveError.value = ''
   book.value = undefined; toc.value = undefined; baseProgress.value = undefined; failedChapter = undefined
   recovery.value = undefined; liveDirectory.value = false
   recoveryDraft.value = undefined; recoveryTrusted.value = false
@@ -609,6 +631,7 @@ async function boot(refresh = false) {
     baseProgress.value = confirmedBase; dirty.value = restored.dirty; conflict.value = restored.conflict
     await persistLocal().catch(() => { if (!signal.aborted) saveError.value = '本机缓存不可用' }); if (!signal.aborted && dirty.value && !conflict.value) void flush()
   } catch (e) { if (!signal.aborted && !(e instanceof DOMException && e.name === 'AbortError')) { error.value = errorText(e); loading.value = false } }
+  finally { if (!signal.aborted) booting.value = false }
 }
 async function changeChapter(i: string | number, at = 0) {
   if (!baseProgress.value || conflict.value) return
@@ -699,15 +722,15 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', cacheSession
 onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; stopCheckpoint(); clearTimeout(timer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
 </script>
 <template>
-  <main class="reader" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), '--reader-family': fontAppearance.family.value, '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight }">
+  <main class="reader" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), '--reader-family': fontAppearance.family.value, '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight, '--reader-footer-height': footerHeight ? footerHeight + 'px' : undefined }">
     <header v-show="!immersive" class="reader-header">
       <RouterLink to="/bookshelf" aria-label="返回书架">← 书架</RouterLink>
       <span class="reader-book-title">{{ book?.name ?? '阅读器' }}</span>
       <div class="reader-header-actions">
         <button v-if="canSwitchSource" :disabled="loading || saving" @click="openSwitcher">换源</button>
         <button v-if="book?.book_type === 'online'" :disabled="loading || restoring || !content" @click="openOverride">{{ content?.is_overridden ? '单章覆盖中' : '单章换源' }}</button>
-        <button ref="directoryTrigger" aria-haspopup="dialog" aria-controls="reader-directory" :disabled="!toc" @click="openDirectory">目录</button>
-        <button type="button" class="reader-settings-toggle" :aria-expanded="settingsOpen" aria-controls="reader-settings" :disabled="loading || restoring" @click="settingsOpen = !settingsOpen">设置</button>
+        <button ref="directoryTrigger" aria-haspopup="dialog" aria-controls="reader-directory" :disabled="booting || !toc" @click="openDirectory">目录</button>
+        <button ref="settingsToggle" type="button" class="reader-settings-toggle" :aria-expanded="settingsOpen" aria-controls="reader-settings" :disabled="booting || loading || restoring" @click="toggleSettings()">设置</button>
       </div>
     </header>
     <div class="reader-messages" :class="{ 'without-header': immersive }">
@@ -750,9 +773,10 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       <article ref="article" v-show="!loading && !error && (!recovery || content)" class="reader-article"><span class="reader-kicker">{{ offline ? '离线缓存' : '正文' }} · 第 {{ index + 1 }} 章<template v-if="content?.is_overridden"> · 已单章换源</template></span><h1>{{ title }}</h1><div ref="body" class="chapter-body"><p v-for="(para, i) in paragraphs" :key="i + ':' + para.start" class="chapter-paragraph" :data-start="para.start">{{ para.text }}</p></div><p class="chapter-end">本章完</p></article>
     </section>
     <p v-if="immersive" class="reader-chapter-mark" aria-hidden="true">{{ title }}</p>
-    <section v-if="settingsOpen && !immersive" id="reader-settings" class="reader-settings" aria-label="阅读设置">
-      <div class="reader-settings-head"><h2>阅读设置</h2><button type="button" @click="settingsOpen = false">完成</button></div>
-      <div class="reader-settings-grid">
+    <section v-if="settingsOpen && !immersive" id="reader-settings" class="reader-settings" aria-label="阅读设置" @keydown.esc.stop.prevent="toggleSettings(false)">
+      <div class="reader-settings-head"><h2>阅读设置</h2><button ref="settingsClose" type="button" @click="toggleSettings(false)">完成</button></div>
+      <div class="reader-settings-scroll"><div class="reader-settings-grid">
+        <section class="reader-setting-card" aria-label="排版"><h3>排版</h3>
         <div class="reader-setting-group">
           <span class="reader-setting-label">字号 {{ config.fontSize }}px</span>
           <div class="reader-setting-actions">
@@ -767,6 +791,8 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
             <button :disabled="loading || restoring || lineHeight >= 2.4" @click="changeLineHeight(0.1)">行距＋</button>
           </div>
         </div>
+        </section>
+        <section class="reader-setting-card" aria-label="主题与字体"><h3>主题与字体</h3>
         <div class="reader-setting-group">
           <span class="reader-setting-label">主题</span>
           <div class="reader-setting-actions">
@@ -774,8 +800,9 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
           </div>
         </div>
         <ReaderFontPicker :appearance="fontAppearance" :disabled="config.loading || loading || restoring" />
+        </section>
+        <section class="reader-setting-card" aria-label="书签与进度"><h3>书签与进度</h3>
         <div class="reader-setting-group">
-          <span class="reader-setting-label">书签与进度</span>
           <div class="reader-setting-actions">
             <button v-if="book?.book_type === 'online'" type="button" :disabled="loading || restoring || !content || !!error" @click="reloadChapter">刷新本章</button>
             <button ref="bookmarkTrigger" :disabled="loading || restoring || !book" @click="openBookmarks">书签</button>
@@ -790,14 +817,15 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
             <button :disabled="loading || restoring || cachePending(100)" @click="cacheChapters(100)">100 章</button>
           </div>
         </div>
-      </div>
+        </section>
+      </div></div>
     </section>
-    <footer v-show="!immersive || atChapterBottom" class="reader-footer">
+    <footer ref="readerFooter" v-show="!immersive || atChapterBottom" class="reader-footer">
       <div v-if="chapterProgressVisible" class="reader-chapter-track" role="progressbar" aria-label="本章阅读进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="scrollPercent"><span :style="{ width: scrollPercent + '%' }" /></div>
       <div class="reader-nav">
-        <button class="reader-nav-button" :disabled="loading || restoring || Boolean(conflict) || !content || content.prev_chapter_index == null" @click="changeChapter(content!.prev_chapter_index!)">上一章</button>
+        <button class="reader-nav-button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.prev_chapter_index == null" @click="changeChapter(content!.prev_chapter_index!)">上一章</button>
         <span v-if="chapterProgressVisible" class="reader-progress">阅读进度 {{ scrollPercent }}%</span><span v-else class="reader-progress">阅读进度暂不可用</span>
-        <button class="reader-nav-button" :disabled="loading || restoring || Boolean(conflict) || !content || content.next_chapter_index == null" @click="changeChapter(content!.next_chapter_index!)">下一章</button>
+        <button class="reader-nav-button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.next_chapter_index == null" @click="changeChapter(content!.next_chapter_index!)">下一章</button>
       </div>
       <span class="reader-status" role="status">{{ status }}</span>
     </footer>
@@ -863,10 +891,15 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 .reader-theme-picker { display: inline-flex; align-items: center; gap: 6px; }
 .reader-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .reader-chapter-mark { position: fixed; top: max(10px, env(safe-area-inset-top)); left: max(14px, env(safe-area-inset-left)); z-index: 15; max-width: 55vw; margin: 0; padding: 2px 0; font-size: 12px; letter-spacing: 1px; color: var(--reader-ink); opacity: .38; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reader-settings { display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; max-height: 45dvh; overflow-y: auto; overscroll-behavior: contain; padding: 12px max(16px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-bottom)); border-top: 1px solid #8882; background: var(--reader-bg); font-size: 12px; }
-.reader-settings-head { display: flex; align-items: center; justify-content: space-between; }
-.reader-settings-head h2 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 1px; }
-.reader-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px 18px; }
+.reader-settings { display: flex; flex-direction: column; max-block-size: min(60dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(12px, env(safe-area-inset-top)))); overflow: hidden; border: 1px solid #8884; border-radius: 16px 16px 0 0; background: var(--reader-bg); font-size: 14px; }
+.reader-settings-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; padding: 6px max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left)); border-bottom: 1px solid #8882; }
+.reader-settings-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+.reader-settings-scroll { min-height: 0; overflow: auto; overscroll-behavior-y: contain; padding: 10px max(14px, env(safe-area-inset-right)) 12px max(14px, env(safe-area-inset-left)); }
+.reader-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; align-items: start; }
+.reader-setting-card { min-width: 0; display: grid; gap: 8px; border-radius: 8px; background: #8881; padding: 12px; }
+.reader-setting-card h3 { font-size: 14px; margin: 0; }
+.reader-settings :deep(button), .reader-settings :deep(select), .reader-header-actions button, .reader-nav-button { box-sizing: border-box; min-width: 44px; min-height: 44px; }
+@media (max-height: 450px) and (orientation: landscape) { .reader-settings { max-block-size: min(70dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(8px, env(safe-area-inset-top)))); } }
 .reader-setting-group { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .reader-setting-label { color: var(--reader-muted); white-space: nowrap; }
 .reader-setting-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
@@ -881,7 +914,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 }
 .reader-header { top: 0; }
 .reader-footer { bottom: 0; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
-.reader-settings { bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 21; }
+.reader-settings { bottom: var(--reader-footer-height, calc(90px + env(safe-area-inset-bottom))); z-index: 21; width: min(100%, 830px); box-sizing: border-box; margin-inline: auto; }
 .reader-messages { top: calc(64px + env(safe-area-inset-top)); }
 .reader-messages.without-header { top: env(safe-area-inset-top); }
 .reader-viewport {
@@ -889,7 +922,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   box-sizing: border-box;
   height: 100dvh;
   overflow-y: auto;
-  padding-bottom: calc(84px + env(safe-area-inset-bottom));
+  padding-bottom: var(--reader-footer-height, calc(84px + env(safe-area-inset-bottom)));
 }
 .reader-article { padding-top: calc(80px + env(safe-area-inset-top)); padding-bottom: 0; }
 @media (max-width: 650px) {

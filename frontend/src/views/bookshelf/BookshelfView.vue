@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { searchCompletionMessage, searchErrorMessage, searchFailureSummary } from './searchFeedback'
 import 'element-plus/dist/index.css'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -14,13 +15,25 @@ import { groupSearchResults, searchBookIdentity } from './searchResults'
 import { detectHorizontalSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
+const searchState = ref<'idle' | 'running' | 'stopped' | 'done' | 'failed'>('idle')
+const resultSource = ref('')
+const searched = ref<number>()
+const searchProblem = ref('')
+const failureSummary = computed(() => searchFailureSummary(search.value?.failures ?? []))
 const addedUrls = ref<Record<string, boolean>>({})
 const partialGroups = ref<Model<'SearchGroup'>[]>([])
 const selectedVariants = ref<Record<string, string>>({})
-const results = computed(() => groupSearchResults(search.value?.groups ?? partialGroups.value).map(result => ({
+const allResults = computed(() => groupSearchResults(search.value?.groups ?? partialGroups.value))
+const resultSources = computed(() => [...new Map(allResults.value.flatMap(result => result.variants.map(v => [v.book.source_id, v.source] as const)))])
+const results = computed(() => allResults.value.flatMap(result => {
+  const variants = resultSource.value ? result.variants.filter(v => v.book.source_id === resultSource.value) : result.variants
+  if (!variants.length) return []
+  return [{
   ...result,
-  current: result.variants.find(variant => variant.key === selectedVariants.value[result.key]) ?? result.variants[0]!,
-})))
+  variants,
+  current: variants.find(variant => variant.key === selectedVariants.value[result.key]) ?? variants[0]!,
+  }]
+}))
 const removing = ref(false)
 const bookGrid = ref<HTMLElement>(), editingBook = ref<Model<'Book'>>()
 const editor = ref<InstanceType<typeof BookEditorView>>(), editorOpen = ref(false)
@@ -176,6 +189,7 @@ function shelfSessionChanged() {
   const session = getSessionGeneration()
   if (session !== recoverySession) {
     recoverySession = session
+    clearSearch()
     recoveryOwner.value = getSession()?.user.id
     resetRecovery()
     if (recoveryOpen.value && recoveryOwner.value) void loadRecovery()
@@ -183,6 +197,7 @@ function shelfSessionChanged() {
   const owner = getSession()?.user.id
   if (owner === listOwner) return
   listOwner = owner
+  clearSearch()
   cancelLoad()
   books.value = undefined
   editingBook.value = undefined
@@ -192,7 +207,7 @@ function shelfSessionChanged() {
   notice.value = ''
   if (owner) void load()
 }
-function hidePage() { pageHidden = true; cancelLoad(); cancelSearch(); resetRecovery() }
+function hidePage() { pageHidden = true; cancelLoad(); stopSearch(); resetRecovery() }
 function showPage(event: PageTransitionEvent) {
   pageHidden = false
   if (!event.persisted) return
@@ -211,27 +226,65 @@ function cancelSearch() {
   searchController = undefined
   searching.value = false
 }
+function stopSearch() {
+  if (searching.value) searchState.value = 'stopped'
+  cancelSearch()
+}
+function resetSearchResults() {
+  cancelSearch()
+  searchState.value = 'idle'; search.value = undefined; partialGroups.value = []
+  searched.value = undefined; searchProblem.value = ''
+  selectedVariants.value = {}; resultSource.value = ''
+}
+function clearSearch() {
+  resetSearchResults()
+  keyword.value = ''; addedUrls.value = {}; adding.value = ''
+}
 async function findBooks() {
   const term = keyword.value.trim()
-  if (!term || disposed || pageHidden) return
-  cancelSearch()
+  if (!term || disposed || pageHidden || searching.value) return
+  resetSearchResults()
+  const session = getSessionGeneration()
   const controller = new AbortController()
   searchController = controller
-  searching.value = true; error.value = ''; search.value = undefined
-  partialGroups.value = []; selectedVariants.value = {}
+  searching.value = true; searchState.value = 'running'; error.value = ''; notice.value = ''
+  const current = () => searchController === controller && session === getSessionGeneration()
   try {
     const result = await api.search(term, controller.signal, group => {
-      if (searchController === controller) partialGroups.value.push(group)
+      if (current()) partialGroups.value.push(group)
+    }, count => {
+      if (current() && count > (searched.value ?? -1)) searched.value = count
     })
-    if (searchController === controller) search.value = result
-  } catch (e) {
-    if (searchController === controller) error.value = errorText(e)
+    if (current()) {
+      search.value = result; searchState.value = 'done'
+      if (resultSource.value && !resultSources.value.some(([id]) => id === resultSource.value)) resultSource.value = ''
+    }
+  } catch (cause) {
+    if (current()) {
+      searchProblem.value = searchErrorMessage(cause)
+      searchState.value = 'failed'
+    }
   } finally {
     if (searchController === controller) cancelSearch()
   }
 }
 
-async function add(book: Model<'SearchBook'>) { const identity = searchBookIdentity(book.source_id, book.book_url); adding.value = identity; error.value = ''; try { const added = await api.addBook(book); addedUrls.value[identity] = true; notice.value = `《${added.name}》已加入书架`; await load() } catch (e) { error.value = errorText(e) } finally { adding.value = '' } }
+async function add(book: Model<'SearchBook'>) {
+  if (adding.value || isBookInShelf(book)) return
+  const session = getSessionGeneration()
+  const identity = searchBookIdentity(book.source_id, book.book_url)
+  adding.value = identity; error.value = ''
+  try {
+    const added = await api.addBook(book)
+    if (session !== getSessionGeneration()) return
+    addedUrls.value[identity] = true; notice.value = `《${added.name}》已加入书架`
+    await load()
+  } catch (e) {
+    if (session === getSessionGeneration()) error.value = errorText(e)
+  } finally {
+    if (session === getSessionGeneration()) adding.value = ''
+  }
+}
 function read(book: Model<'Book'>) { void router.push(`/reader/${book.id}`) }
 onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
 onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
@@ -265,7 +318,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
         <article v-for="book in books.items" :key="book.id" class="book-card">
           <div class="cover-frame">
             <button type="button" class="book-open" :aria-label="book.progress ? '继续阅读' : '开始阅读'" :aria-description="book.name" @click="read(book)">
-              <BookCover :title="book.name" :book-id="book.id" :shelf-owner="listOwner" :base="book.active_book_url" :url="book.custom_cover_url || book.cover_url" :local="book.book_type === 'local'" />
+              <BookCover :title="book.name" :book-id="book.id" :revision="book.version" :shelf-owner="listOwner" :base="book.active_book_url" :url="book.custom_cover_url || book.cover_url" :local="book.book_type === 'local'" />
             </button>
             <details name="shelf-book-actions" class="book-menu" @click.stop @keydown.esc.stop.prevent="($event.currentTarget as HTMLDetailsElement).querySelector('summary')?.focus(); ($event.currentTarget as HTMLDetailsElement).open = false">
               <summary :aria-label="'书籍操作 ' + book.name">⋯</summary>
@@ -289,16 +342,33 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
       <ElPagination v-if="books && books.total > 20" v-model:current-page="page" :page-size="20" :total="books.total" layout="prev, pager, next" @current-change="load" />
     </ElTabPane>
     <ElTabPane label="发现新书" name="search">
-      <form class="search-row" @submit.prevent="findBooks">
+      <form class="search-row discovery-search-row" @submit.prevent="findBooks">
         <ElInput v-model="keyword" aria-label="搜索书籍" placeholder="输入书名或作者" clearable />
-        <ElButton type="primary" native-type="submit" :loading="searching">搜索</ElButton>
+        <ElButton class="discovery-submit" type="primary" native-type="submit" :disabled="searching || !keyword.trim()">搜索</ElButton>
+        <ElButton v-if="searching" native-type="button" @click="stopSearch">停止</ElButton>
+        <ElButton v-else-if="keyword || searchState !== 'idle'" native-type="button" @click="clearSearch">清空</ElButton>
       </form>
-      <p v-if="searching" class="muted" role="status">{{ results.length ? '已找到 ' + results.length + ' 本，继续搜索其他书源…' : '正在搜索书源…' }}</p>
+      <p v-if="searching" class="muted" role="status">正在搜索书源…</p>
+      <p v-else-if="searchState === 'stopped'" role="status">已停止搜索。{{ allResults.length ? '已收到的结果仍可查看。' : '停止前尚未收到匹配。' }}</p>
+      <p v-else-if="searchState === 'failed'" role="alert">{{ searchProblem }}{{ allResults.length ? '已收到的结果仍可查看。' : '' }}</p>
+      <p v-else-if="searchState === 'done' && search" role="status">{{ searchCompletionMessage(search, allResults.length) }}</p>
+      <p v-if="searched !== undefined || (searching && allResults.length)" class="muted search-progress">
+        <span v-if="searched !== undefined">已完成探测 {{ searched }} 个书源</span>
+        <span v-if="searching && allResults.length">{{ searched !== undefined ? ' · ' : '' }}已收到 {{ allResults.length }} 本</span>
+      </p>
+      <label v-if="resultSources.length > 1" class="result-filter">仅筛选已返回结果
+        <select v-model="resultSource" aria-label="按来源筛选已返回结果">
+          <option value="">全部 {{ resultSources.length }} 个已返回来源</option>
+          <option v-for="[id,title] in resultSources" :key="id" :value="id">{{ title }}</option>
+        </select>
+        <span class="muted search-filter-count">显示 {{ results.length }} / {{ allResults.length }} 本</span>
+      </label>
       <details v-if="search?.failures?.length" class="failure-details" :open="search.failures.length <= 2">
-        <summary class="error-note">{{ search.failures.length }} 个书源未返回结果（点击展开详情）</summary>
-        <p v-for="failure in search.failures" :key="failure.source_id" class="error-note">部分书源搜索失败：{{ failure.message }}</p>
+        <summary class="error-note">{{ search.failures.length }} 个书源未成功（查看原因）</summary>
+        <ul class="search-failure-list">
+          <li v-for="{ label, count } in failureSummary" :key="label">{{ label }}：{{ count }} 个</li>
+        </ul>
       </details>
-      <ElEmpty v-if="search && !search.total" description="没有找到结果，试试其他关键词或书源" />
       <section v-if="results.length" class="search-group" aria-label="搜书结果">
         <article v-for="result in results" :key="result.key" class="search-result">
           <BookCover class="search-cover" :title="result.current.book.name" :base="result.current.book.book_url" :url="result.current.book.cover_url" />
@@ -311,7 +381,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
             </select>
             <small v-else class="muted">{{ result.current.source }}</small>
           </div>
-          <ElButton :loading="adding === result.current.key" :disabled="!!adding || isBookInShelf(result.current.book)" @click="add(result.current.book)">{{ isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
+          <ElButton class="discovery-add" :loading="adding === result.current.key" :disabled="!!adding || isBookInShelf(result.current.book)" @click="add(result.current.book)">{{ isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
         </article>
       </section>
     </ElTabPane></ElTabs>
@@ -331,6 +401,41 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 </template>
 <style scoped>
 .library { padding-top: 18px; }
+.search-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.search-row :deep(.el-input) { flex: 1 1 14rem; min-width: 0; }
+.search-row :deep(.el-button), .result-filter select { min-height: 44px; }
+.discovery-search-row :deep(.el-input__inner) { min-height: 44px; }
+.discovery-search-row :deep(.el-input) { min-width: 72px; }
+.discovery-search-row :deep(.el-button), .discovery-add,
+.result-filter select, .variant-picker, .failure-details summary {
+  min-inline-size: 44px;
+  min-block-size: 44px;
+}
+.discovery-submit {
+  --el-button-bg-color: #315d4d;
+  --el-button-border-color: #315d4d;
+  --el-button-hover-bg-color: #3a6b59;
+  --el-button-hover-border-color: #3a6b59;
+  --el-button-active-bg-color: #234838;
+  --el-button-active-border-color: #234838;
+}
+.discovery-search-row :deep(button:focus-visible), .discovery-add:focus-visible,
+.result-filter select:focus-visible, .variant-picker:focus-visible, .failure-details summary:focus-visible {
+  outline: 2px solid #315d4d;
+  outline-offset: 2px;
+}
+.discovery-search-row :deep(.el-input__wrapper:focus-within) {
+  outline: 2px solid #315d4d;
+  outline-offset: -2px;
+}
+.search-progress, .search-filter-count, .search-copy .muted { color: #596960; }
+.result-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.result-filter select { max-width: 100%; min-width: 0; }
+.search-progress { overflow-wrap: anywhere; }
+.search-failure-list { margin: 0 0 8px; padding-inline-start: 1.5em; }
+.failure-details summary { min-height: 44px; align-content: center; }
+@media (max-width: 390px) { .search-row :deep(.el-input) { flex-basis: 100%; } }
+
 .page-heading { align-items: center; flex-wrap: nowrap; margin: 0 0 8px; gap: 10px; }
 .page-heading h1 { font-size: clamp(24px, 4vw, 32px); line-height: 1.15; margin: 0 0 3px; }
 .page-heading p { margin: 0; line-height: 1.35; }
@@ -355,7 +460,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .search-cover :deep(span) { font-size: 12px; text-align: center; }
 .search-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .search-copy p { margin: 3px 0; }
-.variant-picker { max-width: 100%; font-size: 16px; }
+.variant-picker { max-width: 100%; min-height: 44px; font-size: 16px; }
 .search-row { margin: 8px 0 14px; }
 .search-row :deep(.el-input) { flex: 1 1 auto; min-width: 0; width: 100%; max-width: 430px; }
 .search-row :deep(.el-input__wrapper) { border-radius: 999px; }

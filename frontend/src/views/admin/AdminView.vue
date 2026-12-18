@@ -240,7 +240,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <main class="page-width admin-page"><div class="page-heading"><div><span class="eyebrow">连接故事的入口</span><h1>我的书源<span class="heading-dot">.</span></h1><p class="muted">导入你信任的 Legado 书源，开启在线阅读。</p></div></div><ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElAlert v-if="listError" :title="listError" type="error" :closable="false" /><ElAlert v-if="manageError" :title="manageError" type="error" :closable="false" /><ElAlert v-if="manageNotice" :title="manageNotice" type="success" closable @close="manageNotice = ''" />
+  <main class="page-width settings-density admin-page"><div class="page-heading"><div><h1>我的书源<span class="heading-dot">.</span></h1><p class="muted">导入你信任的 Legado 书源，开启在线阅读。</p></div></div><ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElAlert v-if="listError" :title="listError" type="error" :closable="false" /><ElAlert v-if="manageError" :title="manageError" type="error" :closable="false" /><ElAlert v-if="manageNotice" :title="manageNotice" type="success" closable @close="manageNotice = ''" />
     <section class="surface"><div class="section-heading"><h2>导入书源</h2><label class="file-button secondary">选择 JSON 文件<input aria-label="选择书源文件" type="file" accept=".json,application/json" :disabled="busy" @change="chooseFile"></label></div>
       <div class="search-row"><ElInput v-model="sourceUrl" :disabled="busy" aria-label="在线书源网址" placeholder="粘贴在线书源网址（http/https），直接抓取导入" clearable /><ElButton :disabled="!canPreviewUrl" :loading="busy" @click="importUrl(true)">网址预检</ElButton><ElButton type="primary" :disabled="!canCommitUrl" :loading="busy" @click="importUrl(false)">导入在线书源</ElButton></div>
       <p v-if="fileLabel" role="status">已加载文件：{{ fileLabel }}，可预检后导入。</p><ElInput v-model="text" :disabled="busy" type="textarea" :rows="5" aria-label="书源 JSON" placeholder="粘贴 Legado 书源 JSON 数组或选择文件" /><div class="button-row"><ElButton :disabled="!canPreview" :loading="busy" @click="importText(true)">预检</ElButton><ElButton type="primary" :disabled="!canCommitText" @click="importText(false)">确认导入</ElButton></div>
@@ -330,9 +330,9 @@ onBeforeUnmount(() => {
 .source-meta { color: #657569; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
 .source-actions { display: flex; gap: 10px; align-items: center; flex-shrink: 0; }
 @media (max-width: 650px) {
-  .source-row { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 0; }
+  .source-row { flex-direction: column; align-items: stretch; gap: 10px; padding: 8px 0; }
   .source-main { align-items: flex-start; }
-  .source-check { min-width: 32px; min-height: 36px; display: inline-flex; align-items: center; }
+  .source-check { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; }
   .source-actions { justify-content: flex-end; padding-top: 4px; border-top: 1px dashed #e7e9e1; }
   .source-tools :deep(.el-button), .source-actions :deep(.el-button) { min-height: 44px; }
 }

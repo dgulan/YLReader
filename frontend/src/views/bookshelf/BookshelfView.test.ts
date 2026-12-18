@@ -119,7 +119,7 @@ it('cancels pending GETs on early document teardown without preventing navigatio
   await nextTick(); await nextTick()
   expect(host.querySelector('[title="synthetic-cancel"]')).toBeNull()
 })
-it('authenticates the cover fetch, reuses the authenticated blob across mounts and falls back on image errors', async () => {
+it('authenticates the cover fetch, reuses the authenticated blob across mounts and shows a placeholder without direct fetch', async () => {
   setSession({ access_token: 'cover-token', refresh_token: 'test', token_type: 'Bearer', expires_in: 900,
     user: { id: 'owner', username: 'reader', role: 'user', token_version: 1, created_at: '' } })
   const fetchCover = vi.fn().mockResolvedValue(new Response(new Blob(['image'], { type: 'image/png' }), { headers: { 'Content-Type': 'image/png' } }))
@@ -162,12 +162,12 @@ it('authenticates the cover fetch, reuses the authenticated blob across mounts a
   const cached = host.querySelector<HTMLImageElement>('img.book-cover-img')!
   expect(cached.getAttribute('src')).toBe('blob:cover-test')
   expect(fetchCover).toHaveBeenCalledTimes(1)
+  cached.dispatchEvent(new Event('load'))
+  await nextTick()
+  expect(host.querySelector('.book-cover')?.textContent).not.toContain('带封面书')
   cached.dispatchEvent(new Event('error'))
   await nextTick()
-  expect(host.querySelector('img.book-cover-img')?.getAttribute('src')).toBe('https://img.example/cover1.jpg')
-  expect(host.querySelector('.book-cover')?.textContent).not.toContain('带封面书')
-  host.querySelector('img.book-cover-img')!.dispatchEvent(new Event('error'))
-  await nextTick()
+  expect(fetchCover).toHaveBeenCalledTimes(1)
   expect(host.querySelector('img.book-cover-img')).toBeNull()
   expect(host.querySelector('.book-cover')?.textContent).toContain('带封面书')
   invalidateBookCover('owner', 'b1')

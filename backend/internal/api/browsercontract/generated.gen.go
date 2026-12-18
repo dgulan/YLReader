@@ -648,6 +648,13 @@ type LoginRequest struct {
 	Username string `json:"username"`
 }
 
+// ManagedAccount defines model for ManagedAccount.
+type ManagedAccount struct {
+	Disabled bool               `json:"disabled"`
+	Id       openapi_types.UUID `json:"id"`
+	Username string             `json:"username"`
+}
+
 // MappingCreate defines model for MappingCreate.
 type MappingCreate struct {
 	BookUrl  string             `json:"book_url"`
@@ -1060,10 +1067,43 @@ type Unauthorized = ErrorResponse
 // UnprocessableEntity defines model for UnprocessableEntity.
 type UnprocessableEntity = ErrorResponse
 
+// ChangeOwnPasswordJSONBody defines parameters for ChangeOwnPassword.
+type ChangeOwnPasswordJSONBody struct {
+	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// NewPassword At least 8 Unicode code points and one ASCII uppercase letter, lowercase letter, and digit. Up to 256 UTF-8 bytes. NUL, CR and LF are not allowed.
+	NewPassword *string `json:"new_password,omitempty"`
+}
+
 // ListBrowserSessionsParams defines parameters for ListBrowserSessions.
 type ListBrowserSessionsParams struct {
 	// After 排他 UUID 分页游标；每页至多100项。
 	After *openapi_types.UUID `form:"after,omitempty" json:"after,omitempty"`
+}
+
+// ChangeOwnUsernameJSONBody defines parameters for ChangeOwnUsername.
+type ChangeOwnUsernameJSONBody struct {
+	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// NewUsername Must be distinct under the existing case-insensitive login identity and uniqueness rules.
+	NewUsername string `json:"new_username"`
+}
+
+// ListOrdinaryAccountsParams defines parameters for ListOrdinaryAccounts.
+type ListOrdinaryAccountsParams struct {
+	After *openapi_types.UUID `form:"after,omitempty" json:"after,omitempty"`
+}
+
+// CreateOrdinaryAccountJSONBody defines parameters for CreateOrdinaryAccount.
+type CreateOrdinaryAccountJSONBody struct {
+	// Password At least 8 Unicode code points and one ASCII uppercase letter, lowercase letter, and digit. Up to 256 UTF-8 bytes. NUL, CR and LF are not allowed.
+	Password *string `json:"password,omitempty"`
+	Username string  `json:"username"`
+}
+
+// SetOrdinaryAccountDisabledJSONBody defines parameters for SetOrdinaryAccountDisabled.
+type SetOrdinaryAccountDisabledJSONBody struct {
+	Disabled bool `json:"disabled"`
 }
 
 // ListBooksParams defines parameters for ListBooks.
@@ -1150,7 +1190,7 @@ type SearchBooksParams struct {
 	// Scan 为 NDJSON 增加逐源探测进度，普通 JSON 响应忽略此参数。
 	Scan *bool `form:"scan,omitempty" json:"scan,omitempty"`
 
-	// SourceIds 省略则使用用户全部启用且可搜索的书源；显式传入时最多 20 个
+	// SourceIds 省略则使用当前账号全部启用且可搜索的在线书源，不受显式选源上限限制；显式传入 UUID 列表，重复 UUID 忽略，去重后最多 200 个（超出返回 400，不截断）。无效 UUID 或空的 source_ids= 返回 400。
 	SourceIds *[]openapi_types.UUID `form:"source_ids,omitempty" json:"source_ids,omitempty"`
 	Page      *Page                 `form:"page,omitempty" json:"page,omitempty"`
 	PageSize  *PageSize             `form:"page_size,omitempty" json:"page_size,omitempty"`
@@ -1197,6 +1237,18 @@ type ImportSourcesFromUrlParams struct {
 
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = LoginRequest
+
+// ChangeOwnPasswordJSONRequestBody defines body for ChangeOwnPassword for application/json ContentType.
+type ChangeOwnPasswordJSONRequestBody ChangeOwnPasswordJSONBody
+
+// ChangeOwnUsernameJSONRequestBody defines body for ChangeOwnUsername for application/json ContentType.
+type ChangeOwnUsernameJSONRequestBody ChangeOwnUsernameJSONBody
+
+// CreateOrdinaryAccountJSONRequestBody defines body for CreateOrdinaryAccount for application/json ContentType.
+type CreateOrdinaryAccountJSONRequestBody CreateOrdinaryAccountJSONBody
+
+// SetOrdinaryAccountDisabledJSONRequestBody defines body for SetOrdinaryAccountDisabled for application/json ContentType.
+type SetOrdinaryAccountDisabledJSONRequestBody SetOrdinaryAccountDisabledJSONBody
 
 // AddBookJSONRequestBody defines body for AddBook for application/json ContentType.
 type AddBookJSONRequestBody = BookCreate

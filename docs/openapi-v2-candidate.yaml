@@ -65,6 +65,144 @@ security:
     expectedAccount: []
 
 paths:
+  /auth/password:
+    post:
+      tags: [auth]
+      security:
+        - browserSession: []
+          expectedAccount: []
+          writeCSRF: []
+      operationId: changeOwnPassword
+      summary: Change own password and revoke all previous sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, format: password, maxLength: 256, writeOnly: true }
+                new_password: { type: string, format: password, minLength: 8, maxLength: 256, writeOnly: true, description: "At least 8 Unicode code points and one ASCII uppercase letter, lowercase letter, and digit. Up to 256 UTF-8 bytes. NUL, CR and LF are not allowed." }
+      responses:
+        '204': { description: Changed and old cookie removed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Invalid trusted HTTPS origin or CSRF proof }
+        '409': { description: Browser account or device changed }
+        '422': { description: Current password did not match }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { description: Operation not confirmed }
+  /auth/username:
+    post:
+      tags: [auth]
+      security:
+        - browserSession: []
+          expectedAccount: []
+          writeCSRF: []
+      operationId: changeOwnUsername
+      summary: Change own login name after confirming the password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_username]
+              properties:
+                current_password: { type: string, format: password, minLength: 1, maxLength: 256, writeOnly: true }
+                new_username: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$', description: "Must be distinct under the existing case-insensitive login identity and uniqueness rules." }
+      responses:
+        '204': { description: Renamed without changing account identity or password; all old sessions revoked and current cookie removed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Invalid trusted HTTPS origin or CSRF proof }
+        '409': { description: Name already in use or browser account or device changed }
+        '422': { description: Current password did not match }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { description: Name change unavailable or its result not confirmed }
+  /auth/users:
+    get:
+      tags: [auth]
+      operationId: listOrdinaryAccounts
+      summary: Administrator-only list of up to 50 ordinary accounts
+      parameters:
+        - name: after
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Ordinary accounts only
+          content:
+            application/json:
+              schema: { type: array, maxItems: 50, items: { $ref: '#/components/schemas/ManagedAccount' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Operator is not an enabled administrator }
+        '409': { description: Browser account or device changed }
+        '503': { description: Operation not confirmed }
+    post:
+      tags: [auth]
+      security:
+        - browserSession: []
+          expectedAccount: []
+          writeCSRF: []
+      operationId: createOrdinaryAccount
+      summary: Administrator-only creation of one ordinary account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$' }
+                password: { type: string, format: password, minLength: 8, maxLength: 256, writeOnly: true, description: "At least 8 Unicode code points and one ASCII uppercase letter, lowercase letter, and digit. Up to 256 UTF-8 bytes. NUL, CR and LF are not allowed." }
+      responses:
+        '201':
+          description: Ordinary account created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ManagedAccount' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Invalid origin, CSRF proof or actor role }
+        '409': { description: Name conflict or browser account changed }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { description: Operation not confirmed }
+  /auth/users/{userId}:
+    patch:
+      tags: [auth]
+      security:
+        - browserSession: []
+          expectedAccount: []
+          writeCSRF: []
+      operationId: setOrdinaryAccountDisabled
+      summary: Administrator-only disable or re-enable an ordinary account
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [disabled]
+              properties:
+                disabled: { type: boolean }
+      responses:
+        '204': { description: Account updated; stale sessions never revive }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Invalid origin, CSRF proof or actor role }
+        '404': { description: Ordinary account not found }
+        '409': { description: Browser account or device changed }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { description: Operation not confirmed }
   /auth/login:
     post:
       tags: [auth]
@@ -474,12 +612,11 @@ paths:
           schema: { type: boolean, default: false }
         - name: source_ids
           in: query
-          description: 省略则使用用户全部启用且可搜索的书源；显式传入时最多 20 个
+          description: 省略则使用当前账号全部启用且可搜索的在线书源，不受显式选源上限限制；显式传入 UUID 列表，重复 UUID 忽略，去重后最多 200 个（超出返回 400，不截断）。无效 UUID 或空的 source_ids= 返回 400。
           style: form
           explode: false
           schema:
             type: array
-            maxItems: 20
             items: { type: string, format: uuid }
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
@@ -1507,6 +1644,13 @@ components:
         total_pages: { type: integer, minimum: 0 }
 
     # ---------------------------------------------------------------- 认证
+    ManagedAccount:
+      type: object
+      required: [id, username, disabled]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        disabled: { type: boolean }
     LoginRequest:
       type: object
       required: [username, password]

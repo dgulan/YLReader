@@ -1,0 +1,27 @@
+{
+  "archive_absolute_path": "/replace/artifacts/YLReader-v2-platform-r4-f5-local-app.tar",
+  "bytes": 25626112,
+  "archive_sha256": "sha256:90dab572f95bfc70b48c319d9e7b33307d0bdc8ff2e231496cb9c34ccd71e812",
+  "local_tag": "ylreader-platform-r4-f5-local:candidate",
+  "platform": "linux/amd64",
+  "engine_id": "sha256:3e7f6cfbea5c4717276eb13b92dfebb1b7083bff2aa88af4a2b07f5192b26f89",
+  "config_digest": "sha256:83204bdead9f8bebc396cf074fb968f307ef3167c7d781d0ed3fb697c3eb8a66",
+  "oci_index_file_sha256": "c355c0e53ef4576f8061a613789becfb26c4d5c15d6e286b64654195945fa87b",
+  "platform_manifest_digests": [
+    "sha256:3e7f6cfbea5c4717276eb13b92dfebb1b7083bff2aa88af4a2b07f5192b26f89"
+  ],
+  "ordered_diff_ids": [
+    "sha256:99b0752f44b4d053b3350db61aca05e20a66493d0403ceb1260557224df0eaf7",
+    "sha256:b2e7ee955745b55eb66d5b0904c289b4450c297813ed7621372850b75a85a1cd",
+    "sha256:01107d72f20df30761cb6c52fb7fa1d77098b5afe42fa463fd9f4934ff49ec0d",
+    "sha256:d9e932300053cdb7885d3e1f8beb9807d868c2311d2d2c17d7c79eb806920a8c",
+    "sha256:fae6d29dae378cf4020b71e25439c291d403df39cd19ae48fdebc9b4b7448b8a"
+  ],
+  "ordered_layer_blobs": [
+    "sha256:0d39228e715c3a5756639182f4287b32f724258ad285014569f7e87251103656",
+    "sha256:716dea8bf831c7370ff1ecbbed23194ceb971da888f270c3563ea6de99b2b83a",
+    "sha256:01aeba34362405bfc3dd60f6fb32746baebe7fc2ea1cdf09faf431a54fe4ab31",
+    "sha256:8e9e31cc1dbe66440f5b3d88512922a1d213af0d289db2ae3c7ad12f7e9816e5",
+    "sha256:8c50416d3e709ab5a60b77ce9cfc6cfe8391036e1b8132e4b3c0758b01a1e307"
+  ]
+}

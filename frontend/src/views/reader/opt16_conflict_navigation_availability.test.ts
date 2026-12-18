@@ -81,6 +81,6 @@ describe('TestOPT16ConflictNavigationAvailability', () => {
   })
   it('allows_normal_footer_navigation_control', async () => {
     const { host } = await open(false)
-    expect([...host.querySelectorAll<HTMLButtonElement>('.reader-nav-button')].map(b => b.disabled)).toEqual([false, false])
+    await vi.waitFor(() => expect([...host.querySelectorAll<HTMLButtonElement>('.reader-nav-button')].map(b => b.disabled)).toEqual([false, false]))
   })
 })

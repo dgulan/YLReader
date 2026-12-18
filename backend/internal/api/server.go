@@ -131,7 +131,7 @@ func (s *Server) BrowserHandler(auth *BrowserAuth) http.Handler {
 	if auth == nil {
 		panic("v2 browser auth is required")
 	}
-	return s.handler(auth)
+	return auth.defaultEntrance(s.handler(auth))
 }
 
 func (s *Server) handler(auth *BrowserAuth) http.Handler {
@@ -172,6 +172,11 @@ func (s *Server) handler(auth *BrowserAuth) http.Handler {
 			unreachable := func(w http.ResponseWriter, req *http.Request) {
 				writeErrorCode(w, req, http.StatusNotFound, "not_found")
 			}
+			protected.Post("/api/v1/auth/password", unreachable)
+			protected.Post("/api/v1/auth/username", unreachable)
+			protected.Get("/api/v1/auth/users", unreachable)
+			protected.Post("/api/v1/auth/users", unreachable)
+			protected.Patch("/api/v1/auth/users/{userId}", unreachable)
 			protected.Get("/api/v1/auth/sessions", unreachable)
 			protected.Delete("/api/v1/auth/sessions", unreachable)
 			protected.Delete("/api/v1/auth/sessions/{deviceSessionId}", unreachable)
@@ -246,7 +251,15 @@ func (s *Server) Readyz(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 		}
 	}
-	payload := map[string]any{"status": "ok", "checks": checks}
+	// Keep the frozen OpenAPI response shape. Outside the authorized probe
+	// this object is always empty and never discloses a component name.
+	payload := map[string]any{"status": "ok", "checks": map[string]string{}}
+	if e := browserTarget(r); e.auth == nil || e.privateProbe {
+		payload["checks"] = checks
+	}
+	if browserTarget(r).auth != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	if status != http.StatusOK {
 		payload["status"] = "degraded"
 	}

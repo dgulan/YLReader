@@ -91,6 +91,11 @@ func (a *BrowserSessions) SeedAdmin(ctx context.Context, username, password stri
 	if exists {
 		return false, nil
 	}
+	// Existing installs keep their original seed config and passwords. Only a
+	// first-user insert is subject to the current new-password policy.
+	if !ValidManagedPassword(password) {
+		return false, ErrAccountInput
+	}
 	hash, err := HashPassword(password)
 	if err != nil {
 		return false, err
@@ -102,6 +107,13 @@ func (a *BrowserSessions) SeedAdmin(ctx context.Context, username, password stri
 		return false, err
 	}
 	return true, nil
+}
+
+// LoginAccountKey uses PostgreSQL's own case mapping, identical to Login.
+func (a *BrowserSessions) LoginAccountKey(ctx context.Context, name string) (string, error) {
+	var key string
+	err := a.pool.QueryRow(ctx, "SELECT lower($1::text)", strings.TrimSpace(name)).Scan(&key)
+	return key, err
 }
 
 func (a *BrowserSessions) Login(ctx context.Context, username, password string, persistent bool) (BrowserAccount, BrowserSessionInfo, string, error) {
@@ -131,14 +143,14 @@ func (a *BrowserSessions) Login(ctx context.Context, username, password string, 
 	}
 
 	// Recheck the credential under the account row lock. A concurrent
-	// password/disable update cannot create a new session with stale credentials.
+	// password/disable/username update cannot create a session with stale credentials.
 	tx, err := a.pool.Begin(ctx)
 	if err != nil {
 		return account, info, "", err
 	}
 	defer rollbackBrowser(ctx, tx)
 	var rechecked string
-	err = tx.QueryRow(ctx, "SELECT username,display_name,role,created_at,password_hash,is_disabled FROM public.users WHERE id=$1 FOR UPDATE", account.ID).Scan(&account.Username, &account.DisplayName, &account.Role, &account.CreatedAt, &rechecked, &disabled)
+	err = tx.QueryRow(ctx, "SELECT username,display_name,role,created_at,password_hash,is_disabled FROM public.users WHERE id=$1 AND lower(username)=lower($2) FOR UPDATE", account.ID, username).Scan(&account.Username, &account.DisplayName, &account.Role, &account.CreatedAt, &rechecked, &disabled)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (disabled || subtle.ConstantTimeCompare([]byte(hash), []byte(rechecked)) != 1)) {
 		return BrowserAccount{}, info, "", ErrInvalidCredentials
 	}

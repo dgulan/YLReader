@@ -4,7 +4,7 @@ import { onBeforeUnmount, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElForm, ElFormItem, ElInput, ElButton, ElAlert } from 'element-plus'
 import { useUser } from '@/stores/user'
-import { errorText, ApiError } from '@/api/client'
+import { loginMessage } from '@/api/platformDiagnostics'
 const user = useUser(), router = useRouter(), route = useRoute()
 const username = ref(''), password = ref(''), busy = ref(false), remember = ref(false), error = ref('')
 let submission = 0
@@ -28,7 +28,7 @@ async function submit() {
     const target = String(route.query.redirect ?? '/bookshelf')
     await router.replace(target.startsWith('/') && !target.startsWith('//') && !target.startsWith('/login') ? target : '/bookshelf')
   } catch (e) {
-    if (attempt === submission) error.value = e instanceof ApiError && e.status === 401 ? '用户名或密码不正确' : errorText(e)
+    if (attempt === submission) error.value = loginMessage(e, window.isSecureContext)
   } finally {
     if (attempt === submission) { pending = undefined; busy.value = false }
   }
@@ -38,6 +38,8 @@ async function submit() {
   <main class="login-layout">
     <section class="login-intro"><span class="eyebrow">YLReader · 私人书房</span><h1>把时间，<br>留给好故事。</h1><p>你的书架、你的书源，<br>还有随时可以继续的一页。</p></section>
     <section class="login-panel"><span class="eyebrow">欢迎回来</span><h2>走进你的书房</h2><p class="muted">使用自托管实例的账户登录</p>
+      <p v-if="route.query.passwordChanged === '1'" role="status">密码已更新，请使用新密码重新登录。</p>
+      <p v-if="route.query.usernameChanged === '1'" role="status">用户名已更新，请使用新用户名和原密码登录。</p>
       <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
       <p v-if="user.state==='logout-unconfirmed'" role="alert">退出结果尚未确认。<button type="button" @click="retryLogout">重试退出</button></p>
       <ElForm label-position="top" @submit.prevent="submit">
