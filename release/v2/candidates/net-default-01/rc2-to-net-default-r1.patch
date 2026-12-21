@@ -1,0 +1,662 @@
+diff --git a/INSTALL.md b/INSTALL.md
+index c493299..14fdf1e 100644
+--- a/INSTALL.md
++++ b/INSTALL.md
+@@ -1,29 +1,29 @@
+-# YLReader v2.0.0-rc.2 | fresh Linux/amd64 installation
++# YLReader V2 默认网络安装候选（Linux/amd64）
+ 
+-This Pre-release is for a fresh v2 deployment, not for in-place upgrades of v1 or RC.1, existing databases or existing library data. Use Docker Engine with `docker image inspect --platform`, Docker Compose, and Python 3. The standard worker restrictions require cgroup support for CPU and PIDs; do not remove the checks or restrictions. This does not establish Synology native, 2/4 GiB or production qualification.
++**仅供独立复审和已获准的隔离验收。不是公开 RC.2 资产，不是升级包，不是现场安装建议。**
+ 
+-1. Download the four Release assets to a clean directory. Run `sha256sum -c SHA256SUMS` before extraction. Extract the install ZIP to a new directory, enter it and run `sha256sum -c SHA256SUMS`. Do not put your secrets in the extracted package directory.
+-2. Copy `env.example` to a separate private install configuration directory as `.env`, with file mode 0600. Fill in all settings without changing the four fixed references. Select an unused private IPv4 subnet, two distinct in-subnet PG/Valkey addresses, and an unused loopback port. Set the HTTPS Origin to the exact trusted HTTPS address you will open. Set the absolute TLS directory to a readable-by-container directory containing `fullchain.pem`, `key.pem` and `ca.pem`. The leaf certificate SAN must match the hostname/IP in the chosen HTTPS Origin and include IP SAN 127.0.0.1 for the bundled internal readiness probe. Put the issuing CA chain in `ca.pem` and trust that CA on clients; the probe verifies against it. Restrict the TLS directory and leaf private key to the App user/group (UID/GID 10001) and administrators; never make the private key public. Configure five distinct URL-safe passwords of at least 24 characters and a distinct base64-encoded 32-byte header key.
+-3. Pull each immutable image (Linux/amd64) using these exact references:
++## 准备
+ 
+-```sh
+-docker pull --platform linux/amd64 ghcr.io/dgulan/ylreader@sha256:8dae317a6df56bea8708f7455d4959e8c29d0f25533825a29bd5ecea83ba3040
+-docker pull --platform linux/amd64 ghcr.io/dgulan/ylreader-worker@sha256:23c705256a156ed3b1e29a831d9445e91710b64c7ae2b2db017f21526b945e90
+-docker pull --platform linux/amd64 docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
+-docker pull --platform linux/amd64 docker.io/valkey/valkey@sha256:714a930c76d0122f7233ef9a8a86341156e08db5cbeecb3ba8ca745d4e41d7cf
+-```
++核对独立取得的 SHA-256 后，用 `unzip` 解压到新的固定目录，执行 `sha256sum -c SHA256SUMS`。安装、预检和维护从这一个目录执行，配置和证书全部放在目录外。以管理员身份在测试节点使用官方 Docker Linux Engine/Compose，并提前备齐 IMAGE-IDENTITIES.json 固定的四只 linux/amd64 镜像；不使用 latest。预检按实际 Compose 渲染检查 `gw_priority`；不认识该字段的 Compose 不得安装。
+ 
+-4. From the extracted directory, point `ASSET_DIR` at the absolute directory holding the downloaded ZIP and external SHA256SUMS. Point `CONFIG` at the absolute path of your private .env. Run:
++复制 env.example 到独立的 .env（归当前操作者所有，权限 0600）。填齐镜像、不同的随机秘密、可信证书和互不冲突的网段；默认模式不要留下任何空字段。请勿复用真实账号、历史项目名、卷、数据库或配置。样例中的名称不代表实际网络地址。
+ 
+-```sh
+-sha=$(awk '$2=="YLReader-v2.0.0-rc.2-linux-amd64-install.zip" {print $1}' "$ASSET_DIR/SHA256SUMS")
+-python3 preflight.py --env-file "$CONFIG" --archive "$ASSET_DIR/YLReader-v2.0.0-rc.2-linux-amd64-install.zip" --sha256 "$sha" --check-loaded
+-```
++## 配置默认的三项功能
+ 
+-5. Only after preflight passes, start a new Compose project with the same configuration and explicit project name; verify trusted HTTPS `/readyz` and login:
++- **LAN HTTPS**：设 `YLREADER_V2_LAN_BIND_IP` 为本机可信 LAN 上明确选择的 RFC1918 IPv4。设 HTTPS 宿主端口和规范 Origin。Origin 可填该 IPv4 或唯一解析至该地址的已配置 LAN 域名；443 省略端口号。证书须包含所用 IP 或精确 DNS SAN，以及内部探针的 127.0.0.1 IP SAN。证书目录含 fullchain.pem、key.pem、ca.pem，客户端必须信任相应 CA。回环发布用于本机就绪，不是任意第二个认证 Origin。LAN 域名只做了静态验证，未获得真实客户端资格。
++- **书源搜索出网**：默认由 App 独享有 NAT 的 source_egress 桥接网络；填写独立的 `YLREADER_V2_EGRESS_SUBNET`。只有登录后导入合法书源并主动搜索才会发起书源请求。本候选不会自动导入或抓取。PG、Valkey、双 Worker、原 Fetcher 安全规则不变。
++- **公网 HTTPS 阅读**：默认使用冻结 App 的独立监听（模式 D，容器 9443）。填写规范 `YLREADER_V2_PUBLIC_ORIGIN`（公网 IPv4 和**外部**端口），`YLREADER_V2_PUBLIC_HOST_PORT`（所选 LAN IP 上的**转发目标**，不得与 LAN 入口同端口），以及独立的 `YLREADER_V2_PUBLIC_TLS_DIR`（fullchain.pem、key.pem、ca.pem，服务证书包含精确公网 IP SAN，并被实际外部客户端信任）。外部端口、目标端口和容器端口不是同一个概念。两份 TLS 目录及文件只能向必要的 App UID/GID 10001 和管理员开放，key.pem 不可给组写/执行或其他人访问。不得跳过证书检查、使用 HTTP 登录或放宽 Host/Origin。
++- **确认网络边界后才安装**：绑定私有 IPv4 不等于来源 ACL。必须先确认 LAN 路由、防火墙以及 Docker direct routing 不会暴露其他入口，同时确认公网只映射到单一 App HTTPS 目标，不能转发 LAN 登录入口、ops、PG、Valkey 或 Worker。只有在这些检查完成后才分别填 `YLREADER_V2_LAN_BOUNDARY=confirmed` 和 `YLREADER_V2_PUBLIC_BOUNDARY=confirmed`。这是操作者见证，不是自动证明。安装器不新增或修改路由器、UPnP、NAT、防火墙、Docker daemon。无可信边界则不安装。
++- **显式替代方案**：无公网条件时设 `YLREADER_V2_ACCESS_MODE=lan-only`，删除全部四项 PUBLIC 配置；LAN 和书源出网仍默认开启。若选择关闭出网，设 `YLREADER_V2_SOURCE_MODE=disabled`，删除 EGRESS_SUBNET。两选项独立。公网配置缺项、重复、矛盾或证书不明均拒绝，不会静默降级。新配置不再接受临时 `--source-egress` CLI 开关。
+ 
+-```sh
+-docker compose --project-name ylreader-v2-rc2 --env-file "$CONFIG" -f compose.yaml up -d --no-build --pull never --wait
++## 使用同一配置链
++
++```bash
++python3 preflight.py --project-name ylr-netdefault-lab --env-file "$CONFIG" --archive "$ZIP" --sha256 "$SHA" --check-loaded
++YLREADER_INSTALL_SHA256="$SHA" bash install-fresh.sh ylr-netdefault-lab "$CONFIG" "$ZIP"
++bash maintain.sh ylr-netdefault-lab "$CONFIG" status
+ ```
+ 
+-Do not publish PG/Valkey or give Workers a network. Leave outbound book-source access closed unless qualified separately. The cache volume is derived data and separate from the book library. See BACKUP-RECOVERY.md, BOOKSHELF-COVER-CACHE.md and RELEASE-NOTES.md for limits and recovery guidance.
++CONFIG 与 ZIP 使用实际绝对路径；SHA 为独立核验的完整摘要。不要手动加 Compose 覆写，也不要更改项目或配置目录名称。维护入口通过 Compose 文件链及 App config hash 读回固定原项目，支持 `stop-app`、`start-app`、`recreate-app`；只处理 App，不重新运行迁移，不执行 pull/build，不操作 PG、Valkey、Worker。**不能用它改变既有项目模式**；关闭出网验证使用另一个独占新项目。改变现场模式、升级和迁移需要另行资格与授权。LAN 和公网分别登录；Cookie 和浏览器缓存不跨 Origin 共享。
++
++仍未验证最终包真实 LAN、书源 HTTPS 及重启重建、隔离 WAN NAT、公网端到端；不得对外宣称可投用。详细门禁见私有复审。
+diff --git a/LOCAL-CANDIDATE.md b/LOCAL-CANDIDATE.md
+new file mode 100644
+index 0000000..b06c61c
+--- /dev/null
++++ b/LOCAL-CANDIDATE.md
+@@ -0,0 +1,2 @@
++# NET-DEFAULT-01 v2.0：私有安装候选
++基于 EGRESS-FIX-01 冻结 27,422 B 网络候选，复用公开 RC.2 原四镜像与已有模式 D，不改产品源码、不重建。独立候选不替代正式发布资产。即使静态正反例通过，也仅有设计和渲染资格，不可晋升。保留 LAN_PARTIAL / EGRESS_DELIVERY_BLOCKED / WAN_E2E_NOT_RUN / NOT_GA_READY，直至实际合格证据。原同域冷缓存搜索争用和辅助式 Firefox PWA 回退限制不变。
+diff --git a/SHA256SUMS b/SHA256SUMS
+index c70dfb7..da75aab 100644
+--- a/SHA256SUMS
++++ b/SHA256SUMS
+@@ -2,10 +2,17 @@ fe19a20bdaf8e361d1cb789548b1d6f669f5f10efa6af25cd9444328747edc4e  AUTHOR-RULE-MI
+ dbd9bf010d3396ed790b01b4d1df84d6383ac2418f40710a118ed0c61761a2b1  BACKUP-RECOVERY.md
+ 6c913f838bf07c0959389926d1f3b8f209ae51ab661bbb51d519a7dbd859ff35  BOOKSHELF-COVER-CACHE.md
+ 329fbc4497261a59ca4f1660bfe7a10bb659c93083326b67bf1541f40964d890  IMAGE-IDENTITIES.json
+-14d5bcbab1205b0ccc14562e6d5d7e0d5f46ed7c96c2dccc34bbeb7dbf137a96  INSTALL.md
++d80c90db81898d736bceb5be96fad7640ebe0fe65cd6215077eaa97ac2b2062d  INSTALL.md
+ 02dc5a2b253b69580afc93c0e60d270a94c1cdd151a61bd3e47daec81f22ab09  LICENSE
++cf82255450eddfa0a83b7d7d5593ac6941735c96bba80cde242f766e21beb5df  LOCAL-CANDIDATE.md
+ 133c49b4ccec3d1df9535d00fd9eed5f411534a3b3ef721f1947d47444877235  RELEASE-NOTES.md
+ 8f02d7a7c8bb89049510f1fbf4cddfb38b3812be87b1047c14acf9567d92a020  bootstrap-postgres.sh
+-4b1319f2470c7452bcb7a78182cdb5741e52992986c52667281af17feb6814e6  compose.yaml
+-c939d3dba6e3b54eddf09ba454c7bb391240ef4a5c573e48e1528a62ef1e4332  env.example
+-f2976e8b4364aa5614b81bf8afc41634324e1ce0d4dae8e204c462e867a321f4  preflight.py
++7cf9356c2b484735312f7cc2bea30da07f3370b61a00d75c64a9b5721de5c9e4  compose-chain.sh
++1f9841ab04ea83ad18851304dfaa1f3b8875bf7e6164dfd17099e30847aef156  compose.public.yaml
++8179588b235f3bdb7a24a24dee96b86e18585ad01b23946d1617acc9eb179c42  compose.source-egress.yaml
++f70ed1c99f7136ea83b0be2277b3a929e38c1ade2f5fdf682ee941367d564093  compose.yaml
++cedc9e1491ffe599fbd74afb8b3891b815169bb4aa07e9bb85e1d9cf4fc84041  env.example
++c23eaae7765271028cfddab8f2977cd5625bdfbf65d9d9fb8b71b0850b1d1970  install-fresh.sh
++7990f81779f30c35eb79dc6c0b4698fab994c5315265d1a1a1d609bd432e7582  install_plan.py
++e9986d23a628bc3efb8e22cebabcd7fdbafbb6e9d1c18348b0a3c511191094a3  maintain.sh
++2f2a3bc78f333e73f38899824ba70c775c4d224fb865e18236a93f7dc98bbe0f  preflight.py
+diff --git a/compose-chain.sh b/compose-chain.sh
+new file mode 100644
+index 0000000..ca4ec1a
+--- /dev/null
++++ b/compose-chain.sh
+@@ -0,0 +1,21 @@
++# Sourced only by package entry points. The .env is parsed as data, never executed.
++chain_init(){
++  project=$1
++  [[ $project =~ ^[a-z0-9][a-z0-9_-]*$ ]] || { echo 'Invalid project name' >&2; return 2; }
++  [[ ! -L $2 ]] || { echo 'Private configuration must not be a symlink' >&2; return 2; }
++  cfg=$(realpath -e -- "$2") || return 2
++  package=$(pwd -P)
++  local plan f
++  plan=$(python3 "$package/install_plan.py" "$cfg") || return 2
++  files=(); labels=()
++  while IFS= read -r f; do
++    case $f in
++      compose.yaml|compose.public.yaml|compose.source-egress.yaml) ;;
++      *) echo 'Unexpected Compose plan' >&2; return 2;;
++    esac
++    files+=(-f "$package/$f")
++    labels+=("$package/$f")
++  done <<< "$plan"
++}
++d(){ env -i PATH=/usr/bin:/bin HOME="$HOME" COMPOSE_DISABLE_ENV_FILE=1 /usr/bin/docker --host unix:///var/run/docker.sock "$@"; }
++c(){ d compose --project-name "$project" --env-file "$cfg" "${files[@]}" "$@"; }
+diff --git a/compose.public.yaml b/compose.public.yaml
+new file mode 100644
+index 0000000..9e859ce
+--- /dev/null
++++ b/compose.public.yaml
+@@ -0,0 +1,14 @@
++# Mode D: the fixed App has an independent public TLS listener.
++# Host publication is limited to the chosen LAN interface; the operator owns upstream NAT.
++services:
++  app:
++    environment:
++      YLREADER_V2_PUBLIC_ORIGIN: "${YLREADER_V2_PUBLIC_ORIGIN:?canonical external HTTPS IP origin required}"
++      YLREADER_V2_PUBLIC_PORT: "9443"
++      YLREADER_V2_PUBLIC_TLS_CERT: /public-tls/fullchain.pem
++      YLREADER_V2_PUBLIC_TLS_KEY: /public-tls/key.pem
++      YLREADER_V2_PUBLIC_TLS_CA: /public-tls/ca.pem
++    ports:
++      - "${YLREADER_V2_LAN_BIND_IP:?approved LAN IPv4 required}:${YLREADER_V2_PUBLIC_HOST_PORT:?NAT target host port required}:9443"
++    volumes:
++      - "${YLREADER_V2_PUBLIC_TLS_DIR:?trusted public TLS directory required}:/public-tls:ro"
+diff --git a/compose.source-egress.yaml b/compose.source-egress.yaml
+new file mode 100644
+index 0000000..f790be2
+--- /dev/null
++++ b/compose.source-egress.yaml
+@@ -0,0 +1,23 @@
++# App-only egress by default; Compose must support gw_priority.
++# Do not stack with another egress override or attach other services.
++services:
++  app:
++    networks:
++      private:
++        gw_priority: -1
++      loopback_edge:
++        gw_priority: 0
++      source_egress:
++        gw_priority: 100
++networks:
++  source_egress:
++    driver: bridge
++    internal: false
++    enable_ipv6: false
++    ipam:
++      config:
++        - subnet: ${YLREADER_V2_EGRESS_SUBNET:?explicit unused source egress subnet required}
++    driver_opts:
++      com.docker.network.bridge.enable_ip_masquerade: "true"
++      com.docker.network.bridge.enable_icc: "false"
++      com.docker.network.bridge.gateway_mode_ipv4: "nat"
+diff --git a/compose.yaml b/compose.yaml
+index edf0639..d586ee4 100644
+--- a/compose.yaml
++++ b/compose.yaml
+@@ -1,6 +1,7 @@
+ # Uses only prebuilt/prefetched local images. No build/pull step is implicit.
+ services:
+   pg:
++    restart: unless-stopped
+     image: ${YLREADER_PG_IMAGE:?postgres:16 immutable local digest required}
+     pull_policy: never
+     environment:
+@@ -23,6 +24,7 @@ services:
+       timeout: 2s
+       retries: 30
+   valkey:
++    restart: unless-stopped
+     image: ${YLREADER_VALKEY_IMAGE:?Valkey immutable local digest required}
+     pull_policy: never
+     read_only: true
+@@ -72,6 +74,7 @@ services:
+     depends_on:
+       pg: {condition: service_healthy}
+   worker1: &worker
++    restart: unless-stopped
+     image: ${YLREADER_WORKER_IMAGE:?v2 worker image required}
+     pull_policy: never
+     user: "10001:10001"
+@@ -90,6 +93,7 @@ services:
+     <<: *worker
+     volumes: [ipc2:/ipc]
+   app:
++    restart: unless-stopped
+     image: ${YLREADER_APP_IMAGE:?v2 app image required}
+     pull_policy: never
+     read_only: true
+@@ -121,6 +125,7 @@ services:
+       SEED_PASSWORD: ${YLREADER_SEED_PASSWORD:?seed password required for first run}
+     ports:
+       - "127.0.0.1:${YLREADER_V2_HTTPS_PORT:?local HTTPS port required}:8443"
++      - "${YLREADER_V2_LAN_BIND_IP:?explicit approved LAN IPv4 required}:${YLREADER_V2_HTTPS_PORT:?local HTTPS port required}:8443"
+     volumes:
+       - storage:/store
+       - cover_cache:/cover-cache
+diff --git a/env.example b/env.example
+index e985f10..2fc1db9 100644
+--- a/env.example
++++ b/env.example
+@@ -16,3 +16,18 @@ YLREADER_VALKEY_PASSWORD=
+ YLREADER_HEADER_KEY=
+ YLREADER_SEED_USER=
+ YLREADER_SEED_PASSWORD=
++# Required: explicitly approved local RFC1918 IPv4, never all interfaces.
++YLREADER_V2_LAN_BIND_IP=
++# Set to confirmed only after checking LAN routing, Docker and firewall boundary.
++YLREADER_V2_LAN_BOUNDARY=
++# Default: dual + enabled; omit selector lines to use these defaults.
++# Explicit alternatives: YLREADER_V2_ACCESS_MODE=lan-only and/or YLREADER_V2_SOURCE_MODE=disabled
++# Uncomment and fill only the fields needed by the selected modes; remove unused lines.
++YLREADER_V2_EGRESS_SUBNET=
++YLREADER_V2_PUBLIC_ORIGIN=
++YLREADER_V2_PUBLIC_HOST_PORT=
++YLREADER_V2_PUBLIC_TLS_DIR=
++YLREADER_V2_PUBLIC_BOUNDARY=
++# recognized optional selectors (examples only; optional):
++# YLREADER_V2_ACCESS_MODE=dual
++# YLREADER_V2_SOURCE_MODE=enabled
+diff --git a/install-fresh.sh b/install-fresh.sh
+new file mode 100644
+index 0000000..2e27ab3
+--- /dev/null
++++ b/install-fresh.sh
+@@ -0,0 +1,39 @@
++#!/usr/bin/env bash
++# Only for fresh installations. Never run this against an existing project.
++set -euo pipefail
++if [[ $# != 3 ]]; then
++  echo 'Usage: bash install-fresh.sh PROJECT PRIVATE_ENV INSTALL_ZIP (modes in private .env)' >&2; exit 2
++fi
++[[ ! -L $2 ]] || { echo 'Private configuration must not be a symlink' >&2; exit 2; }
++private_env=$(realpath -e -- "$2")
++zip=$(realpath -e -- "$3")
++cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
++sha256sum -c SHA256SUMS
++: "${YLREADER_INSTALL_SHA256:?Set the independently verified install ZIP SHA256}"
++source ./compose-chain.sh
++chain_init "$1" "$private_env"
++# Reject an existing or partly-installed project, including stopped resources.
++for kind in container network volume; do
++  args=(-q); if [[ $kind == container ]]; then args+=(-a); fi
++  ids=$(d "$kind" ls "${args[@]}" --filter "label=com.docker.compose.project=$project") || exit 1
++  [[ -z $ids ]] || { echo "Project already owns $kind resources; stopping without changes" >&2; exit 1; }
++done
++for name in private loopback_edge source_egress; do
++  found=$(d network ls --format '{{.Name}}' --filter "name=${project}_$name")
++  if grep -Fxq "${project}_$name" <<< "$found"; then echo 'Existing named network; stopping' >&2; exit 1; fi
++done
++for name in pg cache storage cover_cache ipc1 ipc2; do
++  found=$(d volume ls --format '{{.Name}}' --filter "name=${project}_$name")
++  if grep -Fxq "${project}_$name" <<< "$found"; then echo 'Existing named volume; stopping' >&2; exit 1; fi
++done
++python3 preflight.py --env-file "$cfg" --archive "$zip" --sha256 "$YLREADER_INSTALL_SHA256" --check-loaded --project-name "$project"
++c up -d --no-build --pull never --wait --wait-timeout 90 pg
++c up -d --no-deps --no-build --pull never migrate
++c wait migrate
++checked=$(c run --rm --no-deps -T migrate schema-v2 check)
++pattern='^schema-v2 check: ok \(instance ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)$'
++[[ $checked =~ $pattern ]] || { echo 'Unexpected database identity; App not started' >&2; exit 1; }
++instance=${BASH_REMATCH[1]}
++c run --rm --no-deps -T migrate schema-v2 username-acl-enable "--instance=$instance" --production-confirm-db=ylreader_v2
++c up -d --no-build --pull never --wait --wait-timeout 90 valkey worker1 worker2
++c up -d --no-deps --no-build --pull never --wait --wait-timeout 90 app
+diff --git a/install_plan.py b/install_plan.py
+new file mode 100644
+index 0000000..2bd1cf8
+--- /dev/null
++++ b/install_plan.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++"""One persistent mode selection for preflight, install and maintenance."""
++import argparse
++import os
++import pathlib
++import re
++
++
++def read_config(root, path):
++    f = path.absolute()
++    if not (f.is_file() and not f.is_symlink() and f.stat().st_uid == os.getuid()
++            and f.stat().st_mode & 0o7777 == 0o600):
++        raise ValueError('private 0600 .env required')
++    declared = {x.partition('=')[0] for x in (root/'env.example').read_text().splitlines()
++                if x.startswith('YLREADER_')}
++    declared |= {'YLREADER_V2_ACCESS_MODE', 'YLREADER_V2_SOURCE_MODE'}
++    values = {}
++    for line in f.read_text().splitlines():
++        if not line.strip() or line.lstrip().startswith('#'):
++            continue
++        key, sep, value = line.partition('=')
++        if not sep or key not in declared or key in values or not re.fullmatch(r'[A-Za-z0-9_./:@+=\-]+', value):
++            raise ValueError('unsafe, unknown, empty or duplicate .env entry')
++        values[key] = value
++    access = values.get('YLREADER_V2_ACCESS_MODE', 'dual')
++    source = values.get('YLREADER_V2_SOURCE_MODE', 'enabled')
++    if access not in ('dual', 'lan-only') or source not in ('enabled', 'disabled'):
++        raise ValueError('invalid access or source mode')
++    selectors = {'YLREADER_V2_ACCESS_MODE', 'YLREADER_V2_SOURCE_MODE'}
++    public = {k for k in declared if k.startswith('YLREADER_V2_PUBLIC_')}
++    egress = {'YLREADER_V2_EGRESS_SUBNET'}
++    required = declared - selectors - public - egress
++    if access == 'dual':
++        required |= public
++    if source == 'enabled':
++        required |= egress
++    if set(values) - selectors != required:
++        raise ValueError('missing required or conflicting settings for selected network modes')
++    files = ['compose.yaml']
++    if access == 'dual':
++        files.append('compose.public.yaml')
++    if source == 'enabled':
++        files.append('compose.source-egress.yaml')
++    return values, access, source, files
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(allow_abbrev=False)
++    parser.add_argument('env_file', type=pathlib.Path)
++    args = parser.parse_args()
++    try:
++        _, _, _, files = read_config(pathlib.Path(__file__).resolve().parent, args.env_file)
++    except (OSError, ValueError) as exc:
++        raise SystemExit(f'REFUSE: {exc}' if isinstance(exc, ValueError) else 'REFUSE: configuration unreadable')
++    print('\n'.join(files))
+diff --git a/maintain.sh b/maintain.sh
+new file mode 100644
+index 0000000..2fdff79
+--- /dev/null
++++ b/maintain.sh
+@@ -0,0 +1,37 @@
++#!/usr/bin/env bash
++# Only App maintenance for the installation created from this exact package/chain.
++set -euo pipefail
++if [[ $# != 3 ]]; then
++  echo 'Usage: bash maintain.sh PROJECT PRIVATE_ENV {status|stop-app|start-app|recreate-app}' >&2; exit 2
++fi
++case $3 in status|stop-app|start-app|recreate-app) ;; *) exit 2;; esac
++[[ ! -L $2 ]] || exit 2
++private_env=$(realpath -e -- "$2")
++cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
++sha256sum -c SHA256SUMS
++source ./compose-chain.sh
++chain_init "$1" "$private_env"
++app=$(c ps --all --quiet app)
++[[ $app =~ ^[a-f0-9]{12,64}$ ]] || { echo 'Cannot uniquely identify existing App' >&2; exit 1; }
++installed=$(d container inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$app")
++expected=$(IFS=,; echo "${labels[*]}")
++[[ $installed == "$expected" ]] || { echo 'Refusing to alter the installed Compose chain' >&2; exit 1; }
++hash=$(c config --hash app)
++active=$(d container inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$app")
++[[ $active =~ ^[a-f0-9]{64}$ && $hash == "app $active" ]] || { echo 'App config diverged; needs a separately validated migration' >&2; exit 1; }
++case $3 in
++  status) c ps --all ;;
++  stop-app) c stop app ;;
++  start-app)
++    d container start "$app" >/dev/null
++    deadline=$((SECONDS+90))
++    while (( SECONDS<deadline )); do
++      state=$(d container inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$app")
++      [[ $state == 'running healthy' ]] && exit 0
++      [[ $state == running\ * || $state == restarting\ * ]] || break
++      sleep 1
++    done
++    echo 'App did not report healthy before the deadline' >&2; exit 1
++    ;;
++  recreate-app) c up -d --no-deps --force-recreate --no-build --pull never --wait --wait-timeout 90 app ;;
++esac
+diff --git a/preflight.py b/preflight.py
+index b9a863b..500249f 100644
+--- a/preflight.py
++++ b/preflight.py
+@@ -1,5 +1,8 @@
+ #!/usr/bin/env python3
+-import argparse,base64,hashlib,ipaddress,json,os,pathlib,re,stat,subprocess,urllib.parse,zipfile
++import argparse,base64,hashlib,ipaddress,json,os,pathlib,re,socket,stat,subprocess,sys,zipfile
++from urllib.parse import urlsplit
++sys.dont_write_bytecode=True
++from install_plan import read_config
+ def verify_loaded(x,image,role):
+  check(x.get('Os')=='linux' and x.get('Architecture')=='amd64' and x.get('RootFS',{}).get('Layers')==image['diff_ids'],'loaded image content/platform mismatch: '+role)
+  # Containerd Engine may report its index/manifest ID; classic Engine reports config ID.
+@@ -15,21 +18,124 @@ def verify_loaded(x,image,role):
+   check(False,'loaded image manifest or classic config identity missing: '+role)
+  # image inspect uses the exact digest reference; its RepoDigests, platform and DiffIDs are mandatory.
+ 
+-p=argparse.ArgumentParser(description='Check fixed YLReader RC images and Compose config; never pulls or starts containers.')
++p=argparse.ArgumentParser(allow_abbrev=False,description='Check fixed YLReader RC images and Compose config; never pulls or starts containers.')
+ p.add_argument('--env-file',required=True,type=pathlib.Path);p.add_argument('--archive',required=True,type=pathlib.Path);p.add_argument('--sha256',required=True)
+ p.add_argument('--check-loaded',action='store_true',help='Also check four pre-pulled linux/amd64 images')
++p.add_argument('--project-name',default='ylreader-v2-rc2')
+ a=p.parse_args()
+ root=pathlib.Path(__file__).resolve().parent
+ def check(ok,why):
+  if not ok: raise SystemExit('REFUSE: '+why)
+ def h(b):return hashlib.sha256(b).hexdigest()
++
++def rfc1918(addr):
++ return addr.version==4 and any(addr in ipaddress.ip_network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
++
++def json_cmd(cmd,env,failure='local network inventory unavailable'):
++ r=subprocess.run(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
++ check(r.returncode==0,failure)
++ return json.loads(r.stdout)
++
++def host_inputs(docker,env):
++ r=subprocess.run(docker+['network','ls','-q','--no-trunc'],env=env,capture_output=True,text=True,timeout=20)
++ check(r.returncode==0,'local Docker network inventory unavailable')
++ ids=r.stdout.split()
++ return (json_cmd(['/usr/sbin/ip','-j','-4','address','show'],env),
++         json_cmd(['/usr/sbin/ip','-j','-4','route','show','table','all'],env),
++         json_cmd(docker+['network','inspect',*ids],env) if ids else [])
++
++def direct_routing_guard():
++ # The live daemon may have started with an alternate configuration; an
++ # operator must also verify the effective policy and upstream boundary.
++ path=pathlib.Path('/etc/docker/daemon.json')
++ if path.exists():
++  check(not json.loads(path.read_text()).get('allow-direct-routing',False),'daemon config enables direct routing')
++ seen=0
++ for pid in pathlib.Path('/proc').glob('[0-9]*'):
++  try:
++   if (pid/'comm').read_text().strip()!='dockerd':continue
++   args=(pid/'cmdline').read_bytes().decode().split('\0')
++  except (FileNotFoundError,ProcessLookupError):continue
++  if not args or not args[0]:continue
++  seen+=1
++  check(not any(x=='--allow-direct-routing' or x.startswith('--allow-direct-routing=') and x!='--allow-direct-routing=false' for x in args),'daemon flags enable direct routing')
++  for i,arg in enumerate(args):
++   if arg=='--config-file' or arg.startswith('--config-file='):
++    custom=pathlib.Path(arg.partition('=')[2] if '=' in arg else args[i+1])
++    check(custom.is_absolute() and not json.loads(custom.read_text()).get('allow-direct-routing',False),'alternate Docker configuration does not qualify')
++ check(seen==1,'cannot uniquely observe local Docker daemon')
++
++def resolve_lan(name,lan):
++ answers={x[4][0] for x in socket.getaddrinfo(name,None,type=socket.SOCK_STREAM)}
++ check(answers=={str(lan)},'LAN hostname must resolve exclusively to selected LAN IPv4 on host')
++
++def check_host(lan,port,net,egress,docker,env,public_port,lan_name):
++ if lan_name!=str(lan):resolve_lan(lan_name,lan)
++ direct_routing_guard()
++ links,routes,nets=host_inputs(docker,env)
++ docker_subnets=[ipaddress.ip_network(i['Subnet'],strict=False) for n in nets for i in (n.get('IPAM',{}).get('Config') or []) if i.get('Subnet') and ':' not in i['Subnet']]
++ check(not any(lan in n for n in docker_subnets),'LAN bind belongs to a Docker network')
++ matches=[(dev,ipaddress.ip_interface(f"{i['local']}/{i['prefixlen']}").network) for dev in links for i in dev.get('addr_info',[]) if i.get('local')==str(lan) and i.get('scope')=='global' and not i.get('tentative') and not i.get('deprecated') and 'UP' in dev.get('flags',[]) and 'LOOPBACK' not in dev.get('flags',[]) and dev.get('link_type')=='ether']
++ check(len(matches)==1,'LAN bind is not one active local IPv4 interface address')
++ _,ln=matches[0]
++ check(ln.prefixlen<=30 and lan not in (ln.network_address,ln.broadcast_address),'LAN must be a unicast host in a subnet')
++ occupied=docker_subnets+[ln]+[ipaddress.ip_network(x['dst'],strict=False) for x in routes if x.get('dst') not in (None,'default','0.0.0.0/0')]
++ for n in [net]+([egress] if egress is not None else []):
++  check(not any(n.overlaps(x) for x in occupied),'project subnet conflicts with local network/route')
++ # Bind-only availability checks: no TCP listen and no traffic.
++ with socket.socket() as one, socket.socket() as two:
++  one.bind(('127.0.0.1',port))
++  two.bind((str(lan),port))
++  if public_port is not None:
++   with socket.socket() as public:public.bind((str(lan),public_port))
++
++def check_tls(tls,names,env):
++ check(tls.is_absolute() and tls.is_dir() and not tls.is_symlink() and tls==tls.resolve(),'TLS directory must be a real absolute directory')
++ files=[tls/n for n in ('fullchain.pem','ca.pem','key.pem')]
++ check(all(x.is_file() and not x.is_symlink() and 0<x.stat().st_size<=1048576 for x in files),'TLS files must be bounded regular files')
++ leaf,ca,key=map(str,files)
++ ts=tls.stat(); ks=files[-1].stat()
++ check(ts.st_mode&0o007==0 and not ts.st_mode&0o022 and ks.st_mode&0o037==0,'TLS directory and private key permissions too broad')
++ check(ts.st_uid==10001 and (ts.st_mode&0o500)==0o500 or ts.st_gid==10001 and (ts.st_mode&0o050)==0o050,'TLS directory not accessible to App UID/GID')
++ for path in files:
++  v=path.stat()
++  check(v.st_uid==10001 and v.st_mode&0o400 or v.st_gid==10001 and v.st_mode&0o040 or path!=files[-1] and v.st_mode&0o004,'TLS file not readable by App UID/GID')
++ def openssl(*args):
++  ret=subprocess.run(['/usr/bin/openssl',*args],env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=10)
++  check(ret.returncode==0,'TLS identity, trust or key check failed')
++  return ret.stdout
++ entries={e.strip() for e in ' '.join(openssl('x509','-in',leaf,'-noout','-ext','subjectAltName').decode().splitlines()[1:]).split(',')}
++ for name in names:
++  try:
++   ipaddress.IPv4Address(name)
++  except ValueError:
++   flag,entry='-verify_hostname','DNS:'+name
++  else:
++   flag,entry='-verify_ip','IP Address:'+name
++  check(entry in entries,'TLS certificate lacks an exact required SAN')
++  openssl('verify','-no-CAfile','-no-CApath','-no-CAstore','-CAfile',ca,'-untrusted',leaf,'-purpose','sslserver',flag,name,leaf)
++ check(openssl('x509','-in',leaf,'-pubkey','-noout')==openssl('pkey','-in',key,'-passin','pass:','-pubout'),'TLS key and certificate do not match')
++
++def exact_origin(value):
++ parsed=urlsplit(value)
++ host=parsed.hostname
++ port=parsed.port or 443
++ check(host and parsed.port!=0 and value=='https://'+host+((':'+str(port)) if port!=443 else ''),'canonical HTTPS Origin required')
++ return host,port
++
++def port_number(value):
++ port=int(value)
++ check(1<=port<=65535 and str(port)==value,'canonical HTTPS port required')
++ return port
++
+ def config():
++ check(re.fullmatch(r"[a-z0-9][a-z0-9_-]*",a.project_name),"invalid project name")
+  check(re.fullmatch('[0-9a-f]{64}',a.sha256) and h(a.archive.read_bytes())==a.sha256,'archive SHA256 mismatch')
+  with zipfile.ZipFile(a.archive) as z:
+   check(z.testzip() is None and len(z.namelist())==len(set(z.namelist())) and all(pathlib.PurePosixPath(n).name==n for n in z.namelist()),'archive members')
+   sums=(root/'SHA256SUMS').read_text().splitlines()
+   files={n for n in z.namelist() if n!='SHA256SUMS'}
+-  check(set(z.namelist())=={f.name for f in root.iterdir() if f.is_file() and not f.is_symlink()},'extracted package does not match archive')
++  check(set(z.namelist())=={f.name for f in root.iterdir()} and all(f.is_file() and not f.is_symlink() for f in root.iterdir()),'extracted package does not match archive')
+   check(z.read('SHA256SUMS')==(root/'SHA256SUMS').read_bytes(),'checksum list mismatch')
+   for line in sums:
+    digest,sep,n=line.partition('  ')
+@@ -38,29 +144,42 @@ def config():
+    files.remove(n)
+   check(not files,'missing checksum entries')
+  f=a.env_file.absolute()
+- check(f.is_file() and not f.is_symlink() and f.stat().st_uid==os.getuid() and stat.S_IMODE(f.stat().st_mode)&0o077==0,'private 0600 .env required')
+- allowed={x.partition('=')[0] for x in (root/'env.example').read_text().splitlines() if x.startswith('YLREADER_')}
+- values={}
+- for l in f.read_text().splitlines():
+-  if not l.strip() or l.lstrip().startswith('#'):continue
+-  k,sep,v=l.partition('=')
+-  check(sep and k in allowed and k not in values and re.fullmatch(r'[A-Za-z0-9_./:@+=\-]+',v) is not None,'missing/unsafe value or unknown key: '+k)
+-  values[k]=v
+- check(set(values)==allowed,'missing required settings')
++ try:
++  values,access,source,plan=read_config(root,f)
++ except ValueError as exc:raise SystemExit('REFUSE: '+str(exc)) from None
++ enabled=source=='enabled'
++ dual=access=='dual'
+  for k in ['YLREADER_PG_BOOTSTRAP_PASSWORD','YLREADER_MIGRATOR_PASSWORD','YLREADER_APP_PASSWORD','YLREADER_VALKEY_PASSWORD','YLREADER_SEED_PASSWORD']:
+   check(len(values[k])>=24 and re.fullmatch('[A-Za-z0-9_-]+',values[k]) is not None,'use at least 24 URL-safe characters for '+k)
+  check(len(base64.b64decode(values['YLREADER_HEADER_KEY'],validate=True))==32,'book-source header key must encode 32 bytes')
+  secret_keys=['YLREADER_PG_BOOTSTRAP_PASSWORD','YLREADER_MIGRATOR_PASSWORD','YLREADER_APP_PASSWORD','YLREADER_VALKEY_PASSWORD','YLREADER_HEADER_KEY','YLREADER_SEED_PASSWORD']
+  check(len({values[k] for k in secret_keys})==len(secret_keys),'use six distinct secrets')
+- u=urllib.parse.urlsplit(values['YLREADER_V2_ORIGIN'])
+- check(u.scheme=='https' and u.hostname and not u.username and not u.password and u.path in ('','/') and not u.query and not u.fragment,'trusted HTTPS origin required')
+- check(1<=int(values['YLREADER_V2_HTTPS_PORT'])<=65535 and values['YLREADER_V2_TLS_DIR'].startswith('/'),'loopback HTTPS port / absolute TLS directory')
+- net=ipaddress.ip_network(values['YLREADER_V2_SUBNET'])
+- addr=[ipaddress.ip_address(values[x]) for x in ['YLREADER_V2_PG_IP','YLREADER_V2_VALKEY_IP']]
+- check(net.version==4 and net.is_private and len(set(addr))==2 and all(v in net and v not in (net.network_address,net.broadcast_address) for v in addr),'private IPv4 subnet/addresses')
++ lan=ipaddress.IPv4Address(values['YLREADER_V2_LAN_BIND_IP'])
++ check(rfc1918(lan),'LAN bind must be RFC1918 IPv4')
++ port=port_number(values['YLREADER_V2_HTTPS_PORT'])
++ lan_name,lan_port=exact_origin(values['YLREADER_V2_ORIGIN'])
++ check(lan_port==port,'LAN Origin port does not match LAN binding')
++ if lan_name!=str(lan):
++  check(len(lan_name)<=253 and '.' in lan_name and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',x) for x in lan_name.split('.')) and not lan_name.split('.')[-1].isdigit() and not lan_name.split('.')[-1].startswith('0x'),'LAN Origin must use the selected IPv4 or a canonical DNS name')
++ check(values['YLREADER_V2_LAN_BOUNDARY']=='confirmed','operator must verify LAN routing/firewall boundary')
++ public_port=public_host=None
++ if dual:
++  public_host,_=exact_origin(values['YLREADER_V2_PUBLIC_ORIGIN'])
++  external_ip=ipaddress.IPv4Address(public_host)
++  check(external_ip.is_global and not external_ip.is_multicast and not external_ip.is_reserved,'public Origin requires a globally scoped unicast IPv4')
++  public_port=port_number(values['YLREADER_V2_PUBLIC_HOST_PORT'])
++  check(public_port!=port,'public NAT target port conflicts with LAN port')
++  check(values['YLREADER_V2_PUBLIC_BOUNDARY']=='confirmed','operator must verify isolated public port-forward boundary')
++  check(pathlib.Path(values['YLREADER_V2_TLS_DIR']).resolve()!=pathlib.Path(values['YLREADER_V2_PUBLIC_TLS_DIR']).resolve(),'public TLS directory must be separate')
++ net=ipaddress.IPv4Network(values['YLREADER_V2_SUBNET'])
++ addr=[ipaddress.IPv4Address(values[x]) for x in ['YLREADER_V2_PG_IP','YLREADER_V2_VALKEY_IP']]
++ check(rfc1918(net.network_address) and rfc1918(net.broadcast_address) and len(set(addr))==2 and all(v in net and v not in (net.network_address,net.broadcast_address,net.network_address+1) for v in addr),'private RFC1918 IPv4 subnet/addresses')
++ egress=ipaddress.IPv4Network(values['YLREADER_V2_EGRESS_SUBNET']) if enabled else None
++ if egress is not None:check(rfc1918(egress.network_address) and rfc1918(egress.broadcast_address) and egress.prefixlen<=29 and not net.overlaps(egress),'egress subnet must be disjoint RFC1918')
+  book=json.loads((root/'IMAGE-IDENTITIES.json').read_text())
+  check(book.get('phase')=='PUBLIC-RELEASE' and book.get('public_executable') is True,'final public installer required')
+  ids=book['images']
++ check(set(ids)=={'app','worker','pg','valkey'},'four fixed image roles required')
+  app=ids['app']
+  check(re.fullmatch('sha256:[a-f0-9]{64}',book.get('app_remote_digest','')) is not None and app.get('registry_tag_digest')==book['app_remote_digest'] and app.get('remote_equivalence_verified') is True and app['ref'].endswith('@'+app['platform_manifest']) and len(app['diff_ids'])==5,'verified registry App identity required')
+  expected={'app':'ghcr.io/dgulan/ylreader','worker':'ghcr.io/dgulan/ylreader-worker','pg':'docker.io/library/postgres','valkey':'docker.io/valkey/valkey'}
+@@ -68,21 +187,62 @@ def config():
+   check(re.fullmatch(re.escape(expected[role])+'@sha256:[0-9a-f]{64}',image['ref']) is not None,'floating or wrong image: '+role)
+  docker=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
+  env={'PATH':'/usr/bin:/bin','HOME':str(pathlib.Path.home()),'COMPOSE_DISABLE_ENV_FILE':'1','LC_ALL':'C.UTF-8'}
+- cmd=docker+['compose','--project-name','ylreader-v2-rc2','--env-file',str(f),'-f',str(root/'compose.yaml'),'config','--format','json']
+- run=subprocess.run(cmd,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=35)
+- check(run.returncode==0,'Compose config rejected')
+- cmp=json.loads(run.stdout)
++ chain=sum((['-f',str(root/f)] for f in plan),[])
++ cmd=docker+['compose','--project-name',a.project_name,'--env-file',str(f)]+chain+['config','--format','json']
++ cmp=json_cmd(cmd,env,'effective Compose render unavailable')
+  roles={'app':'app','migrate':'app','worker1':'worker','worker2':'worker','permissions':'pg','pg':'pg','valkey':'valkey'}
+  check(set(cmp['services'])==set(roles),'service topology changed')
++ nets=cmp['networks']
++ wanted={'private','loopback_edge'}|({'source_egress'} if enabled else set())
++ check(set(nets)==wanted,'network set mismatch')
++ for name,n in nets.items():
++  check(n.get('name')==a.project_name+'_'+name and not n.get('external') and not n.get('enable_ipv6'),'network ownership or IPv6 mismatch')
++ private=nets['private']
++ check(private.get('internal') is True and private.get('driver','bridge')=='bridge' and not private.get('driver_opts') and private['ipam']['config']==[{'subnet':str(net)}],'private data network mismatch')
++ edge=nets['loopback_edge']
++ check(edge.get('driver')=='bridge' and not edge.get('internal') and edge.get('driver_opts')=={'com.docker.network.bridge.host_binding_ipv4':'127.0.0.1','com.docker.network.bridge.enable_ip_masquerade':'false','com.docker.network.bridge.enable_icc':'false'},'loopback edge isolation mismatch')
++ if enabled:
++  e=nets['source_egress']
++  check(e.get('driver')=='bridge' and e.get('internal') is not True and e['ipam']['config']==[{'subnet':str(egress)}] and e.get('driver_opts')=={'com.docker.network.bridge.enable_ip_masquerade':'true','com.docker.network.bridge.enable_icc':'false','com.docker.network.bridge.gateway_mode_ipv4':'nat'},'source egress settings mismatch')
+  for k,s in cmp['services'].items():
+   check(s['image']==ids[roles[k]]['ref'],'image digest mismatch: '+k)
+   check(s.get('pull_policy')=='never' and not s.get('build') and not s.get('privileged'),'unexpected automatic pull/build or privileged service')
+-  if k.startswith('worker'):check(s.get('network_mode')=='none' and s.get('read_only') and s.get('user')=='10001:10001','Worker isolation mismatch')
++  check(s.get('restart','no')==('no' if k in {'migrate','permissions'} else 'unless-stopped'),'restart policy mismatch: '+k)
++  n=s.get('networks') or {}
++  check(not s.get('network_mode') or k in ('worker1','worker2','permissions') and s['network_mode']=='none','unexpected network mode')
++  if k in ('worker1','worker2','permissions'):
++   check(s.get('network_mode')=='none' and not n,'isolated service has network: '+k)
++  if k.startswith('worker'):check(s.get('read_only') and s.get('user')=='10001:10001','Worker isolation mismatch')
++  if k in ('pg','valkey','migrate'):check(set(n)=={'private'},'non-App service escaped private network: '+k)
++  if k in ('pg','valkey'):check((n['private'] or {}).get('ipv4_address')==values['YLREADER_V2_'+('PG' if k=='pg' else 'VALKEY')+'_IP'],'data service address mismatch: '+k)
+   if k!='app':check(not s.get('ports'),'unexpected public service port')
+- check(cmp['networks']['private']['internal'] is True,'missing private data network')
+- ports=cmp['services']['app'].get('ports') or []
+- check(ports and all(x.get('host_ip')=='127.0.0.1' for x in ports),'App listener is not loopback only')
+  ap=cmp['services']['app']
++ ports=ap.get('ports') or []
++ bindings={(ip,str(port),8443,'tcp','ingress') for ip in ('127.0.0.1',str(lan))}
++ public={}
++ if dual:
++  bindings.add((str(lan),str(public_port),9443,'tcp','ingress'))
++  public={'YLREADER_V2_PUBLIC_ORIGIN':values['YLREADER_V2_PUBLIC_ORIGIN'],
++          'YLREADER_V2_PUBLIC_PORT':'9443','YLREADER_V2_PUBLIC_TLS_CERT':'/public-tls/fullchain.pem',
++          'YLREADER_V2_PUBLIC_TLS_KEY':'/public-tls/key.pem','YLREADER_V2_PUBLIC_TLS_CA':'/public-tls/ca.pem'}
++ check(len(ports)==len(bindings) and {(x.get('host_ip'),str(x.get('published')),x.get('target'),x.get('protocol'),x.get('mode')) for x in ports}==bindings,'App HTTPS bindings not exactly approved')
++ ap_env=ap.get('environment',{})
++ check({k:v for k,v in ap_env.items() if k.startswith('YLREADER_V2_PUBLIC_')}==public and not ap_env.get('YLREADER_V2_ADDITIONAL_ORIGINS'),'public listener environment not exactly approved')
++ check(all(ap_env.get(k)==v for k,v in {
++  'PORT':'8443','OPS_ADDR':'127.0.0.1:9090','YLREADER_V2_BIND':'0.0.0.0',
++  'YLREADER_V2_ORIGIN':values['YLREADER_V2_ORIGIN'],'YLREADER_V2_TLS_CERT':'/tls/fullchain.pem',
++  'YLREADER_V2_TLS_KEY':'/tls/key.pem','YLREADER_V2_READY_CA':'/tls/ca.pem',
++  'YLREADER_V2_READY_URL':'https://127.0.0.1:8443/readyz'}.items()),'primary HTTPS or ops contract changed')
++ tls_mounts={'/tls':values['YLREADER_V2_TLS_DIR']}
++ if dual:tls_mounts['/public-tls']=values['YLREADER_V2_PUBLIC_TLS_DIR']
++ actual_tls=[v for v in ap.get('volumes',[]) if v.get('target') in ('/tls','/public-tls')]
++ check(len(actual_tls)==len(tls_mounts) and all(v.get('type')=='bind' and v.get('read_only') is True and v.get('source')==tls_mounts.get(v['target']) for v in actual_tls),'TLS mounts not exactly approved')
++ actual={k:(v or {}).get('gw_priority',0) for k,v in cmp['services']['app']['networks'].items()}
++ check(actual==({'private':-1,'loopback_edge':0,'source_egress':100} if enabled else {'private':0,'loopback_edge':0}),'App network attachments or gw_priority mismatch')
++ check_tls(pathlib.Path(values['YLREADER_V2_TLS_DIR']),(lan_name,'127.0.0.1'),env)
++ if dual:
++  check_tls(pathlib.Path(values['YLREADER_V2_PUBLIC_TLS_DIR']),(public_host,),env)
++ check_host(lan,port,net,egress,docker,env,public_port,lan_name)
+  check(ap.get('read_only') and ap.get('user')=='10001:10001' and ap.get('cap_drop')==['ALL'],'App privilege contract changed')
+  check(ap.get('environment',{}).get('YLREADER_V2_COVER_CACHE')=='1','cache variable missing')
+  check(sum(x.get('target')=='/cover-cache' and x.get('source')=='cover_cache' and x.get('type')=='volume' for x in ap.get('volumes',[]))==1,'isolated cache volume required')
+@@ -94,7 +254,8 @@ def config():
+    check(v.returncode==0 and len(entries:=json.loads(v.stdout))==1,'fixed image not pulled: '+role)
+    x=entries[0]
+    verify_loaded(x,image,role)
+- print('PUBLIC_INSTALL_PREFLIGHT_PASS; no container started')
+-try:config()
+-except (OSError,ValueError,KeyError,zipfile.BadZipFile,subprocess.SubprocessError):raise SystemExit('REFUSE: invalid package or local config')
++ print('NET_DEFAULT_PREFLIGHT_PASS; no container started')
++if __name__=='__main__':
++ try:config()
++ except (OSError,ValueError,KeyError,zipfile.BadZipFile,subprocess.SubprocessError):raise SystemExit('REFUSE: invalid package or local config')
+ 
