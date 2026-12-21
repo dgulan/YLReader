@@ -1,12 +1,16 @@
 import { createApp, effectScope, h, nextTick, ref } from 'vue'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api/reader'
-import { ApiError, type Model } from '@/api/client'
+import { ApiError, setSession, type Model } from '@/api/client'
 import BookmarksPanel from './BookmarksPanel.vue'
 import { bookmarkExcerpt, useBookmarks } from './bookmarks'
 const scopes: ReturnType<typeof effectScope>[] = []
 function setup() { const scope = effectScope(); scopes.push(scope); const book = ref('book-a'); return { book, state: scope.run(() => useBookmarks(book))! } }
-afterEach(() => { scopes.splice(0).forEach(s => s.stop()); vi.restoreAllMocks() })
+beforeEach(() => setSession({
+  access_token: 'fixture-access', refresh_token: 'fixture-refresh', token_type: 'Bearer', expires_in: 900,
+  user: { id: 'fixture-owner', username: 'fixture', role: 'user', token_version: 1, created_at: '' },
+}))
+afterEach(() => { scopes.splice(0).forEach(s => s.stop()); setSession(null); vi.restoreAllMocks() })
 const mark = (id: string, index = 0, offset = 0): Model<'Bookmark'> => ({ id, book_id: 'book-a', chapter_index: index, char_offset: offset, created_at: '2026-11-12T00:00:00Z' })
 describe('reader bookmarks', () => {
   it('takes an excerpt at Unicode character offsets without splitting emoji', () => {

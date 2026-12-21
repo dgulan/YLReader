@@ -1,6 +1,7 @@
 import type { Model } from '@/api/client'
+import { readingCacheValidity } from '@/db/chapters'
 import type { CachedBook, LocalPosition } from '@/db/chapters'
-import { canReadOffline } from './offline'
+import { canReadOffline, isOnlineSourceDomainError } from './offline'
 
 export interface BootstrapIO {
   fetchBook: (bookId: string, signal: AbortSignal) => Promise<Model<'Book'>>
@@ -30,7 +31,8 @@ export interface BootstrapResult {
 /** Resolve book metadata, directory and progress without letting a recoverable TOC failure discard cached reading state. */
 export async function loadBookBootstrap(request: BootstrapRequest, io: BootstrapIO): Promise<BootstrapResult> {
   const { owner, bookId, local, signal } = request
-  signal.throwIfAborted()
+  const check = readingCacheValidity(owner, bookId, signal)
+  check()
 
   const bookRequest = io.fetchBook(bookId, signal)
   const readingRequests = Promise.allSettled([
@@ -38,18 +40,26 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
     io.fetchProgress(bookId, signal),
   ])
   let liveBook: Model<'Book'> | undefined
+  let bookError: unknown
   try {
     liveBook = await bookRequest
   } catch (error) {
-    signal.throwIfAborted()
+    check()
     if (!canReadOffline(error)) throw error
+    bookError = error
   }
-  signal.throwIfAborted()
+  check()
 
   if (!liveBook) {
-    const cached = await io.readCachedBook(owner, bookId)
-    signal.throwIfAborted()
-    if (!cached || !local) throw new Error('尚无离线记录，请联网打开这本书')
+    const cached = await io.readCachedBook(owner, bookId).catch(() => {
+      check()
+      throw new Error('本机目录缓存不可用，请联网后重试')
+    })
+    check()
+    if (!cached || !local) {
+      if (isOnlineSourceDomainError(bookError)) throw bookError
+      throw new Error('尚无离线记录，请联网打开这本书')
+    }
     return {
       book: cached.book,
       toc: cached.toc,
@@ -60,7 +70,7 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
 
   io.onBookLoaded?.(liveBook)
   const [tocResult, progressResult] = await readingRequests
-  signal.throwIfAborted()
+  check()
 
   if (progressResult.status === 'rejected' && !canReadOffline(progressResult.reason)) {
     throw progressResult.reason
@@ -74,7 +84,10 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
   if (progressResult.status === 'fulfilled') {
     progress = progressResult.value
   } else {
-    if (!local) throw new Error('尚无离线记录，请联网打开这本书')
+    if (!local) {
+      if (isOnlineSourceDomainError(progressResult.reason)) throw progressResult.reason
+      throw new Error('尚无离线记录，请联网打开这本书')
+    }
     progress = local.base
     offline = true
   }
@@ -82,6 +95,9 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
   let toc: Model<'ChapterList'>
   if (tocResult.status === 'fulfilled') {
     toc = tocResult.value
+    if (liveBook.book_type === 'online' && liveBook.active_source_id && toc.source_id !== liveBook.active_source_id) {
+      throw new Error('书源已变化，请重新打开这本书')
+    }
     liveBook = { ...liveBook, total_chapters: toc.total }
     await io.writeCachedBook({
       key: io.bookKey(owner, bookId),
@@ -89,12 +105,13 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
       book: liveBook,
       toc,
     }).catch(() => undefined)
-    signal.throwIfAborted()
+    check()
   } else {
-    const cached = await io.readCachedBook(owner, bookId)
-    signal.throwIfAborted()
+    const cached = await io.readCachedBook(owner, bookId).catch(() => undefined)
+    check()
     if (cached) {
       if (io.chapterContext(liveBook) !== io.chapterContext(cached.book)) {
+        if (isOnlineSourceDomainError(tocResult.reason)) throw tocResult.reason
         throw new Error('书源或书籍已变化，尚无新版本缓存，请联网重试')
       }
       toc = cached.toc
@@ -107,10 +124,10 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
         total: liveBook.total_chapters,
         items: [],
       }
-    } else if (!local) {
-      throw new Error('尚无离线记录，请联网打开这本书')
-    } else {
+    } else if (isOnlineSourceDomainError(tocResult.reason) || local) {
       throw tocResult.reason
+    } else {
+      throw new Error('尚无离线记录，请联网打开这本书')
     }
   }
 

@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, reactive, ref, watch, type Ref } from 'vue'
 import { api } from '@/api/reader'
-import { ApiError, errorText, getSession, type Model } from '@/api/client'
+import { loadSourceChoices } from '@/api/sourceChoices'
+import { ApiError, errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import { bookKey, clearBookCache, db } from '@/db/chapters'
 import { invalidateBookCover } from './coverCache'
 export interface BookDraft { name: string; author: string; status: Model<'Book'>['status']; intro: string }
@@ -23,10 +24,13 @@ export function useBookEditor(bookId: Ref<string>) {
     busy.value = false; error.value = ''; notice.value = ''; deleted.value = false
     mappings.value = []; sources.value = []; activeSourceName.value = ''; mappingBusy.value = false; mappingError.value = ''; mappingNotice.value = ''
   }
-  watch(bookId, reset, { flush: 'sync' }); onScopeDispose(reset)
+  function sessionChanged() { if (getSession()?.user.id !== owner) reset() }
+  sessionEvents.addEventListener('change', sessionChanged)
+  watch(bookId, reset, { flush: 'sync' })
+  onScopeDispose(() => { sessionEvents.removeEventListener('change', sessionChanged); reset() })
   function apply(value: Model<'Book'>) { book.value = value; Object.assign(draft, { name: value.name, author: value.author || '', status: value.status, intro: value.intro || '' }); baseline.value = JSON.stringify(draft) }
   async function loadMappings(token: number, id: string, activeSource?: string | null) {
-    mappingBusy.value = true; mappingError.value = ''
+    mappingBusy.value = true; mappingError.value = ''; sources.value = []
     try {
       const results = await Promise.allSettled([
         api.mappings(id).then(async list => {
@@ -36,8 +40,8 @@ export function useBookEditor(bookId: Ref<string>) {
           const source = activeSource && !active?.source_name ? await api.source(activeSource).catch(() => undefined) : undefined
           if (valid(token)) activeSourceName.value = active?.source_name || source?.book_source_name || ''
         }),
-        api.sources(1).then(page => {
-          if (valid(token)) sources.value = page.items.filter(source => source.book_source_type !== 3 && source.enabled)
+        loadSourceChoices(() => valid(token)).then(choices => {
+          if (valid(token)) sources.value = choices
         }),
       ])
       const failure = results.find(result => result.status === 'rejected')
@@ -75,12 +79,18 @@ export function useBookEditor(bookId: Ref<string>) {
     if (!/^https?:\/\//i.test(trimmedUrl)) { mappingError.value = '书籍详情地址必须以 http:// 或 https:// 开头'; return false }
     mappingBusy.value = true
     try {
-      await api.addMapping(id, { source_id: sourceId, book_url: trimmedUrl })
+      const saved = await api.addMapping(id, { source_id: sourceId, book_url: trimmedUrl })
       if (!valid(token)) return false
-      const list = await api.mappings(id)
-      if (!valid(token)) return false
-      mappings.value = list
-      mappingNotice.value = '已添加备用书源绑定'
+      try {
+        const list = await api.mappings(id)
+        if (!valid(token)) return false
+        mappings.value = list
+        mappingNotice.value = '已添加备用书源绑定'
+      } catch {
+        if (!valid(token)) return false
+        mappings.value = [...mappings.value.filter(mapping => mapping.id !== saved.id), saved]
+        mappingNotice.value = '已添加备用书源绑定，但列表未能刷新；可重新加载书籍查看最新列表'
+      }
       return true
     } catch (e) { if (valid(token)) mappingError.value = errorText(e); return false }
     finally { if (valid(token)) mappingBusy.value = false }
@@ -108,7 +118,7 @@ export function useBookEditor(bookId: Ref<string>) {
     try {
       const patch = bookPatch(draft, book.value.version); busy.value = true
       const value = await api.updateBook(id, patch); if (!valid(token)) return false
-      invalidateBookCover(owner, id, value.custom_cover_url || value.cover_url || undefined)
+      invalidateBookCover(owner, id, value.custom_cover_url || value.cover_url || undefined, undefined, value.version)
       apply({ ...value, progress: value.progress ?? book.value?.progress })
       try { await db.transaction('rw', db.books, db.chapters, async () => { await db.books.delete(bookKey(owner, id)); await db.chapters.where('[owner+bookId]').equals([owner, id]).delete() }); if (valid(token)) notice.value = '书籍信息已保存，重新打开章节即可更新本机缓存' }
       catch { if (valid(token)) notice.value = '书籍信息已保存，但本机缓存更新失败，请联网重新打开章节' }
@@ -125,7 +135,7 @@ export function useBookEditor(bookId: Ref<string>) {
       invalidateBookCover(owner, id)
       if (!valid(token)) return false
       deleted.value = true
-      try { await clearBookCache(owner, id); await db.jobs.delete(bookKey(owner, id)); if (valid(token)) notice.value = '书籍已删除' }
+      try { await clearBookCache(owner, id, { deletedBook: true }); if (valid(token)) notice.value = '书籍已删除' }
       catch { if (valid(token)) notice.value = '书籍已从服务端删除，但本机缓存清理失败，请保持联网' }
       if (!valid(token)) return false
       return true

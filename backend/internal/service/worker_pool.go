@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,76 +17,102 @@ import (
 	"yreader/backend/internal/repository"
 )
 
-// WorkerPool 是「内存唤醒 + DB 权威队列」混合模型（architecture §6.2）：
-// jobs 表是唯一权威队列，Worker 通过 FOR UPDATE SKIP LOCKED 原子租约任务；
-// Notify 仅用于降低延迟，丢失不影响正确性（5s ticker 兜底轮询）。
-// v1.3（M3c）：增加实例标识与主机前缀，用于多实例租约隔离与自愈。
-// v1.4（S5-3）：新增常驻巡检协程与统一派生 Context，全部 worker/巡检协程
-// 纳入同一个 WaitGroup，Shutdown 双通道等待，杜绝停机等待死锁与协程泄漏。
-type WorkerPool struct {
-	pool     *pgxpool.Pool
-	capacity int
-	execute  func(ctx context.Context, jobID uuid.UUID) error
-	wakeCh   chan struct{}
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	wg       sync.WaitGroup
-	log      *slog.Logger
-	jobs     *repository.JobRepository
+const (
+	jobClaimLimit    = 2 * time.Second
+	jobReadLimit     = time.Second
+	jobProgressLimit = time.Second
+	jobFinishLimit   = 3 * time.Second
+	jobReadbackLimit = 2 * time.Second
+	jobRollbackLimit = 2 * time.Second
+	jobObserveLimit  = 2 * time.Second
+)
 
-	workerID   string // 实例唯一标识 hostname-<pid>-<nano>
-	hostPrefix string // 生产由 hostname 生成；并测环境须经 isolateWorkerIdentity 隔离防跨包误杀
+var errWorkerStopping = errors.New("job worker stopping")
 
-	// reaperInterval 是常驻巡检周期（默认 10min）；测试可经 WithReaperInterval 注入短周期。
-	reaperInterval time.Duration
+type jobExecutionKey struct{}
 
-	// mu 保护 Start/Shutdown 的并发状态；cancel 由 Start 派生，Shutdown 使用。
-	mu         sync.Mutex
-	cancel     context.CancelFunc
-	isShutdown bool
+type jobExecution struct {
+	pool            *WorkerPool
+	job             *repository.Job
+	claim           repository.JobClaim
+	entered         atomic.Bool
+	runningReported atomic.Bool
 }
 
-// NewWorkerPool 构造 Worker 池。
-// 说明：与指令草案的 NewWorkerPool(capacity, log) 相比多一个 pool 参数——
-// DB 是权威队列，claimOne 必须持有连接池；该签名差异不影响契约。
+func (x *jobExecution) reportRunning(s *JobService) {
+	if x.runningReported.CompareAndSwap(false, true) {
+		s.recordMetric(x.job.Type, "running")
+	}
+}
+
+// JobFailedBeforeEffect is the callback contract for an explicitly determined
+// error or panic. An ordinary error or panic does not prove the outcome.
+type jobFailureBeforeEffect interface {
+	JobFailedBeforeEffect() bool
+}
+
+// WorkerPool uses the database as the authoritative queue. Notify only
+// shortens the interval between polls.
+type WorkerPool struct {
+	pool           *pgxpool.Pool
+	capacity       int
+	wakeCh         chan struct{}
+	done           chan struct{}
+	wg             sync.WaitGroup
+	log            *slog.Logger
+	jobs           *repository.JobRepository
+	workerID       string
+	hostPrefix     string
+	reaperInterval time.Duration
+
+	mu               sync.Mutex
+	execute          func(ctx context.Context, jobID uuid.UUID) error
+	service          *JobService
+	cancel           context.CancelCauseFunc
+	started          bool
+	stopping         bool
+	shutdownDeadline time.Time
+}
+
 func NewWorkerPool(pool *pgxpool.Pool, capacity int, log *slog.Logger) *WorkerPool {
 	if log == nil {
 		log = slog.Default()
 	}
-	if capacity <= 0 {
-		capacity = 1
-	}
-	hostname, err := os.Hostname()
-	if err != nil || hostname == "" {
-		hostname = "localhost"
-	}
+	host, _ := os.Hostname()
 	return &WorkerPool{
 		pool:           pool,
-		capacity:       capacity,
+		capacity:       max(capacity, 1),
 		wakeCh:         make(chan struct{}, 1),
-		stopCh:         make(chan struct{}),
+		done:           make(chan struct{}),
 		log:            log,
 		jobs:           repository.NewJobRepository(),
-		workerID:       fmt.Sprintf("%s-%d-%d", hostname, os.Getpid(), time.Now().UnixNano()),
-		hostPrefix:     hostname + "-",
+		workerID:       uuid.NewString(),
+		hostPrefix:     host,
 		reaperInterval: 10 * time.Minute,
 	}
 }
 
-// WithReaperInterval 供测试注入短周期（如 100ms）；生产环境不调用。
 func (wp *WorkerPool) WithReaperInterval(d time.Duration) *WorkerPool {
-	if d > 0 {
+	wp.mu.Lock()
+	defer wp.mu.Unlock()
+	if !wp.started && d > 0 {
 		wp.reaperInterval = d
 	}
 	return wp
 }
 
-// SetExecuteFunc 注入任务执行回调（main.go 中为 jobSvc.ExecuteJob）。
-func (wp *WorkerPool) SetExecuteFunc(fn func(ctx context.Context, jobID uuid.UUID) error) {
+func (wp *WorkerPool) SetExecuteFunc(fn func(context.Context, uuid.UUID) error) {
+	wp.mu.Lock()
+	defer wp.mu.Unlock()
 	wp.execute = fn
 }
 
-// Notify 非阻塞唤醒：已有 pending 信号则丢弃（合并）。
+func (wp *WorkerPool) registerService(s *JobService) {
+	wp.mu.Lock()
+	defer wp.mu.Unlock()
+	wp.service = s
+}
+
 func (wp *WorkerPool) Notify() {
 	select {
 	case wp.wakeCh <- struct{}{}:
@@ -93,169 +120,262 @@ func (wp *WorkerPool) Notify() {
 	}
 }
 
-// Start 启动 Worker 池：
-//  1. 同步执行一次遗留任务自愈扫描（保持 DEF-CODE-07 的即时自愈语义）；
-//  2. 启动常驻巡检协程（每 reaperInterval 触发一次）；
-//  3. 启动 N 个 Worker。
-//
-// 全部协程统一使用 Start 内派生的 ctx，并挂在同一个 WaitGroup 上，
-// 保证 Shutdown 能一次性通知所有协程退出。
-func (wp *WorkerPool) Start(parent context.Context) {
-	wp.mu.Lock()
-	if wp.isShutdown || wp.cancel != nil {
-		wp.mu.Unlock()
-		wp.log.Warn("WorkerPool.Start called on active/shutdown pool; ignoring")
-		return
+func earlier(a, b time.Time) time.Time {
+	if !b.IsZero() && (a.IsZero() || b.Before(a)) {
+		return b
 	}
-	ctx, cancel := context.WithCancel(parent)
-	wp.cancel = cancel
-	wp.mu.Unlock()
-
-	// 同步初检：Start 返回后即可断言首次自愈完成，测试无异步竞态。
-	wp.scanStaleOnce()
-
-	wp.wg.Add(1)
-	go wp.reaperLoop(ctx)
-
-	for i := 0; i < wp.capacity; i++ {
-		wp.wg.Add(1)
-		go wp.worker(ctx, i)
-	}
+	return a
 }
 
-// reaperLoop 周期执行来源租约巡检（常驻，直到 Shutdown 取消派生 ctx）。
-func (wp *WorkerPool) reaperLoop(ctx context.Context) {
-	defer wp.wg.Done()
+func (wp *WorkerPool) deadline() time.Time {
+	wp.mu.Lock()
+	defer wp.mu.Unlock()
+	return wp.shutdownDeadline
+}
 
-	ticker := time.NewTicker(wp.reaperInterval)
-	defer ticker.Stop()
+func jobControlContext(ctx context.Context, maxTime time.Duration, stopAt time.Time, detached bool) (context.Context, context.CancelFunc) {
+	deadline := earlier(time.Now().Add(maxTime), stopAt)
+	if parent, ok := ctx.Deadline(); ok {
+		deadline = earlier(deadline, parent)
+	}
+	if detached {
+		ctx = context.WithoutCancel(ctx)
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
+func (wp *WorkerPool) Start(parent context.Context) {
+	wp.mu.Lock()
+	if wp.started || wp.stopping {
+		wp.mu.Unlock()
+		return
+	}
+	wp.started = true
+	ctx, cancel := context.WithCancelCause(parent)
+	wp.cancel = cancel
+	wp.wg.Add(wp.capacity + 1)
+	interval := wp.reaperInterval
+	wp.mu.Unlock()
+
+	wp.observeOnce(ctx)
+	go wp.observer(ctx, interval)
+	for i := 0; i < wp.capacity; i++ {
+		go wp.worker(ctx)
+	}
+	go func() {
+		wp.wg.Wait()
+		close(wp.done)
+	}()
+}
+
+func (wp *WorkerPool) observer(ctx context.Context, interval time.Duration) {
+	defer wp.wg.Done()
+	sweep := time.NewTicker(interval)
+	defer sweep.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			wp.scanStaleOnce()
+		case <-sweep.C:
+			wp.observeOnce(ctx)
 		}
 	}
 }
 
-// scanStaleOnce 执行一次跨节点租约巡检：
-// 回收「同机旧实例残留 / 超 2h 未心跳 / worker_id 为空」的 running 任务。
-// 终态写入使用 Background（与 Stage 4 一致，避免 Shutdown 时丢失失败归因）。
-func (wp *WorkerPool) scanStaleOnce() {
-	n, err := wp.jobs.MarkStaleRunningAsFailed(context.Background(), wp.pool,
-		"worker_lease_expired", "stale running job reclaimed by reaper",
-		wp.hostPrefix, wp.workerID)
+func (wp *WorkerPool) observeOnce(parent context.Context) {
+	ctx, cancel := jobControlContext(parent, jobObserveLimit, wp.deadline(), false)
+	defer cancel()
+	n, exhausted, err := wp.jobs.Observe(ctx, wp.pool)
 	if err != nil {
-		wp.log.Error("reaper scan failed", "err", err)
+		if parent.Err() == nil {
+			wp.log.Warn("job queue observation did not complete")
+		}
 		return
 	}
 	if n > 0 {
-		wp.log.Info("reaper scan reclaimed stale jobs", "reclaimed", n)
+		wp.log.Info("running jobs observed without current evidence of recovery", "count", n, "host", wp.hostPrefix)
+	}
+	if exhausted {
+		wp.log.Warn("queued job generation exhausted; manual review required")
 	}
 }
 
-// worker 是单 Worker 主循环：排空队列 → 阻塞等待 Notify/ticker/退出。
-func (wp *WorkerPool) worker(ctx context.Context, id int) {
+func (wp *WorkerPool) worker(ctx context.Context) {
 	defer wp.wg.Done()
-	defer func() {
-		if r := recover(); r != nil {
-			wp.log.Error("worker loop panicked", "worker", id, "panic", r)
-		}
-	}()
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
 	for {
-		for {
-			jobID, ok, err := wp.claimOne(ctx)
-			if err != nil {
-				wp.log.Warn("claim job failed", "worker", id, "err", err)
-				break
-			}
-			if !ok {
-				break
-			}
-			if wp.execute == nil {
-				wp.log.Warn("execute func not set; job stays running", "worker", id, "job_id", jobID)
-				break
-			}
-			if err := wp.executeSafe(ctx, id, jobID); err != nil {
-				wp.log.Warn("execute job failed", "worker", id, "job_id", jobID, "err", err)
-			}
+		for ctx.Err() == nil && wp.executeNext(ctx) {
 		}
-
 		select {
 		case <-ctx.Done():
 			return
-		case <-wp.stopCh:
-			return
 		case <-wp.wakeCh:
-		case <-ticker.C:
+		case <-tick.C:
 		}
 	}
 }
 
-func (wp *WorkerPool) executeSafe(ctx context.Context, workerID int, jobID uuid.UUID) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			wp.log.Error("worker execute panicked", "worker", workerID, "job_id", jobID, "panic", r)
-			err = fmt.Errorf("execute job panic: %v", r)
-		}
-	}()
-	return wp.execute(ctx, jobID)
-}
+func (wp *WorkerPool) executeNext(ctx context.Context) bool {
+	wp.mu.Lock()
+	fn, svc, stopping := wp.execute, wp.service, wp.stopping
+	wp.mu.Unlock()
+	if stopping || fn == nil || ctx.Err() != nil {
+		return false
+	}
 
-// claimOne 原子租约一个 queued 任务并置为 running，同时登记当前 workerID（v1.3 租约）。
-func (wp *WorkerPool) claimOne(ctx context.Context) (uuid.UUID, bool, error) {
-	var jobID uuid.UUID
-	err := wp.pool.QueryRow(ctx, `
-		UPDATE jobs
-		   SET status = 'running', started_at = now(), worker_id = $1
-		 WHERE id = (
-		     SELECT id FROM jobs
-		      WHERE status = 'queued'
-		      ORDER BY created_at
-		      FOR UPDATE SKIP LOCKED
-		      LIMIT 1
-		 )
-		RETURNING id`, wp.workerID).Scan(&jobID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, false, nil
+	kinds := []string{"full_cache"}
+	if svc != nil {
+		kinds = svc.executableKinds()
+	}
+	if len(kinds) == 0 {
+		return false
+	}
+	claimCtx, release := jobControlContext(ctx, jobClaimLimit, wp.deadline(), false)
+	job, err := wp.jobs.ClaimNext(claimCtx, wp.pool, wp.workerID, kinds)
+	release()
+	if err != nil {
+		if !errors.Is(err, repository.ErrNotFound) && ctx.Err() == nil {
+			wp.log.Warn("job claim not confirmed")
+		}
+		return false
+	}
+	if job.WorkerID == nil || *job.WorkerID != wp.workerID || job.Attempts <= 0 || job.Status != "running" || ctx.Err() != nil {
+		wp.log.Warn("job claim not executable", "job_id", job.ID)
+		return false
+	}
+	x := &jobExecution{pool: wp, job: job, claim: repository.JobClaim{ID: job.ID, WorkerID: *job.WorkerID, Attempts: job.Attempts}}
+	local, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if svc != nil {
+		defer svc.registerRun(x.claim, cancel)()
+	}
+	if err := checkJobExecution(local, wp.jobs, wp.pool, x); err != nil {
+		wp.log.Warn("job ownership could not be confirmed before execution", "job_id", job.ID)
+		return true
+	}
+	callCtx := context.WithValue(local, jobExecutionKey{}, x)
+	determined, err := wp.executeSafe(callCtx, fn, job.ID)
+	if svc != nil {
+		x.reportRunning(svc)
+	}
+	if determined && !x.entered.Load() {
+		result := writeJobTerminal(callCtx, wp.jobs, wp.pool, x, func(writeCtx context.Context, q repository.Querier) error {
+			return wp.jobs.MarkFailed(writeCtx, q, job.ID, "internal_error", "executor stopped before applying work", x.claim)
+		})
+		if result == nil && svc != nil {
+			svc.recordMetric(job.Type, "failed")
+		}
+		err = result
 	}
 	if err != nil {
-		return uuid.Nil, false, err
+		wp.log.Warn("job execution did not confirm completion", "job_id", job.ID)
 	}
-	return jobID, true, nil
+	return true
 }
 
-// Shutdown 优雅退出：取消派生 ctx 通知全部协程，再双通道等待 WaitGroup 归零。
-// 双通道设计避免「wg.Wait 永久阻塞」导致停机死锁：ctx 超时即返回并告警。
+func (wp *WorkerPool) executeSafe(ctx context.Context, fn func(context.Context, uuid.UUID) error, id uuid.UUID) (determined bool, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			known, ok := p.(jobFailureBeforeEffect)
+			determined = ok && known.JobFailedBeforeEffect()
+			err = errors.New("job executor panicked")
+		}
+	}()
+	err = fn(ctx, id)
+	var known jobFailureBeforeEffect
+	if candidate, ok := err.(jobFailureBeforeEffect); ok {
+		known = candidate
+	}
+	return known != nil && known.JobFailedBeforeEffect(), err
+}
+
+func checkJobExecution(ctx context.Context, jobs *repository.JobRepository, q repository.Querier, x *jobExecution) error {
+	read, release := jobControlContext(ctx, jobReadLimit, x.pool.deadline(), false)
+	defer release()
+	return jobs.CheckClaim(read, q, x.claim)
+}
+
+func jobOutcomeReadback(ctx context.Context, jobs *repository.JobRepository, q repository.Querier, x *jobExecution, original error, detached bool) error {
+	read, release := jobControlContext(ctx, jobReadbackLimit, x.pool.deadline(), detached)
+	defer release()
+	row, err := jobs.GetAny(read, q, x.claim.ID)
+	switch {
+	case errors.Is(err, repository.ErrNotFound):
+		return fmt.Errorf("job transition unconfirmed: row disappeared: %w", original)
+	case err != nil:
+		return fmt.Errorf("job transition unconfirmed: read-back unavailable: %w", original)
+	case row.WorkerID == nil || *row.WorkerID != x.claim.WorkerID || row.Attempts != x.claim.Attempts:
+		return fmt.Errorf("job transition unconfirmed: different claim: %w", original)
+	case row.Status != "running":
+		return fmt.Errorf("job transition unconfirmed: row already terminal: %w", original)
+	default:
+		return fmt.Errorf("job transition unconfirmed: same claim is still running: %w", original)
+	}
+}
+
+// An ambiguous completion is only observed. Neither the business operation nor
+// its terminal write is repeated without proof of the original intent.
+func writeJobTerminal(ctx context.Context, jobs *repository.JobRepository, q transactionPool, x *jobExecution, write func(context.Context, repository.Querier) error) error {
+	detached := errors.Is(context.Cause(ctx), errWorkerStopping) && !x.pool.deadline().IsZero()
+	writeCtx, release := jobControlContext(ctx, jobFinishLimit, x.pool.deadline(), detached)
+	err := boundedJobWrite(writeCtx, q, write)
+	release()
+	if err == nil {
+		return nil
+	}
+	return jobOutcomeReadback(ctx, jobs, q, x, err, detached)
+}
+
+// Bound the server statement as well as the client's wait. A client
+// deadline alone cannot stop a blocked backend from writing later.
+func boundedJobWrite(ctx context.Context, q transactionPool, write func(context.Context, repository.Querier) error) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tx, err := q.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		rollback, release := jobControlContext(ctx, jobRollbackLimit, time.Time{}, true)
+		defer release()
+		if rollbackErr := tx.Rollback(rollback); rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
+			err = errors.Join(err, rollbackErr)
+		}
+	}()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return errors.New("job control write requires a deadline")
+	}
+	remaining := time.Until(deadline).Milliseconds()
+	if remaining <= 0 {
+		return context.DeadlineExceeded
+	}
+	if _, err = tx.Exec(ctx, "SELECT set_config('statement_timeout', $1, true)", fmt.Sprintf("%dms", remaining)); err != nil {
+		return err
+	}
+	if err = write(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (wp *WorkerPool) Shutdown(ctx context.Context) {
 	wp.mu.Lock()
-	cancel := wp.cancel
-	wp.cancel = nil
-	wp.isShutdown = true
-	wp.mu.Unlock()
-
-	wp.stopOnce.Do(func() { close(wp.stopCh) })
-	if cancel != nil {
-		cancel()
+	wp.stopping = true
+	if deadline, ok := ctx.Deadline(); ok {
+		wp.shutdownDeadline = earlier(wp.shutdownDeadline, deadline)
 	}
-
-	done := make(chan struct{})
-	go func() {
-		wp.wg.Wait()
-		close(done)
-	}()
-
+	cancel, started := wp.cancel, wp.started
+	wp.mu.Unlock()
+	if !started {
+		return
+	}
+	cancel(errWorkerStopping)
 	select {
-	case <-done:
-		wp.log.Info("worker pool shutdown complete")
+	case <-wp.done:
 	case <-ctx.Done():
-		// 超时分支：wg.Wait 守护协程短暂存活至 wg 归零；生产用足够长的 ctx（如 30s）。
-		wp.log.Warn("worker pool shutdown timeout, some jobs may be interrupted",
-			"policy", "marked as failed on next startup scan",
-			"err", ctx.Err())
+		wp.log.Warn("worker shutdown deadline reached; active outcomes require review")
 	}
 }

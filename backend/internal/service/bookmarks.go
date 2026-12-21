@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -56,11 +57,15 @@ func (s *BookmarkService) List(ctx context.Context, userID, bookID uuid.UUID) ([
 
 // Create 新建书签；书不存在/不属于当前用户时返回 ErrInvalidArgument。
 func (s *BookmarkService) Create(ctx context.Context, userID, bookID uuid.UUID, in CreateBookmarkInput) (*repository.Bookmark, error) {
-	if _, err := s.books.Get(ctx, s.pool, userID, bookID); err != nil {
-		return nil, fmt.Errorf("%w: book not found", repository.ErrInvalidArgument)
-	}
 	if in.ChapterIndex < 0 || in.CharOffset < 0 {
 		return nil, fmt.Errorf("%w: chapter_index and char_offset must be non-negative", repository.ErrInvalidArgument)
+	}
+	const maxBookmarkTextRunes = 4096
+	if in.Excerpt != nil && utf8.RuneCountInString(*in.Excerpt) > maxBookmarkTextRunes {
+		return nil, fmt.Errorf("%w: excerpt exceeds %d characters", repository.ErrInvalidArgument, maxBookmarkTextRunes)
+	}
+	if in.Note != nil && utf8.RuneCountInString(*in.Note) > maxBookmarkTextRunes {
+		return nil, fmt.Errorf("%w: note exceeds %d characters", repository.ErrInvalidArgument, maxBookmarkTextRunes)
 	}
 	title := ""
 	if in.ChapterTitle != nil {

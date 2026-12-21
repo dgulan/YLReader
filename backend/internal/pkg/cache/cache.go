@@ -76,7 +76,7 @@ func (m *Memory) Get(_ context.Context, key string) ([]byte, error) {
 		return nil, ErrMiss
 	}
 	e := elem.Value.(*entry)
-	if !e.expires.IsZero() && m.now().After(e.expires) {
+	if !e.expires.IsZero() && !m.now().Before(e.expires) {
 		m.removeElement(elem)
 		return nil, ErrMiss
 	}
@@ -88,11 +88,29 @@ func (m *Memory) SetEX(_ context.Context, key string, value []byte, ttl time.Dur
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	itemSize := int64(len(key) + len(value))
 	if existing, ok := m.entries[key]; ok {
+		e := existing.Value.(*entry)
+		// At the same length, the existing entry still fits and owns its buffer.
+		if len(e.value) == len(value) {
+			copy(e.value, value)
+			e.expires = m.now().Add(ttl)
+			m.order.MoveToBack(existing)
+			return nil
+		}
+		// A replacement that fits does not need the eviction path. Keep
+		// accounting exact and give the new length its own backing storage.
+		if itemSize <= m.maxBytes-(m.usedBytes-e.size) {
+			m.usedBytes += itemSize - e.size
+			e.value = append([]byte(nil), value...)
+			e.size = itemSize
+			e.expires = m.now().Add(ttl)
+			m.order.MoveToBack(existing)
+			return nil
+		}
 		m.removeElement(existing)
 	}
 
-	itemSize := int64(len(key) + len(value))
 	if itemSize > m.maxBytes {
 		return nil
 	}
@@ -102,7 +120,7 @@ func (m *Memory) SetEX(_ context.Context, key string, value []byte, ttl time.Dur
 		for elem := m.order.Front(); elem != nil; {
 			next := elem.Next()
 			e := elem.Value.(*entry)
-			if !e.expires.IsZero() && now.After(e.expires) {
+			if !e.expires.IsZero() && !now.Before(e.expires) {
 				m.removeElement(elem)
 			}
 			elem = next

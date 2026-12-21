@@ -3,9 +3,11 @@ import '@/reader-overlays.css'
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { api } from '@/api/reader'
-import { getSession, errorText, ApiError, type Model } from '@/api/client'
+import { getSession, getSessionGeneration, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
 import { db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache } from '@/db/chapters'
-import { useReaderConfig } from '@/stores/readerConfig'
+import { useReaderDeviceAppearance } from '@/stores/readerDeviceAppearance'
+import ReaderFontPicker from './ReaderFontPicker.vue'
+import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
 import VirtualList from '@/components/VirtualList.vue'
 import SourceSwitcher from './SourceSwitcher.vue'
 import { directoryEntries } from './directoryEntries'
@@ -19,15 +21,74 @@ import { loadBookBootstrap } from './bookBootstrap'
 import { singleFlight, watchPageCheckpoint } from './checkpoint'
 import { withDeadline, RequestDeadlineError } from './deadline'
 import { detectHorizontalSwipe, type TouchPoint } from './touchNavigation'
+import { rememberCacheJob } from '@/views/admin/cacheTask'
 import { cacheRange, clampLineHeight, loadLineHeight, saveLineHeight } from './lineHeight'
 const lineHeight = ref(loadLineHeight()), cacheNotice = ref(''), settingsOpen = ref(false)
+const booting = ref(false)
+const readerFooter = ref<HTMLElement>(), settingsToggle = ref<HTMLButtonElement>(), settingsClose = ref<HTMLButtonElement>()
+const footerHeight = ref<number>()
+let footerObserver: ResizeObserver | undefined
+onMounted(() => {
+  const footer = readerFooter.value
+  if (!footer || typeof ResizeObserver === 'undefined') return
+  footerObserver = new ResizeObserver(() => {
+    const height = Math.ceil(footer.getBoundingClientRect().height)
+    if (height > 0) footerHeight.value = height
+  })
+  footerObserver.observe(footer)
+})
+onBeforeUnmount(() => footerObserver?.disconnect())
+async function toggleSettings(open = !settingsOpen.value) {
+  settingsOpen.value = open
+  await nextTick()
+  if (settingsOpen.value !== open) return
+  const target = open ? settingsClose.value : settingsToggle.value
+  target?.focus({ preventScroll: true })
+}
+
+const pendingCaches = ref(new Set<string>())
+let cacheAttempt = 0
+let cacheGeneration = 0
+let cacheAccepted = 0
+function resetQuickCache() {
+  cacheGeneration++
+  pendingCaches.value.clear()
+  cacheAccepted = 0
+  cacheNotice.value = ''
+}
+function cacheKey(range: ReturnType<typeof cacheRange>) { return `${range.from_chapter}:${range.to_chapter}` }
+function cachePending(count: number) {
+  return !!book.value && pendingCaches.value.has(cacheKey(cacheRange(index.value, book.value.total_chapters, count)))
+}
 function changeLineHeight(delta: number) { void changeAppearance(() => { lineHeight.value = clampLineHeight(lineHeight.value + delta); saveLineHeight(lineHeight.value) }) }
 async function cacheChapters(count: number | 'all') {
-  if (!book.value) return
-  const range = cacheRange(index.value, book.value.total_chapters, count)
-  cacheNotice.value = '正在提交缓存任务…'
-  try { await api.cacheBook(bookId.value, range); cacheNotice.value = `已提交缓存任务：第 ${range.from_chapter + 1}–${range.to_chapter + 1} 章`; settingsOpen.value = false }
-  catch (e) { cacheNotice.value = errorText(e) }
+  const id = bookId.value, metadata = book.value
+  if (!canQuickCache.value || !metadata || loading.value || restoring.value || getSession()?.user.id !== owner) return
+  const range = cacheRange(index.value, metadata.total_chapters, count)
+  const key = cacheKey(range)
+  if (pendingCaches.value.has(key)) return
+  if (!pendingCaches.value.size) cacheAccepted = 0
+  pendingCaches.value.add(key)
+  const attempt = ++cacheAttempt, generation = cacheGeneration
+  const current = () => generation === cacheGeneration && bookId.value === id &&
+    getSession()?.user.id === owner && book.value?.active_source_id === metadata.active_source_id
+  if (!cacheAccepted) cacheNotice.value = '正在提交缓存任务…'
+  try {
+    const accepted = await api.cacheBook(id, range)
+    if (!current() || attempt < cacheAccepted) return
+    cacheAccepted = attempt
+    let stored = true
+    try { await rememberCacheJob(owner, id, accepted) }
+    catch { stored = false }
+    if (!current() || attempt !== cacheAccepted) return
+    cacheNotice.value = `已提交缓存任务：第 ${range.from_chapter + 1}–${range.to_chapter + 1} 章`
+    if (!stored) cacheNotice.value += `。本机记录保存失败，请记下任务编号 ${accepted.id}`
+    settingsOpen.value = false
+  } catch (e) {
+    if (current() && !cacheAccepted && attempt === cacheAttempt) cacheNotice.value = errorText(e)
+  } finally {
+    if (current()) pendingCaches.value.delete(key)
+  }
 }
 function toggleToolbar(event: MouseEvent) {
   const target = event.target as HTMLElement | null
@@ -36,14 +97,33 @@ function toggleToolbar(event: MouseEvent) {
 }
 const route = useRoute(), router = useRouter(), config = useReaderConfig()
 const owner = getSession()?.user.id ?? ''
+const positionWriter = crypto.randomUUID()
+const fontAppearance = useReaderDeviceAppearance(changeAppearance, owner)
+const cacheOwnerActive = ref(Boolean(owner))
+const cacheSourceChanging = ref(false)
+function cacheSessionChanged() {
+  const active = Boolean(owner) && getSession()?.user.id === owner
+  if (!active) cancelRecoveryTasks()
+  if (cacheOwnerActive.value === active) return
+  cacheOwnerActive.value = active
+  resetQuickCache()
+}
 const book = ref<Model<'Book'>>(), toc = ref<Model<'ChapterList'>>(), content = ref<Model<'ChapterContent'>>()
 const baseProgress = ref<Model<'Progress'>>(), conflict = ref<Model<'Progress'>>()
+const liveDirectory = ref(false)
+const recovery = ref<{ draft: boolean }>()
+const recoveryDraft = ref<{ index: number; offset: number }>()
+const recoveryTrusted = ref(false)
+const previewOpen = ref(false), previewIndex = ref<number>(), previewContent = ref<Model<'ChapterContent'>>()
+const previewLoading = ref(false), previewError = ref(''), recheckBusy = ref(false), recheckMessage = ref('')
+let previewController: AbortController | undefined, recheckController: AbortController | undefined
 const index = ref(0), offset = ref(0), dirty = ref(false), loading = ref(true), saving = ref(false), offline = ref(false), error = ref(''), saveError = ref('')
 const viewport = ref<HTMLElement>(), body = ref<HTMLElement>(), drawer = ref<HTMLDialogElement>()
 const restoring = ref(false)
 const immersive = ref(false)
 // 本章阅读进度（0–100）：按正文容器的实际滚动位置实时计算，内容不足一屏视为 100%。
 const scrollPercent = ref(0), atChapterBottom = ref(false)
+const chapterProgressVisible = computed(() => Boolean(content.value) && !loading.value && !restoring.value && !error.value)
 const article = ref<HTMLElement>()
 let scrollObserver: ResizeObserver | undefined
 function updateScrollPercent() {
@@ -98,6 +178,11 @@ async function locateCurrentChapter() {
   await nextTick()
   directory.value?.revealSelected()
 }
+async function clearDirectoryQuery() {
+  directoryQuery.value = ''
+  await nextTick()
+  directory.value?.revealSelected()
+}
 const bookmarkTrigger = ref<HTMLButtonElement>(), directoryTrigger = ref<HTMLButtonElement>()
 let lastDirectoryTrigger: HTMLElement | null = null
 function openDirectory() {
@@ -106,6 +191,7 @@ function openDirectory() {
   drawer.value?.showModal(); void locateCurrentChapter()
 }
 function onDirectoryClose() {
+  directoryQuery.value = ''
   const target = lastDirectoryTrigger
   lastDirectoryTrigger = null
   if (target && target.isConnected && !target.hasAttribute('disabled')) target.focus()
@@ -113,6 +199,8 @@ function onDirectoryClose() {
 let generation = 0, revision = 0, saveEpoch = 0, disposed = false, timer: ReturnType<typeof setTimeout> | undefined, controller = new AbortController()
 let bookController = new AbortController()
 let failedChapter: { index: number; offset: number } | undefined
+let localBeforeRemote: { index: number; offset: number } | undefined
+let remotePositionWrite: Promise<void> | undefined
 const switcher = ref<InstanceType<typeof SourceSwitcher>>()
 const bookmarks = ref<InstanceType<typeof BookmarksPanel>>()
 const overrideDialog = ref<InstanceType<typeof ChapterOverrideDialog>>()
@@ -127,21 +215,156 @@ async function overrideUpdated(targetIndex: number) {
   try { await deleteChapter(owner, bookId.value, targetIndex) } catch { /* Best-effort cache invalidation. */ }
   if (index.value === targetIndex) await openChapter(targetIndex, offset.value)
 }
-async function openSwitcher() { clearTimeout(timer); capture(); if (!await flush()) { saveError.value = '请先同步阅读进度或解决冲突，再切换书源'; return }; await switcher.value?.open() }
-async function switched() { clearTimeout(timer); controller.abort(); let cacheFailed = false; try { await clearBookCache(owner, bookId.value) } catch { cacheFailed = true }; await boot(); if (cacheFailed) saveError.value = '已切换书源，但本机缓存清理失败，请保持联网' }
-const bookId = computed(() => String(route.params.bookId))
-const canSwitchSource = computed(() => book.value?.book_type === 'online')
-const entries = computed(() => directoryEntries(toc.value?.items ?? [], directoryQuery.value, directoryNewestFirst.value))
-const title = computed(() => content.value?.chapter.title ?? '正在打开…')
-const status = computed(() => conflict.value ? '进度有冲突' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
-async function persistLocal() {
-  if (!baseProgress.value || getSession()?.user.id !== owner || disposed) return
-  const book = bookId.value, epoch = saveEpoch
-  const current = () => !disposed && epoch === saveEpoch && book === bookId.value && getSession()?.user.id === owner
+async function openSwitcher() { if (!canSwitchSource.value) return; clearTimeout(timer); capture(); if (!await flush()) { saveError.value = '请先同步阅读进度或解决冲突，再切换书源'; return }; await switcher.value?.open() }
+async function switched() {
+  resetQuickCache()
+  directoryQuery.value = ''
+  cacheSourceChanging.value = true
+  clearTimeout(timer)
+  controller.abort()
+  let cacheFailed = false
+  try { await clearBookCache(owner, bookId.value) } catch { cacheFailed = true }
   try {
-    await db.positions.put({ key: bookKey(owner, book), owner, base: { ...baseProgress.value }, index: index.value, offset: offset.value, dirty: dirty.value })
+    await boot()
+    if (cacheFailed) saveError.value = '已切换书源，但本机缓存清理失败，请保持联网'
+  } finally { cacheSourceChanging.value = false }
+}
+const bookId = computed(() => String(route.params.bookId))
+const canQuickCache = computed(() => cacheOwnerActive.value && !cacheSourceChanging.value && book.value?.id === bookId.value && book.value.book_type === 'online' && book.value.total_chapters > 0)
+const canSwitchSource = computed(() => book.value?.book_type === 'online')
+const entries = computed(() => {
+  const rows = directoryEntries(toc.value?.items ?? [], directoryQuery.value, directoryNewestFirst.value)
+  return conflict.value ? rows.map(row => ({ ...row, disabled: true })) : rows
+})
+const directoryUnavailable = computed(() => Boolean(toc.value && toc.value.total > 0 && toc.value.items.length === 0))
+const readableChapterCount = computed(() => (toc.value?.items ?? []).filter(chapter => !chapter.is_volume).length)
+const readableChapterIndices = computed(() => new Set((toc.value?.items ?? []).flatMap(chapter =>
+  !chapter.is_volume && typeof chapter.chapter_index === 'number' && Number.isSafeInteger(chapter.chapter_index)
+    && chapter.chapter_index >= 0 ? [chapter.chapter_index] : [],
+)))
+const directoryComplete = computed(() => liveDirectory.value && !!toc.value && toc.value.total > 0 &&
+  toc.value.total === book.value?.total_chapters && readableChapterCount.value === toc.value.total &&
+  readableChapterIndices.value.size === toc.value.total)
+const remoteChapterAvailable = computed(() => !directoryComplete.value ||
+  (conflict.value != null && readableChapterIndices.value.has(conflict.value.chapter_index)))
+const recoveryDraftAvailable = computed(() => recoveryTrusted.value && recoveryDraft.value != null &&
+  readableChapterIndices.value.has(recoveryDraft.value.index))
+const doubleMissingConflict = computed(() => cacheOwnerActive.value && recoveryTrusted.value && recovery.value?.draft &&
+  recoveryDraft.value != null && conflict.value != null && !recoveryDraftAvailable.value && !remoteChapterAvailable.value)
+const previewRows = computed(() => directoryEntries(toc.value?.items ?? [], '', false)
+  .filter(entry => typeof entry.id === 'number' && readableChapterIndices.value.has(entry.id)))
+function completeRecoveryCatalog(metadata: Model<'Book'>, catalog: Model<'ChapterList'>, requested: string) {
+  if (metadata.id !== requested || catalog.book_id !== requested || !Number.isSafeInteger(catalog.total) ||
+      catalog.total <= 0 || metadata.total_chapters !== catalog.total ||
+      (metadata.book_type === 'online' && (!metadata.active_source_id || metadata.active_source_id !== catalog.source_id))) return false
+  const indices = new Set<number>()
+  for (const row of catalog.items) {
+    if (row.is_volume) continue
+    const i = row.chapter_index
+    if (i == null || !Number.isSafeInteger(i) || i < 0 || indices.has(i)) return false
+    indices.add(i)
+  }
+  return indices.size === catalog.total
+}
+function closePreview() {
+  previewController?.abort(); previewController = undefined
+  previewOpen.value = false; previewIndex.value = undefined; previewContent.value = undefined
+  previewLoading.value = false; previewError.value = ''
+}
+function cancelRecoveryTasks() {
+  closePreview()
+  recheckController?.abort(); recheckController = undefined; recheckBusy.value = false; recheckMessage.value = ''
+}
+function startPreview() {
+  if (doubleMissingConflict.value) previewOpen.value = true
+}
+async function previewChapter(value: string | number) {
+  if (!doubleMissingConflict.value || !previewOpen.value) return
+  const selected = Number(value), requested = bookId.value, source = book.value?.active_source_id
+  if (!readableChapterIndices.value.has(selected) || getSession()?.user.id !== owner) return
+  previewController?.abort()
+  const request = new AbortController(), epoch = saveEpoch, session = getSessionGeneration()
+  previewController = request
+  const current = () => previewController === request && !request.signal.aborted && !disposed && epoch === saveEpoch &&
+    requested === bookId.value && session === getSessionGeneration() && getSession()?.user.id === owner &&
+    previewOpen.value && doubleMissingConflict.value && readableChapterIndices.value.has(selected)
+  previewIndex.value = selected; previewLoading.value = true; previewError.value = ''; previewContent.value = undefined
+  try {
+    // Use the content request directly. Do not touch the main reader, prefetch, or write local progress/cache.
+    const loaded = await withDeadline(deadlineSignal => api.content(requested, selected, AbortSignal.any([request.signal, deadlineSignal])))
+    if (!current()) return
+    if (loaded.chapter.chapter_index !== selected || (source && loaded.source_id !== source)) throw new Error('章节或书源已变化')
+    previewContent.value = loaded
+  } catch (e) {
+    if (current()) previewError.value = errorText(e)
+  } finally {
+    if (current()) previewLoading.value = false
+  }
+}
+async function recheckMissingConflict() {
+  if (!doubleMissingConflict.value || recheckBusy.value || !book.value || !baseProgress.value || !conflict.value) return
+  const requested = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
+  const priorBook = book.value, originalBase = baseProgress.value, priorRemote = conflict.value
+  const request = new AbortController()
+  recheckController?.abort(); recheckController = request
+  const current = () => recheckController === request && !request.signal.aborted && !disposed && epoch === saveEpoch &&
+    requested === bookId.value && session === getSessionGeneration() && getSession()?.user.id === owner
+  recheckBusy.value = true; recheckMessage.value = ''
+  try {
+    const [metadata, catalog, remote] = await withDeadline(deadlineSignal => {
+      const signal = AbortSignal.any([request.signal, deadlineSignal])
+      return Promise.all([api.book(requested, signal), api.chapters(requested, false, undefined, signal), api.progress(requested, signal)])
+    })
+    if (!current() || baseProgress.value !== originalBase || conflict.value !== priorRemote) return
+    if (!completeRecoveryCatalog(metadata, catalog, requested) || metadata.book_type !== priorBook.book_type ||
+        metadata.active_source_id !== priorBook.active_source_id || metadata.active_book_url !== priorBook.active_book_url ||
+        !Number.isSafeInteger(metadata.version) || metadata.version < priorBook.version ||
+        remoteProgressState(originalBase, remote) !== 'advanced' || remote.version < priorRemote.version ||
+        (remote.version === priorRemote.version &&
+          (remote.chapter_index !== priorRemote.chapter_index || remote.char_offset !== priorRemote.char_offset))) {
+      recheckMessage.value = '未取得完整可信目录或一致的进度，原位置未改动。'
+      return
+    }
+    closePreview()
+    liveDirectory.value = true; book.value = metadata; toc.value = catalog; conflict.value = remote
+    // This refreshes only the displayed conflict information. The user's original version basis stays put.
+    recheckMessage.value = doubleMissingConflict.value ? '两端原章节仍不在目录，可继续只读预览。' : '目录已更新，请明确选择要保留的位置。'
+  } catch (e) {
+    if (current()) recheckMessage.value = '未能重新核对，原位置未改动。' + errorText(e)
+  } finally {
+    if (current()) { recheckBusy.value = false; recheckController = undefined; request.abort() }
+  }
+}
+const matchedChapterCount = computed(() => entries.value.filter(entry => typeof entry.id === 'number').length)
+const title = computed(() => content.value?.chapter.title ?? '正在打开…')
+const status = computed(() => conflict.value ? '进度有冲突' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
+class NewerReadingCheckpoint extends Error {}
+async function persistLocal(selectedRemote?: Model<'Progress'>, acknowledgement = false) {
+  const base = selectedRemote ?? baseProgress.value
+  if ((!selectedRemote && recovery.value) || !base || getSession()?.user.id !== owner || disposed) return
+  // A checkpoint must not queue the old position behind an in-flight remote selection.
+  if (!selectedRemote && remotePositionWrite) return remotePositionWrite
+  const book = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
+  const current = () => !disposed && epoch === saveEpoch && book === bookId.value && getSession()?.user.id === owner && session === getSessionGeneration()
+  const visiblePosition = { index: index.value, offset: offset.value }
+  const position = selectedRemote ? visiblePosition : localBeforeRemote ?? visiblePosition
+  try {
+    const row = { key: bookKey(owner, book), owner, base: { ...base }, ...position, dirty: !selectedRemote && dirty.value, writer: positionWriter }
+    if (selectedRemote || (!acknowledgement && row.dirty)) {
+      await db.positions.put(row)
+    } else {
+      await db.transaction('rw', db.positions, async () => {
+        const stored = await db.positions.get(row.key)
+        if (!current()) return
+        // A delayed acknowledgment or an idle clean checkpoint may not
+        // clear another tab's draft. Read and compare in the same IDB transaction.
+        if (acknowledgement && stored?.writer !== positionWriter) throw new NewerReadingCheckpoint()
+        if (!acknowledgement && stored?.dirty && stored.writer !== positionWriter) return
+        await db.positions.put(row)
+      })
+    }
     if (current()) localFault.value = false
-  } catch (e) { if (current()) localFault.value = true; throw e }
+  } catch (e) { if (current() && !(e instanceof NewerReadingCheckpoint)) localFault.value = true; throw e }
 }
 function readingOffset() {
   if (!body.value || !viewport.value) return offset.value
@@ -159,7 +382,8 @@ function readingOffset() {
   return Math.min(start + visibleOffset(text, viewport.value), codePointLength(content.value?.content ?? ''))
 }
 function capture() {
-  if (error.value || loading.value || restoring.value || !body.value || !viewport.value) return
+  // A previewed remote chapter must not replace the unresolved local position.
+  if (!baseProgress.value || recovery.value || localBeforeRemote || error.value || loading.value || restoring.value || !body.value || !viewport.value) return
   const next = readingOffset()
   if (offset.value !== next) { offset.value = next; dirty.value = true; revision++ }
 }
@@ -174,10 +398,10 @@ function conflictProgress(e: ApiError) {
   return current && current.version > 0 ? current : undefined
 }
 const saveProgressTask = singleFlight(async (): Promise<boolean> => {
-  if (reviewing.value) return false
+  if (reviewing.value || recovery.value) return false
   if (disposed || getSession()?.user.id !== owner || !baseProgress.value || !book.value) return true
-  const requestedBook = bookId.value, epoch = saveEpoch
-  const current = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner
+  const requestedBook = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
+  const current = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner && session === getSessionGeneration()
   try {
     try { await persistLocal() } catch { if (current()) saveError.value = '本机记录未保存，请保持页面打开并重试保存' }
     if (!current()) return false
@@ -202,10 +426,17 @@ const saveProgressTask = singleFlight(async (): Promise<boolean> => {
         return false
       }
       if (!current()) return false
-      baseProgress.value = next; dirty.value = revision !== sentRevision; saveError.value = ''; offline.value = false; uncertain.value = false
+      baseProgress.value = next; dirty.value = revision !== sentRevision; saveError.value = ''; uncertain.value = false
       // The server has acknowledged this version. A local failure cannot undo it.
-      try { await persistLocal() }
-      catch { if (current()) saveError.value = dirty.value ? '上次进度已同步，但新位置及本机记录仍待保存，请保持页面打开并重试' : '进度已同步，但本机记录更新失败，请保持页面打开并重试保存'; return false }
+      try { await persistLocal(undefined, true) }
+      catch (e) {
+        if (current()) {
+          saveError.value = e instanceof NewerReadingCheckpoint
+            ? '本机阅读记录已变化或被清理，迟到回执未覆盖该记录。'
+            : dirty.value ? '上次进度已同步，但新位置及本机记录仍待保存，请保持页面打开并重试' : '进度已同步，但本机记录更新失败，请保持页面打开并重试保存'
+        }
+        return false
+      }
       if (!current()) return false
     }
     return true
@@ -269,7 +500,7 @@ function fetchChapter(request: ChapterRequest) {
     cacheError: () => { saveError.value = '章节缓存不可用，离线阅读暂不可用' },
   })
 }
-async function openChapter(i: number, at = 0, options: { refresh?: boolean; onCommitted?: () => void } = {}) {
+async function openChapter(i: number, at = 0, options: { refresh?: boolean } = {}) {
   if (!book.value) return false
   controller.abort(); controller = new AbortController(); const signal = controller.signal, serial = ++generation
   const request = { owner, bookId: bookId.value, context: chapterContext(book.value), index: i, signal, refresh: options.refresh }, total = book.value.total_chapters
@@ -279,14 +510,16 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean; onCo
     const loaded = await fetchChapter(request)
     if (!current()) return false
     content.value = loaded.result; index.value = i; offset.value = Math.min(Math.max(0, at), codePointLength(loaded.result.content)); offline.value = loaded.cached
-    options.onCommitted?.()
     loading.value = false; await restorePosition(current)
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     if (!current()) return false
     restoring.value = false
-    if (!loaded.cached) {
+    if (!loaded.cached && cacheOwnerActive.value && request.bookId === bookId.value &&
+        book.value && chapterContext(book.value) === request.context) {
+      // Prune the committed online chapter's window before its neighbors can stall.
+      void retainWindow(request.owner, request.bookId, i).catch(() => undefined)
       const neighbors = [i + 1, i - 1, i + 2, i - 2].filter(n => n >= 0 && n < total)
-      void preloadChapters(neighbors, signal, index => fetchChapter({ ...request, index, refresh: false })).then(() => { if (current()) return retainWindow(owner, request.bookId, i) }).catch(() => undefined)
+      void preloadChapters(neighbors, signal, index => fetchChapter({ ...request, index, refresh: false }))
     }
     return true
   } catch (e) {
@@ -298,7 +531,7 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean; onCo
   } finally { if (current()) { loading.value = false; restoring.value = false } }
 }
 async function reloadChapter() {
-  if (!book.value || (!content.value && !failedChapter)) return boot(true)
+  if (recovery.value || !baseProgress.value || !book.value || (!content.value && !failedChapter)) return boot(true)
   clearTimeout(timer)
   capture()
   const target = failedChapter ?? { index: index.value, offset: offset.value }
@@ -307,25 +540,53 @@ async function reloadChapter() {
   if (chapterChanged) { dirty.value = true; revision++ }
   await flush()
 }
+function restoreReadableIndex(requested: number, total: number, hasDraft = false) {
+  const known = readableChapterIndices.value
+  if (known.has(requested)) return requested
+  // Without the live full directory, keep legacy range fallback for synced positions,
+  // but never transplant a draft and its character offset to a different chapter.
+  if (!directoryComplete.value) return hasDraft ? requested : Math.min(requested, Math.max(0, total - 1))
+  if (hasDraft) return undefined
+  let last = -1
+  for (const chapter of known) last = Math.max(last, chapter)
+  // Preserve the existing synchronized tail rule; interior gaps require a user choice.
+  return requested > last ? last : undefined
+}
+function askForChapter(base: Model<'Progress'>, draft: boolean, remote?: Model<'Progress'>) {
+  recovery.value = { draft }
+  baseProgress.value = base
+  dirty.value = draft
+  conflict.value = remote
+  loading.value = false
+}
 async function boot(refresh = false) {
+  resetQuickCache()
+  cancelRecoveryTasks()
+  directoryQuery.value = ''
   saveEpoch++; localFault.value = false; saving.value = false; uncertain.value = false; reviewing.value = false
+  localBeforeRemote = undefined; remotePositionWrite = undefined
   bookController.abort(); bookController = new AbortController(); controller.abort()
   const signal = bookController.signal, requestedBook = bookId.value
   function check() { signal.throwIfAborted(); if (!owner || getSession()?.user.id !== owner) throw new DOMException('Aborted', 'AbortError') }
-  loading.value = true; restoring.value = false; offline.value = false; content.value = undefined; error.value = ''; conflict.value = undefined; dirty.value = false; saveError.value = ''
+  booting.value = true; loading.value = true; restoring.value = false; offline.value = false; content.value = undefined; error.value = ''; conflict.value = undefined; dirty.value = false; saveError.value = ''
   book.value = undefined; toc.value = undefined; baseProgress.value = undefined; failedChapter = undefined
+  recovery.value = undefined; liveDirectory.value = false
+  recoveryDraft.value = undefined; recoveryTrusted.value = false
   try {
     check()
-    await config.initialize(owner)
+    await Promise.all([config.initialize(owner), fontAppearance.ready()])
     check()
-    const local = await db.positions.get(bookKey(owner, requestedBook)).catch(() => undefined)
+    const local = await db.positions.get(bookKey(owner, requestedBook)).catch(() => {
+      throw new Error('本机缓存不可用')
+    })
     check()
+    let liveTOC: Model<'ChapterList'> | undefined, liveBook: Model<'Book'> | undefined
     const bootstrap = await loadBookBootstrap(
       { owner, bookId: requestedBook, local, signal },
       {
-        fetchBook: (id, sig) => api.book(id, sig),
+        fetchBook: async (id, sig) => { liveBook = await api.book(id, sig); return liveBook },
         onBookLoaded: metadata => { check(); book.value = metadata },
-        fetchChapters: (id, sig) => api.chapters(id, false, undefined, sig),
+        fetchChapters: async (id, sig) => { liveTOC = await api.chapters(id, false, undefined, sig); return liveTOC },
         fetchProgress: (id, sig) => api.progress(id, sig),
         readCachedBook: (userId, id) => db.books.get(bookKey(userId, id)),
         writeCachedBook: entry => db.books.put(entry),
@@ -335,35 +596,100 @@ async function boot(refresh = false) {
     )
     check()
     book.value = bootstrap.book; toc.value = bootstrap.toc; offline.value = bootstrap.offline
+    liveDirectory.value = liveTOC === bootstrap.toc
     const current = bootstrap.progress
     if (!toc.value.total) throw new Error('目录中没有可读章节，请检查书源或导入内容')
     const restored = reconcileProgress(current, local)
-    baseProgress.value = restored.base; dirty.value = restored.dirty; conflict.value = restored.conflict
-    let earlyPersist: Promise<void> | undefined
-    if (!await openChapter(Math.min(restored.index, Math.max(0, book.value!.total_chapters - 1)), restored.offset, {
+    let confirmedBase = restored.base
+    const initialChapter = restoreReadableIndex(restored.index, book.value.total_chapters, restored.dirty)
+    if (initialChapter === undefined) {
+      if (restored.dirty && liveBook && liveDirectory.value && completeRecoveryCatalog(liveBook, bootstrap.toc, requestedBook) &&
+          restored.conflict && remoteProgressState(restored.base, restored.conflict) === 'advanced' &&
+          !readableChapterIndices.value.has(restored.conflict.chapter_index)) {
+        recoveryDraft.value = { index: restored.index, offset: restored.offset }
+        recoveryTrusted.value = true
+      }
+      return askForChapter(restored.base, restored.dirty, restored.conflict)
+    }
+    const initialOffset = initialChapter !== restored.index ? 0 : restored.offset
+    if (!await openChapter(initialChapter, initialOffset, {
       refresh: refresh && book.value.book_type === 'online',
-      onCommitted: () => { earlyPersist = persistLocal().catch(() => undefined) },
     })) return
     check()
-    if (earlyPersist) await earlyPersist
     if (!restored.dirty && !offline.value && current.char_offset === 0 && current.chapter_ratio > 0) {
       const adjusted = await api.progress(requestedBook, signal)
       check()
-      if (adjusted.version !== baseProgress.value.version) { baseProgress.value = adjusted; await openChapter(Math.min(adjusted.chapter_index, Math.max(0, book.value!.total_chapters - 1)), adjusted.char_offset) }
+      if (adjusted.version !== confirmedBase.version) {
+        const adjustedChapter = restoreReadableIndex(adjusted.chapter_index, bootstrap.book.total_chapters)
+        if (adjustedChapter === undefined) return askForChapter(adjusted, false)
+        if (!await openChapter(adjustedChapter, adjustedChapter === adjusted.chapter_index ? adjusted.char_offset : 0)) return
+        confirmedBase = adjusted
+      }
     }
     check()
+    // Checkpoints can use the restored progress once its chapter has opened successfully.
+    baseProgress.value = confirmedBase; dirty.value = restored.dirty; conflict.value = restored.conflict
     await persistLocal().catch(() => { if (!signal.aborted) saveError.value = '本机缓存不可用' }); if (!signal.aborted && dirty.value && !conflict.value) void flush()
   } catch (e) { if (!signal.aborted && !(e instanceof DOMException && e.name === 'AbortError')) { error.value = errorText(e); loading.value = false } }
+  finally { if (!signal.aborted) booting.value = false }
 }
 async function changeChapter(i: string | number, at = 0) {
-  drawer.value?.close(); capture(); await flush(); if (conflict.value) return
-  const target = Number(i); if (!Number.isInteger(target) || target < 0 || target >= (book.value?.total_chapters ?? 0)) return
-  if (!await openChapter(target, at)) return
+  if (!baseProgress.value || conflict.value) return
+  const target = Number(i)
+  const knownChapter = readableChapterIndices.value.has(target)
+  if (!Number.isSafeInteger(target) || target < 0 ||
+      (!knownChapter && (directoryComplete.value || target >= (book.value?.total_chapters ?? 0)))) return
+  const pending = recovery.value, epoch = saveEpoch
+  if (!pending) { capture(); await flush() }
+  if (epoch !== saveEpoch || conflict.value || getSession()?.user.id !== owner) return
+  drawer.value?.close()
+  if (!await openChapter(target, at) || epoch !== saveEpoch || recovery.value !== pending) return
+  // A reader may preview a valid chapter without discarding a missing unsynced draft.
+  if (pending?.draft) return
+  recovery.value = undefined
   dirty.value = true; revision++; await flush()
 }
-async function keepMine() { if (!conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return; baseProgress.value = conflict.value; conflict.value = undefined; uncertain.value = false; dirty.value = true; revision++; await flush() }
-async function useRemote() { if (!conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return; const remote = conflict.value; conflict.value = undefined; baseProgress.value = remote; dirty.value = false; uncertain.value = false; await openChapter(remote.chapter_index, remote.char_offset); await persistLocal() }
+async function keepMine() {
+  if ((recovery.value?.draft && !recoveryDraftAvailable.value) || !conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
+  const remote = conflict.value, local = recovery.value?.draft ? recoveryDraft.value : localBeforeRemote
+  if (local) {
+    const epoch = saveEpoch, requestedBook = bookId.value, session = getSessionGeneration()
+    if (getSession()?.user.id !== owner || !await openChapter(local.index, local.offset)) return
+    if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value ||
+        session !== getSessionGeneration() || conflict.value !== remote) return
+    localBeforeRemote = undefined
+  }
+  recovery.value = undefined; recoveryDraft.value = undefined; recoveryTrusted.value = false; cancelRecoveryTasks()
+  baseProgress.value = remote; conflict.value = undefined; uncertain.value = false; dirty.value = true; revision++
+  await flush()
+}
+async function useRemote() {
+  if (!remoteChapterAvailable.value || !conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
+  const remote = conflict.value, epoch = saveEpoch, requestedBook = bookId.value, session = getSessionGeneration()
+  const sameReader = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value
+  const current = () => sameReader() && session === getSessionGeneration() && getSession()?.user.id === owner && conflict.value === remote
+  if (remote.book_id !== requestedBook || !current()) return
+  const previousError = saveError.value
+  clearTimeout(timer)
+  if (!recovery.value) localBeforeRemote ??= { index: index.value, offset: offset.value }
+  reviewing.value = true
+  try {
+    if (!await openChapter(remote.chapter_index, remote.char_offset) || !current()) return
+    remotePositionWrite = persistLocal(remote)
+    await remotePositionWrite
+    if (!current()) return
+    baseProgress.value = remote; dirty.value = false; uncertain.value = false
+    conflict.value = undefined; localBeforeRemote = undefined; recovery.value = undefined
+    recoveryDraft.value = undefined; recoveryTrusted.value = false; cancelRecoveryTasks()
+    if (saveError.value === previousError) saveError.value = ''
+  } catch {
+    if (current()) saveError.value = '本机记录更新失败，请保持页面打开并重试选择'
+  } finally {
+    if (sameReader()) { reviewing.value = false; remotePositionWrite = undefined }
+  }
+}
 async function leave() {
+  cancelRecoveryTasks()
   clearTimeout(timer); capture(); bookController.abort(); controller.abort()
   try { await persistLocal() }
   catch { if (dirty.value || uncertain.value) { saveError.value = '本机记录未保存，请先重试保存后再离开'; return false } }
@@ -389,28 +715,51 @@ const stopCheckpoint = watchPageCheckpoint(checkpoint)
 window.addEventListener('online', online)
 onBeforeRouteLeave(leave)
 onBeforeRouteUpdate(leave)
+sessionEvents.addEventListener('change', cacheSessionChanged)
+watch(bookId, () => { resetQuickCache(); directoryQuery.value = '' }, { flush: 'sync' })
 watch(bookId, () => { void boot() }, { immediate: true })
-onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTimeout(timer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
+onBeforeUnmount(() => { sessionEvents.removeEventListener('change', cacheSessionChanged); resetQuickCache() })
+onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; stopCheckpoint(); clearTimeout(timer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
 </script>
 <template>
-  <main class="reader" :data-theme="config.theme" :style="{ '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight }">
+  <main class="reader" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), '--reader-family': fontAppearance.family.value, '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight, '--reader-footer-height': footerHeight ? footerHeight + 'px' : undefined }">
     <header v-show="!immersive" class="reader-header">
       <RouterLink to="/bookshelf" aria-label="返回书架">← 书架</RouterLink>
       <span class="reader-book-title">{{ book?.name ?? '阅读器' }}</span>
       <div class="reader-header-actions">
         <button v-if="canSwitchSource" :disabled="loading || saving" @click="openSwitcher">换源</button>
         <button v-if="book?.book_type === 'online'" :disabled="loading || restoring || !content" @click="openOverride">{{ content?.is_overridden ? '单章覆盖中' : '单章换源' }}</button>
-        <button ref="directoryTrigger" aria-haspopup="dialog" aria-controls="reader-directory" :disabled="!toc" @click="openDirectory">目录</button>
-        <button type="button" class="reader-settings-toggle" :aria-expanded="settingsOpen" aria-controls="reader-settings" :disabled="loading || restoring" @click="settingsOpen = !settingsOpen">设置</button>
+        <button ref="directoryTrigger" aria-haspopup="dialog" aria-controls="reader-directory" :disabled="booting || !toc" @click="openDirectory">目录</button>
+        <button ref="settingsToggle" type="button" class="reader-settings-toggle" :aria-expanded="settingsOpen" aria-controls="reader-settings" :disabled="booting || loading || restoring" @click="toggleSettings()">设置</button>
       </div>
     </header>
     <div class="reader-messages" :class="{ 'without-header': immersive }">
-    <div v-if="conflict" class="reader-conflict" role="alert"><p>服务器当前位于第 {{ conflict.chapter_index + 1 }} 章。请选择要保留的位置。</p><button :disabled="reviewing || saving || loading || restoring" @click="keepMine">保留本机位置</button><button :disabled="reviewing || saving || loading || restoring" @click="useRemote">使用另一端位置</button></div>
+    <div v-if="conflict" class="reader-conflict" role="alert"><p>服务器当前位于第 {{ conflict.chapter_index + 1 }} 章。请选择要保留的位置。</p><button :disabled="reviewing || saving || loading || restoring || (recovery?.draft && !recoveryDraftAvailable)" @click="keepMine">保留本机位置</button><button :disabled="reviewing || saving || loading || restoring || !remoteChapterAvailable" @click="useRemote">使用另一端位置</button></div>
+    <p v-if="recovery && !doubleMissingConflict" class="reader-notice" role="status">
+      原章节不在当前目录中。{{ conflict ? '请从目录选择可读章节前，先处理阅读进度冲突；原草稿未改动。' : recovery.draft ? '请从目录选择可读章节预览；原草稿不会被覆盖或同步。' : '请从目录选择可读章节；选择前不会改动原进度。' }}
+      <button type="button" @click="openDirectory">打开目录</button>
+    </p>
+    <div v-if="doubleMissingConflict" class="reader-notice">
+      <p role="status">两端原章节都不在当前目录。本机草稿和冲突将保留；预览不保存阅读进度。</p>
+      <button type="button" :disabled="previewOpen" @click="startPreview">只读预览</button>
+      <button type="button" :disabled="recheckBusy" @click="recheckMissingConflict">重新核对</button>
+    </div>
+    <p v-if="recheckMessage" class="reader-notice" role="status">{{ recheckMessage }}</p>
     <p v-if="uncertain && !conflict" class="reader-notice" role="status">保存结果待确认 <button :disabled="reviewing || saving || loading || restoring" @click="reviewProgress">{{ reviewing ? '正在核对…' : '核对服务器进度' }}</button></p>
     <p v-if="cacheNotice" class="reader-notice" role="status">{{ cacheNotice }} <button type="button" @click="cacheNotice = ''">知道了</button></p>
     <p v-if="saveError" class="reader-notice" role="status">{{ saveError }}</p>
     <p v-if="config.error" class="reader-notice" role="status">{{ config.error }} <button :disabled="config.loading || config.saving" @click="config.retry">重试设置同步</button></p>
     </div>
+    <section v-if="previewOpen && doubleMissingConflict" class="conflict-preview reader-notice" aria-label="只读章节预览">
+      <h2>只读章节预览</h2>
+      <p>请选择可读章节。这里的阅读位置不会记入本机或服务器。</p>
+      <button type="button" @click="closePreview">关闭预览</button>
+      <VirtualList :style="{ height: 'min(24vh, 12rem)' }" :items="previewRows" :selected="previewIndex" label="预览可读章节" @select="previewChapter" />
+      <p v-if="previewLoading" role="status">正在载入预览…</p>
+      <p v-if="previewError" role="alert">{{ previewError }} <button v-if="previewIndex != null" type="button" @click="previewChapter(previewIndex)">重试预览</button></p>
+      <h3 v-if="previewContent">{{ previewContent.chapter.title }}</h3>
+      <pre v-if="previewContent">{{ previewContent.content }}</pre>
+    </section>
     <section ref="viewport" class="reader-viewport" :aria-busy="loading || restoring" aria-label="章节阅读区" tabindex="0" @scroll="scroll" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @click="toggleToolbar">
       <div v-if="loading" class="reader-state" role="status">正在翻开这一页…</div>
       <div v-else-if="error" class="reader-state" role="alert">
@@ -421,12 +770,13 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
         </div>
         <RouterLink to="/bookshelf">返回书架</RouterLink>
       </div>
-      <article ref="article" v-show="!loading && !error" class="reader-article"><span class="reader-kicker">{{ offline ? '离线缓存' : '正文' }} · 第 {{ index + 1 }} 章<template v-if="content?.is_overridden"> · 已单章换源</template></span><h1>{{ title }}</h1><div ref="body" class="chapter-body"><p v-for="(para, i) in paragraphs" :key="i + ':' + para.start" class="chapter-paragraph" :data-start="para.start">{{ para.text }}</p></div><p class="chapter-end">本章完</p></article>
+      <article ref="article" v-show="!loading && !error && (!recovery || content)" class="reader-article"><span class="reader-kicker">{{ offline ? '离线缓存' : '正文' }} · 第 {{ index + 1 }} 章<template v-if="content?.is_overridden"> · 已单章换源</template></span><h1>{{ title }}</h1><div ref="body" class="chapter-body"><p v-for="(para, i) in paragraphs" :key="i + ':' + para.start" class="chapter-paragraph" :data-start="para.start">{{ para.text }}</p></div><p class="chapter-end">本章完</p></article>
     </section>
     <p v-if="immersive" class="reader-chapter-mark" aria-hidden="true">{{ title }}</p>
-    <section v-if="settingsOpen && !immersive" id="reader-settings" class="reader-settings" aria-label="阅读设置">
-      <div class="reader-settings-head"><h2>阅读设置</h2><button type="button" @click="settingsOpen = false">完成</button></div>
-      <div class="reader-settings-grid">
+    <section v-if="settingsOpen && !immersive" id="reader-settings" class="reader-settings" aria-label="阅读设置" @keydown.esc.stop.prevent="toggleSettings(false)">
+      <div class="reader-settings-head"><h2>阅读设置</h2><button ref="settingsClose" type="button" @click="toggleSettings(false)">完成</button></div>
+      <div class="reader-settings-scroll"><div class="reader-settings-grid">
+        <section class="reader-setting-card" aria-label="排版"><h3>排版</h3>
         <div class="reader-setting-group">
           <span class="reader-setting-label">字号 {{ config.fontSize }}px</span>
           <div class="reader-setting-actions">
@@ -441,60 +791,71 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
             <button :disabled="loading || restoring || lineHeight >= 2.4" @click="changeLineHeight(0.1)">行距＋</button>
           </div>
         </div>
+        </section>
+        <section class="reader-setting-card" aria-label="主题与字体"><h3>主题与字体</h3>
         <div class="reader-setting-group">
           <span class="reader-setting-label">主题</span>
           <div class="reader-setting-actions">
-            <select :value="config.theme" :disabled="config.loading || loading || restoring" aria-label="阅读主题" @change="changeAppearance(() => config.setTheme(($event.target as HTMLSelectElement).value))"><option value="day">日间</option><option value="night">夜间</option><option value="paper">羊皮纸</option><option value="green">护眼</option></select>
+            <select :value="config.theme" :disabled="config.loading || loading || restoring" aria-label="阅读主题" @change="changeAppearance(() => config.setTheme(($event.target as HTMLSelectElement).value))"><option value="day">日间</option><option value="night">夜间</option><option value="paper">羊皮纸</option><option value="green">护眼</option><option value="scroll">书卷</option></select>
           </div>
         </div>
+        <ReaderFontPicker :appearance="fontAppearance" :disabled="config.loading || loading || restoring" />
+        </section>
+        <section class="reader-setting-card" aria-label="书签与进度"><h3>书签与进度</h3>
         <div class="reader-setting-group">
-          <span class="reader-setting-label">书签与进度</span>
           <div class="reader-setting-actions">
             <button v-if="book?.book_type === 'online'" type="button" :disabled="loading || restoring || !content || !!error" @click="reloadChapter">刷新本章</button>
             <button ref="bookmarkTrigger" :disabled="loading || restoring || !book" @click="openBookmarks">书签</button>
             <button :disabled="loading || restoring || saving || reviewing" @click="capture(); flush(true)">保存进度</button>
           </div>
         </div>
-        <div class="reader-setting-group">
+        <div v-if="canQuickCache" class="reader-setting-group">
           <span class="reader-setting-label">缓存章节</span>
           <div class="reader-setting-actions">
-            <button :disabled="!book || loading || restoring" @click="cacheChapters(15)">15 章</button>
-            <button :disabled="!book || loading || restoring" @click="cacheChapters(50)">50 章</button>
-            <button :disabled="!book || loading || restoring" @click="cacheChapters(100)">100 章</button>
+            <button :disabled="loading || restoring || cachePending(15)" @click="cacheChapters(15)">15 章</button>
+            <button :disabled="loading || restoring || cachePending(50)" @click="cacheChapters(50)">50 章</button>
+            <button :disabled="loading || restoring || cachePending(100)" @click="cacheChapters(100)">100 章</button>
           </div>
         </div>
-      </div>
+        </section>
+      </div></div>
     </section>
-    <footer v-show="!immersive || atChapterBottom" class="reader-footer">
-      <div class="reader-chapter-track" role="progressbar" aria-label="本章阅读进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="scrollPercent"><span :style="{ width: scrollPercent + '%' }" /></div>
+    <footer ref="readerFooter" v-show="!immersive || atChapterBottom" class="reader-footer">
+      <div v-if="chapterProgressVisible" class="reader-chapter-track" role="progressbar" aria-label="本章阅读进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="scrollPercent"><span :style="{ width: scrollPercent + '%' }" /></div>
       <div class="reader-nav">
-        <button class="reader-nav-button" :disabled="loading || restoring || !content || content.prev_chapter_index == null" @click="changeChapter(content!.prev_chapter_index!)">上一章</button>
-        <span class="reader-progress">阅读进度 {{ scrollPercent }}%</span>
-        <button class="reader-nav-button" :disabled="loading || restoring || !content || content.next_chapter_index == null" @click="changeChapter(content!.next_chapter_index!)">下一章</button>
+        <button class="reader-nav-button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.prev_chapter_index == null" @click="changeChapter(content!.prev_chapter_index!)">上一章</button>
+        <span v-if="chapterProgressVisible" class="reader-progress">阅读进度 {{ scrollPercent }}%</span><span v-else class="reader-progress">阅读进度暂不可用</span>
+        <button class="reader-nav-button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.next_chapter_index == null" @click="changeChapter(content!.next_chapter_index!)">下一章</button>
       </div>
       <span class="reader-status" role="status">{{ status }}</span>
     </footer>
-    <SourceSwitcher ref="switcher" :book-id="bookId" :active-source="book?.active_source_id" :book-name="book?.name" :book-author="book?.author" :active-latest-chapter="book?.latest_chapter_title" :active-total-chapters="book?.total_chapters" @switched="switched" />
-    <BookmarksPanel ref="bookmarks" :book-id="bookId" :total="book?.total_chapters ?? 0" @navigate="visitBookmark" />
+    <SourceSwitcher ref="switcher" :book-id="bookId" :active-source="book?.active_source_id" :active-book-url="book?.active_book_url" :book-name="book?.name" :book-author="book?.author" :active-latest-chapter="book?.latest_chapter_title" :active-total-chapters="book?.total_chapters" @switched="switched" />
+    <BookmarksPanel ref="bookmarks" :book-id="bookId" :total="book?.total_chapters ?? 0" :readable-indices="readableChapterIndices" :directory-complete="directoryComplete" @navigate="visitBookmark" />
     <ChapterOverrideDialog ref="overrideDialog" :book-id="bookId" :chapter-index="index" :chapter-title="title" :is-overridden="Boolean(content?.is_overridden)" @updated="overrideUpdated" />
     <dialog id="reader-directory" ref="drawer" class="toc-dialog" aria-labelledby="toc-title" @close="onDirectoryClose">
       <div class="toc-heading"><h2 id="toc-title">章节目录</h2><button type="button" autofocus @click="drawer?.close()">关闭</button></div>
-      <input v-model="directoryQuery" class="toc-search" type="search" aria-label="搜索章节" placeholder="按章节名称搜索">
+      <div class="toc-search-row">
+        <input v-model="directoryQuery" class="toc-search" type="search" aria-label="搜索章节" placeholder="按章节名称搜索">
+        <button v-if="directoryQuery" type="button" class="toc-clear" @click="clearDirectoryQuery">清空</button>
+      </div>
+      <p class="toc-count" role="status">{{ directoryUnavailable ? `目录暂不可用，已知共 ${toc?.total} 章` : directoryQuery.trim() ? `匹配 ${matchedChapterCount} / ${readableChapterCount} 章` : `共 ${readableChapterCount} 章` }}{{ offline ? '（离线模式：仅搜索当前已加载目录）' : '' }}</p>
+      <p v-if="conflict" role="status">请先处理阅读进度冲突，再切换章节。</p>
       <div class="toc-actions">
         <button type="button" @click="directoryNewestFirst = !directoryNewestFirst">{{ directoryNewestFirst ? '倒序' : '正序' }}</button>
         <button type="button" @click="locateCurrentChapter">定位当前</button>
       </div>
       <VirtualList v-if="entries.length" ref="directory" :items="entries" :selected="index" label="章节目录列表" @select="changeChapter" />
-      <p v-else role="status">没有匹配的章节</p>
+      <p v-else role="status">{{ directoryUnavailable ? '当前正文仍可阅读，联网后可重新打开书籍查看目录。' : '没有匹配的章节' }}</p>
     </dialog>
   </main>
 </template>
 <style scoped>
+.conflict-preview { max-height: 64vh; overflow: auto; }.conflict-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
 .reader { --reader-bg: rgb(246, 241, 231); --reader-ink: #423c30; --reader-muted: #8b816d; background: var(--reader-bg); color: var(--reader-ink); height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
 .reader[data-theme=day] { --reader-bg: #fbfbf7; --reader-ink: #303930; --reader-muted: #7c897c; }.reader[data-theme=night] { --reader-bg: #1d2422; --reader-ink: #c6cfc7; --reader-muted: #849187; }.reader[data-theme=green] { --reader-bg: #dce8d8; --reader-ink: #334831; --reader-muted: #778d72; }.reader[data-theme=paper] { --reader-bg: rgb(246, 241, 231); --reader-ink: #423c30; --reader-muted: #8b816d; }
 .reader button,.reader select { background: transparent; color: inherit; border: 1px solid #8884; border-radius: 5px; padding: 7px 12px; cursor: pointer; font-size: 12px; }.reader button:disabled { opacity: .35; cursor: default; }.reader-header { display: flex; justify-content: space-between; align-items: center; gap: 20px; height: 64px; flex-shrink: 0; padding: 0 32px; border-bottom: 1px solid #8882; font-size: 13px; }.reader-header button,.reader-header a { flex-shrink: 0; white-space: nowrap; }.reader-header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.reader-viewport { overflow-y: auto; flex: 1; min-height: 0; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; scroll-behavior: auto; }
 .reader { overscroll-behavior-y: contain; }
-.immersive-restore { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); z-index: 20; background: var(--reader-bg); opacity: .9; }.cache-picker { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; font-size: 12px; }.reader-progress { color: var(--reader-muted); font-size: 12px; white-space: nowrap; }.reader-article { width: min(100%, 800px); padding: 54px 42px 70px; margin: auto; }.reader-kicker { color: var(--reader-muted); font-size: 11px; letter-spacing: 2px; }.reader h1 { font-size: 29px; line-height: 1.5; margin: 20px 0 42px; }.chapter-body { font-family: 'Noto Serif SC','Songti SC',SimSun,serif; font-size: var(--reader-size); line-height: var(--reader-line-height, 1.7); overflow-wrap: anywhere; word-break: normal; margin: 0; }.chapter-paragraph { text-indent: 2em; margin: 0 0 0.9em; }.chapter-paragraph:last-child { margin-bottom: 0; }.chapter-end { text-align: center; font-size: 12px; color: var(--reader-muted); padding: 40px; }.reader-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 14px 28px; border-top: 1px solid #8882; flex-shrink: 0; font-size: 10px; }.reader-options,.reader-nav { display: flex; align-items: center; gap: 8px; }.reader-options label { display: flex; align-items: center; gap: 8px; }.reader-nav { margin: auto; }.reader-status { color: var(--reader-muted); }.reader-state { text-align: center; padding: 90px 24px; }.reader-state a { display: block; margin: 20px; }.reader-notice,.reader-conflict { padding: 12px 24px; margin: 0; font-size: 12px; background: #b9842720; }.reader-conflict p { margin: 0 0 8px; }.reader-conflict button { margin-right: 12px; }.toc-dialog { width: min(520px,95vw); border: 1px solid #8884; border-radius: 10px; color: var(--reader-ink); background: var(--reader-bg); padding: 18px; }.toc-dialog::backdrop { background: #10282077; }.toc-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }.toc-heading h2 { font-size: 18px; font-weight: 500; }
+.immersive-restore { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); z-index: 20; background: var(--reader-bg); opacity: .9; }.cache-picker { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; font-size: 12px; }.reader-progress { color: var(--reader-muted); font-size: 12px; white-space: nowrap; }.reader-article { width: min(100%, 800px); padding: 54px 42px 70px; margin: auto; }.reader-kicker { color: var(--reader-muted); font-size: 11px; letter-spacing: 2px; }.reader h1 { font-family: var(--reader-family, system-ui); font-size: 29px; line-height: 1.5; margin: 20px 0 42px; }.chapter-body { font-family: var(--reader-family, system-ui); font-size: var(--reader-size); line-height: var(--reader-line-height, 1.7); overflow-wrap: anywhere; word-break: normal; margin: 0; }.chapter-paragraph { text-indent: 2em; margin: 0 0 0.9em; }.chapter-paragraph:last-child { margin-bottom: 0; }.chapter-end { text-align: center; font-size: 12px; color: var(--reader-muted); padding: 40px; }.reader-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 14px 28px; border-top: 1px solid #8882; flex-shrink: 0; font-size: 10px; }.reader-options,.reader-nav { display: flex; align-items: center; gap: 8px; }.reader-options label { display: flex; align-items: center; gap: 8px; }.reader-nav { margin: auto; }.reader-status { color: var(--reader-muted); }.reader-state { text-align: center; padding: 90px 24px; }.reader-state a { display: block; margin: 20px; }.reader-notice,.reader-conflict { padding: 12px 24px; margin: 0; font-size: 12px; background: #b9842720; }.reader-conflict p { margin: 0 0 8px; }.reader-conflict button { margin-right: 12px; }.toc-dialog { width: min(520px,95vw); border: 1px solid #8884; border-radius: 10px; color: var(--reader-ink); background: var(--reader-bg); padding: 18px; }.toc-dialog::backdrop { background: #10282077; }.toc-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }.toc-heading h2 { font-size: 18px; font-weight: 500; }
 @media(max-width:650px) { .reader-header { height: 54px; padding: 0 18px; }.reader-article { padding: 32px 22px 50px; }.reader-footer { padding: 10px 14px max(10px,env(safe-area-inset-bottom)); gap: 10px; }.reader-nav { margin: auto; }.reader-status { width: 1px; height: 1px; text-align: left; }.reader h1 { font-size: 25px; margin-bottom: 28px; } }
 .reader { color-scheme: light; }
 .reader[data-theme=night] { color-scheme: dark; }
@@ -503,7 +864,10 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
 .reader-header span { min-width: 0; flex: 1; }
 .reader-article { padding-inline: max(22px, env(safe-area-inset-left)) max(22px, env(safe-area-inset-right)); }
 .reader-footer { padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); padding-bottom: max(14px, env(safe-area-inset-bottom)); }
-.toc-search { width: 100%; padding: 8px 14px; border: 1px solid #8886; border-radius: 999px; font-size: 16px; background: var(--reader-bg); color: var(--reader-ink); }
+.toc-search-row { display: flex; align-items: center; gap: 8px; }
+.toc-search { flex: 1 1 auto; min-width: 0; width: 100%; padding: 8px 14px; border: 1px solid #8886; border-radius: 999px; font-size: 16px; background: var(--reader-bg); color: var(--reader-ink); }
+.toc-clear { flex-shrink: 0; white-space: nowrap; }
+.toc-count { margin: 8px 0 4px; font-size: 12px; color: var(--reader-muted); }
 .toc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .reader-error-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .reader .reader-error-switch { border-color: currentColor; font-weight: 600; }
@@ -527,10 +891,15 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
 .reader-theme-picker { display: inline-flex; align-items: center; gap: 6px; }
 .reader-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .reader-chapter-mark { position: fixed; top: max(10px, env(safe-area-inset-top)); left: max(14px, env(safe-area-inset-left)); z-index: 15; max-width: 55vw; margin: 0; padding: 2px 0; font-size: 12px; letter-spacing: 1px; color: var(--reader-ink); opacity: .38; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reader-settings { display: flex; flex-direction: column; gap: 10px; flex-shrink: 0; max-height: 45dvh; overflow-y: auto; overscroll-behavior: contain; padding: 12px max(16px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-bottom)); border-top: 1px solid #8882; background: var(--reader-bg); font-size: 12px; }
-.reader-settings-head { display: flex; align-items: center; justify-content: space-between; }
-.reader-settings-head h2 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 1px; }
-.reader-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px 18px; }
+.reader-settings { display: flex; flex-direction: column; max-block-size: min(60dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(12px, env(safe-area-inset-top)))); overflow: hidden; border: 1px solid #8884; border-radius: 16px 16px 0 0; background: var(--reader-bg); font-size: 14px; }
+.reader-settings-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; padding: 6px max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left)); border-bottom: 1px solid #8882; }
+.reader-settings-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+.reader-settings-scroll { min-height: 0; overflow: auto; overscroll-behavior-y: contain; padding: 10px max(14px, env(safe-area-inset-right)) 12px max(14px, env(safe-area-inset-left)); }
+.reader-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; align-items: start; }
+.reader-setting-card { min-width: 0; display: grid; gap: 8px; border-radius: 8px; background: #8881; padding: 12px; }
+.reader-setting-card h3 { font-size: 14px; margin: 0; }
+.reader-settings :deep(button), .reader-settings :deep(select), .reader-header-actions button, .reader-nav-button { box-sizing: border-box; min-width: 44px; min-height: 44px; }
+@media (max-height: 450px) and (orientation: landscape) { .reader-settings { max-block-size: min(70dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(8px, env(safe-area-inset-top)))); } }
 .reader-setting-group { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .reader-setting-label { color: var(--reader-muted); white-space: nowrap; }
 .reader-setting-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
@@ -545,7 +914,7 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
 }
 .reader-header { top: 0; }
 .reader-footer { bottom: 0; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
-.reader-settings { bottom: calc(84px + env(safe-area-inset-bottom)); z-index: 21; }
+.reader-settings { bottom: var(--reader-footer-height, calc(90px + env(safe-area-inset-bottom))); z-index: 21; width: min(100%, 830px); box-sizing: border-box; margin-inline: auto; }
 .reader-messages { top: calc(64px + env(safe-area-inset-top)); }
 .reader-messages.without-header { top: env(safe-area-inset-top); }
 .reader-viewport {
@@ -553,7 +922,7 @@ onBeforeUnmount(() => { disposed = true; saveEpoch++; stopCheckpoint(); clearTim
   box-sizing: border-box;
   height: 100dvh;
   overflow-y: auto;
-  padding-bottom: calc(84px + env(safe-area-inset-bottom));
+  padding-bottom: var(--reader-footer-height, calc(84px + env(safe-area-inset-bottom)));
 }
 .reader-article { padding-top: calc(80px + env(safe-area-inset-top)); padding-bottom: 0; }
 @media (max-width: 650px) {

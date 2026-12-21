@@ -18,7 +18,7 @@ var ErrNoMatchingSource = errors.New("service: no matching source")
 
 // OverrideService 编排单章源覆盖（Upsert / 幂等删除）。
 type OverrideService struct {
-	pool      *pgxpool.Pool
+	pool      transactionPool
 	books     *repository.BookRepository
 	sources   *repository.SourceRepository
 	overrides *repository.OverrideRepository
@@ -79,6 +79,9 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 		if !got.Enabled {
 			return nil, nil, "", fmt.Errorf("%w: source disabled", repository.ErrInvalidArgument)
 		}
+		if got.BookSourceType == 3 {
+			return nil, nil, "", fmt.Errorf("%w: local sources do not support chapter overrides", repository.ErrInvalidArgument)
+		}
 		src = got
 	} else {
 		matched, err := s.matchByHost(ctx, userID, chapterURL)
@@ -86,6 +89,13 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 			return nil, nil, "", err
 		}
 		src = matched
+	}
+
+	// Refuse a missing catalogue position before requesting remote content.
+	// Revalidate against the locked catalogue again before storing the override.
+	chapters := repository.NewChapterRepository()
+	if err := validateOverridePosition(ctx, chapters, s.pool, userID, bookID, book.ActiveSourceID, chapterIndex); err != nil {
+		return nil, nil, "", err
 	}
 
 	var preview string
@@ -105,10 +115,17 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := repository.NewChapterRepository().LockTOCSource(ctx, tx, userID, src.ID, src.Version); err != nil {
+	if err := chapters.LockTOCSource(ctx, tx, userID, src.ID, src.Version); err != nil {
 		return nil, nil, "", err
 	}
 	if err := s.books.Lock(ctx, tx, userID, bookID); err != nil {
+		return nil, nil, "", err
+	}
+	current, err := s.books.Get(ctx, tx, userID, bookID)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if err := validateOverridePosition(ctx, chapters, tx, userID, bookID, current.ActiveSourceID, chapterIndex); err != nil {
 		return nil, nil, "", err
 	}
 	ov := &repository.ChapterSourceOverride{
@@ -129,6 +146,20 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 		writeCache(ctx)
 	}
 	return ov, src, preview, nil
+}
+
+func validateOverridePosition(ctx context.Context, chapters *repository.ChapterRepository, q repository.Querier, userID, bookID uuid.UUID, activeSourceID *uuid.UUID, chapterIndex int32) error {
+	if activeSourceID == nil {
+		return fmt.Errorf("%w: book has no active catalogue", repository.ErrInvalidArgument)
+	}
+	chapter, err := chapters.GetByIndex(ctx, q, userID, bookID, *activeSourceID, chapterIndex)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return err
+	}
+	if chapter == nil || chapter.IsVolume {
+		return fmt.Errorf("%w: chapter_index is outside the active catalogue", repository.ErrInvalidArgument)
+	}
+	return nil
 }
 
 func truncatePreviewRunes(s string, maxRunes int) string {

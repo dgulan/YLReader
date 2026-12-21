@@ -1,145 +1,271 @@
-import type { components } from './schema'
-import { withDeadline } from './deadline'
-export type Model<K extends keyof components['schemas']> = components['schemas'][K]
-type Session = Model<'TokensResponse'>
-const sessionKey = 'yreader-session'
-const uncertainOwnerKey = 'yreader-refresh-uncertain-owner'
+import type { components } from './schemaV2'
+import type { components as Legacy } from './schema'
+import { BrowserSessionV2, BrowserSessionError, clearLegacyBrowserCredentialKeys, type BrowserAccountV2 } from './browserSessionV2'
+// Legacy TokensResponse is retained solely as a type for historical test fixtures. Never read it at runtime.
+export type Model<K extends keyof components['schemas'] | 'TokensResponse'> = K extends keyof components['schemas'] ? components['schemas'][K] : Legacy['schemas']['TokensResponse']
 export const sessionEvents = new EventTarget()
-export function getSession(): Session | null {
-  try { const value = sessionStorage.getItem(sessionKey); const parsed = value ? JSON.parse(value) as Partial<Session> : null; return parsed && typeof parsed.access_token === 'string' && typeof parsed.refresh_token === 'string' && typeof parsed.user?.id === 'string' ? parsed as Session : null } catch { return null }
-}
-export function setSession(value: Session | null) {
-  if (value) sessionStorage.setItem(sessionKey, JSON.stringify(value)); else sessionStorage.removeItem(sessionKey)
-  sessionStorage.removeItem(uncertainOwnerKey)
-  uncertainRefresh = undefined
-  sessionEvents.dispatchEvent(new Event('change'))
-}
+const changeKey = 'ylreader-v2-session-change'
+function browserStorage(): Storage | undefined { try { return typeof window==='undefined' ? undefined : window.sessionStorage } catch { return undefined } }
+function announce() { try { localStorage.setItem(changeKey, String(Date.now())+':'+Math.random()) } catch { /* Server owner and session fences still enforce writes. */ } }
+const browser = new BrowserSessionV2((...args)=>fetch(...args),()=>sessionEvents.dispatchEvent(new Event('change')),import.meta.env.MODE!=='test',announce,browserStorage())
+export function getSessionGeneration() { return browser.snapshot().generation }
+export function getSession() { const {user}=browser.snapshot(); return user ? {user} : null }
+export function sessionSnapshot() { return browser.snapshot() }
+export function setSession(value: {user: BrowserAccountV2 & {token_version?: number}; access_token?: string; refresh_token?: string; token_type?: string; expires_in?: number} | null) { browser.fixture(value?.user ?? null,value?.access_token ?? null) }
 export class ApiError extends Error {
   constructor(public status: number, public code: string, public data: unknown) { super(code) }
 }
-let refreshing: { token: string; task: Promise<void> } | undefined
-let uncertainRefresh: string | undefined
-async function refresh() {
-  const prior = getSession()
-  if (!prior) throw new ApiError(401, 'unauthorized', null)
-  let persistedUncertainty = false
-  try { persistedUncertainty = sessionStorage.getItem(uncertainOwnerKey) === prior.user.id } catch { /* Runtime latch still fails closed. */ }
-  if (uncertainRefresh === prior.refresh_token || persistedUncertainty) throw new ApiError(503, 'session_refresh_uncertain', null)
-  if (!refreshing || refreshing.token !== prior.refresh_token) {
-    const entry = { token: prior.refresh_token, task: Promise.resolve() }
-    entry.task = (async () => {
-      if (!prior) throw new ApiError(401, 'unauthorized', null)
-      const next = await withDeadline(async signal => {
-        const r = await fetch('/api/v1/auth/refresh', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: prior.refresh_token }) })
-        signal.throwIfAborted()
-        if (getSession()?.refresh_token !== prior.refresh_token) return undefined
-        if (!r.ok) {
-          if (r.status === 401) setSession(null)
-          throw new ApiError(r.status, 'session_refresh_failed', null)
-        }
-        const value = await r.json() as Session
-        signal.throwIfAborted()
-        if (!value?.access_token || !value.refresh_token || value.user?.id !== prior.user.id) throw new Error('invalid refresh response')
-        return value
-      })
-      if (!next) return
-      if (getSession()?.refresh_token === prior.refresh_token) setSession(next)
-    })().catch(error => {
-      if (getSession()?.refresh_token !== prior.refresh_token) return
-      if (!(error instanceof ApiError && error.status >= 400 && error.status < 500)) {
-        uncertainRefresh = prior.refresh_token
-        try { sessionStorage.setItem(uncertainOwnerKey, prior.user.id) } catch { /* No extra credential is persisted. */ }
-        throw new ApiError(503, 'session_refresh_uncertain', null)
-      }
-      throw error
-    }).finally(() => { if (refreshing === entry) refreshing = undefined })
-    refreshing = entry
-  }
-  await refreshing.task
+async function browserOp<T>(fn:()=>Promise<T>):Promise<T> {
+  try { return await fn() } catch(e) { if(e instanceof BrowserSessionError) throw new ApiError(e.status,e.message,null); throw e }
 }
-async function requestResponse(path: string, options: RequestInit, retry: boolean): Promise<Response> {
-	path = path.trim()
-	const pathname = path.split(/[?#]/, 1)[0]!
+export const loginSession = (u:string,p:string,remember=false)=>browserOp(()=>browser.login(u,p,remember))
+export const changePasswordSession = (current:string,next:string)=>browserOp(()=>browser.changePassword(current,next))
+export const renameSession = (current:string,next:string)=>browserOp(()=>browser.rename(current,next))
+export const currentProfile = (signal?:AbortSignal)=>browserOp(()=>browser.profile(signal))
+export const restoreSession = ()=>browserOp(()=>browser.restore())
+export const logoutSession = ()=>browserOp(()=>browser.logout())
+export const listDevices = (after?:string)=>browserOp(()=>browser.devices(after))
+export const revokeDevice = (id?:string)=>browserOp(()=>browser.revokeDevice(id))
+export function startSessionLifecycle() {
+  try { clearLegacyBrowserCredentialKeys(sessionStorage); clearLegacyBrowserCredentialKeys(localStorage) } catch { /* No legacy credentials are ever read. */ }
+  const resync=()=>{ if(sessionSnapshot().state!=='logout-unconfirmed') void restoreSession().catch(()=>{}) }
+  window.addEventListener('storage',e=>{if(e.key!==changeKey)return; browser.invalidate();resync()})
+  window.addEventListener('pagehide',()=>{ if(sessionSnapshot().state==='signed-in') browser.invalidate() })
+  window.addEventListener('pageshow',e=>{if(e.persisted)resync()})
+  window.addEventListener('online',resync)
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')resync()})
+  return resync()
+}
+function assertSessionGeneration(generation: number) {
+  if (generation !== getSessionGeneration()) throw new ApiError(409, 'stale_session_projection', null)
+}
+async function requestResponse(path: string, options: RequestInit, _retry: boolean, generation = getSessionGeneration()): Promise<Response> {
   options.signal?.throwIfAborted()
-  const before = getSession()
-  const headers = new Headers(options.headers)
-  if (before) headers.set('Authorization', `Bearer ${before.access_token}`)
-  const r = await fetch(`/api/v1${path}`, { ...options, headers })
+  const r = await browserOp(()=>browser.productRequest(path,options))
   options.signal?.throwIfAborted()
-  if (r.status === 401 && before && retry && !['/auth/login', '/auth/refresh', '/auth/logout'].includes(pathname)) {
-    if (getSession()?.user.id !== before.user.id) throw new ApiError(401, 'unauthorized', null)
-    if (getSession()?.access_token === before.access_token) await refresh()
-    if (getSession()?.user.id !== before.user.id) throw new ApiError(401, 'unauthorized', null)
-    return requestResponse(path, options, false)
-  }
   if (!r.ok) {
     let data: { error?: { code?: string } } | null = null
-    try { data = await r.json() } catch { /* A proxy may return a non-JSON error. */ }
+    try { data=await r.json() } catch { /* response may not be JSON */ }
     options.signal?.throwIfAborted()
-    if (r.status === 401 && before && getSession()?.access_token === before.access_token && pathname !== '/auth/login') setSession(null)
-    throw new ApiError(r.status, data?.error?.code ?? `http_${r.status}`, data)
+    throw new ApiError(r.status,data?.error?.code ?? ('http_'+r.status),data)
   }
+  assertSessionGeneration(generation)
   return r
 }
-export async function request<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
-  const r = await requestResponse(path, options, retry)
-  if (r.status === 204) return undefined as T
-  const data = await r.json() as T
-  options.signal?.throwIfAborted()
+async function parseJsonResponse<T>(response: Response, signal?: AbortSignal): Promise<T> {
+  let data: T
+  try {
+    data = await response.json() as T
+  } catch {
+    signal?.throwIfAborted()
+    throw new ApiError(response.status, 'invalid_json', null)
+  }
+  signal?.throwIfAborted()
   return data
 }
+export async function request<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
+  const generation = getSessionGeneration()
+  const authenticated = Boolean(getSession())
+  const response = await requestResponse(path, options, retry, generation)
+  if (authenticated) assertSessionGeneration(generation)
+  if (response.status === 204) return undefined as T
+  const data = await parseJsonResponse<T>(response, options.signal ?? undefined)
+  if (authenticated) assertSessionGeneration(generation)
+  return data
+}
+const originalDocuments = new WeakMap<object, string>()
+
+export function originalJsonDocument(value: object): string | undefined {
+  return originalDocuments.get(value)
+}
+
+// Retain the validated response for export without passing its numbers
+// through a second JavaScript JSON encoding.
+export async function requestJsonDocument<T extends object>(path: string, options: RequestInit = {}): Promise<T> {
+  const generation = getSessionGeneration()
+  const authenticated = Boolean(getSession())
+  const response = await requestResponse(path, options, true, generation)
+  if (authenticated) assertSessionGeneration(generation)
+  let raw: string, data: T
+  try {
+    raw = await response.text()
+    data = JSON.parse(raw) as T
+  } catch {
+    options.signal?.throwIfAborted()
+    if (authenticated) assertSessionGeneration(generation)
+    throw new ApiError(response.status, 'invalid_json', null)
+  }
+  options.signal?.throwIfAborted()
+  if (authenticated) assertSessionGeneration(generation)
+  if (typeof data === 'object' && data !== null) originalDocuments.set(data, raw)
+  return data
+}
+
 type SearchEvent =
   | { type: 'group'; group: Model<'SearchGroup'> }
   | { type: 'probe'; searched: number }
   | { type: 'done'; result: Model<'SearchResponse'> }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isSearchCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isSearchBook(value: unknown): boolean {
+  return isRecord(value)
+    && typeof value.source_id === 'string'
+    && typeof value.book_url === 'string'
+    && typeof value.name === 'string'
+    && (value.author == null || typeof value.author === 'string')
+    && (value.latest_chapter == null || typeof value.latest_chapter === 'string')
+    && (value.toc_url == null || typeof value.toc_url === 'string')
+}
+
+function isSearchGroup(value: unknown): value is Model<'SearchGroup'> {
+  return isRecord(value)
+    && typeof value.source_id === 'string'
+    && typeof value.source_name === 'string'
+    && (value.elapsed_ms === undefined || isSearchCount(value.elapsed_ms))
+    && Array.isArray(value.items)
+    && value.items.every(isSearchBook)
+}
+
+function isSearchFailure(value: unknown): boolean {
+  return isRecord(value)
+    && typeof value.source_id === 'string'
+    && typeof value.code === 'string'
+    && typeof value.message === 'string'
+}
+
+function isSearchResult(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.keyword !== 'string' || !isSearchCount(value.total)) return false
+  if (!Array.isArray(value.groups) || !value.groups.every(isSearchGroup)) return false
+  // Existing search consumers tolerate omitted failures.
+  if (value.failures !== undefined && (!Array.isArray(value.failures) || !value.failures.every(isSearchFailure))) return false
+  return value.total === value.groups.reduce((count, group) => count + group.items.length, 0)
+}
+
+function parseSearchEvent(line: string, status: number): SearchEvent {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(line)
+  } catch {
+    throw new ApiError(status, 'invalid_stream_event', null)
+  }
+  if (isRecord(parsed)) {
+    if (parsed.type === 'group' && isSearchGroup(parsed.group)) return { type: 'group', group: parsed.group }
+    if (parsed.type === 'probe' && isSearchCount(parsed.searched)) return { type: 'probe', searched: parsed.searched }
+    if (parsed.type === 'done' && isSearchResult(parsed.result)) return parsed as SearchEvent
+  }
+  throw new ApiError(status, 'invalid_stream_event', null)
+}
+
 export async function requestSearchStream(path: string, signal: AbortSignal | undefined, onGroup: (group: Model<'SearchGroup'>) => void, onProbe?: (searched: number) => void): Promise<Model<'SearchResponse'>> {
+  const generation=getSessionGeneration()
   const response = await requestResponse(path, { signal, headers: { Accept: 'application/x-ndjson' } }, true)
-  if (!response.headers.get('Content-Type')?.startsWith('application/x-ndjson')) {
-    return response.json() as Promise<Model<'SearchResponse'>>
+  const contentType = response.headers.get('Content-Type')?.trim().toLowerCase() ?? ''
+  if (!contentType.startsWith('application/x-ndjson')) {
+    const result = await parseJsonResponse<Model<'SearchResponse'>>(response, signal)
+    assertSessionGeneration(generation)
+    if (!isSearchResult(result)) throw new ApiError(response.status, 'invalid_stream_event', null)
+    return result
   }
   if (!response.body) throw new Error('搜索连接已中断')
   const reader = response.body.getReader()
   const abortRead = () => { void reader.cancel().catch(() => {}) }
+  const sessionChanged=()=>{if (getSessionGeneration()!==generation) abortRead()}
+  sessionEvents.addEventListener('change',sessionChanged)
   signal?.addEventListener('abort', abortRead, { once: true })
   const decoder = new TextDecoder()
   let pending = ''
+  const consumeLine = (rawLine: string): Model<'SearchResponse'> | undefined => {
+    signal?.throwIfAborted()
+    assertSessionGeneration(generation)
+    const line = rawLine.trim()
+    if (!line) return undefined
+    const event = parseSearchEvent(line, response.status)
+    if (event.type === 'done') {
+      signal?.throwIfAborted()
+      return event.result
+    }
+    if (event.type === 'group') onGroup(event.group)
+    if (event.type === 'probe') onProbe?.(event.searched)
+    signal?.throwIfAborted()
+    return undefined
+  }
   try {
     while (true) {
       signal?.throwIfAborted()
-      const { value, done } = await reader.read()
+      let readResult: ReadableStreamReadResult<Uint8Array>
+      try {
+        readResult = await reader.read()
+      } catch (readError) {
+        signal?.throwIfAborted()
+        throw readError
+      }
       signal?.throwIfAborted()
-      if (done) throw new Error('搜索连接提前中断，已保留收到的结果')
+      assertSessionGeneration(generation)
+      const { value, done } = readResult
+      if (done) {
+        pending += decoder.decode()
+        const tail = pending.trim()
+        if (tail) {
+          const finalResult = consumeLine(tail)
+          if (finalResult) return finalResult
+        }
+        throw new Error('搜索连接提前中断，已保留收到的结果')
+      }
       pending += decoder.decode(value, { stream: true })
       let end = pending.indexOf('\n')
       while (end >= 0) {
-        const event = JSON.parse(pending.slice(0, end)) as SearchEvent
+        const line = pending.slice(0, end)
         pending = pending.slice(end + 1)
-        if (event.type === 'done') return event.result
-        if (event.type === 'group') onGroup(event.group)
-        if (event.type === 'probe') onProbe?.(event.searched)
+        const finalResult = consumeLine(line)
+        if (finalResult) return finalResult
         end = pending.indexOf('\n')
       }
     }
   } finally {
     signal?.removeEventListener('abort', abortRead)
-    await reader.cancel().catch(() => {})
-    reader.releaseLock()
+    sessionEvents.removeEventListener('change',sessionChanged)
+    try { await reader.cancel().catch(() => {}) }
+    finally { reader.releaseLock() }
   }
 }
 
 export async function requestBookCover(bookId: string, signal: AbortSignal): Promise<Blob> {
+  const generation=getSessionGeneration()
   const response = await requestResponse('/books/' + encodeURIComponent(bookId) + '/cover', { signal, cache: 'no-store', headers: { Accept: 'image/*' } }, true)
   if (!response.headers.get('Content-Type')?.startsWith('image/')) throw new Error('Invalid cover response')
   const blob = await response.blob()
   signal.throwIfAborted()
+  assertSessionGeneration(generation)
   return blob
 }
 export function jsonBody(data: unknown): RequestInit { return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } }
 export function errorText(error: unknown) {
-  if (error instanceof ApiError && error.code === 'session_refresh_uncertain') return '登录续期结果待确认，请重新登录；请勿重复刷新旧令牌'
   if (error instanceof ApiError) {
-    const messages: Record<string, string> = { import_timeout: '导入处理超时，结果尚未确认。请先刷新书架，必要时重新选择同一文件。', unauthorized: '登录已失效，请重新登录', validation_error: '输入格式不正确', progress_conflict: '另一端已更新阅读进度', relocation_failed: '目标源目录为空或无法定位，请先同步目录', blocked_private_address: '书源地址被安全策略阻止', session_refresh_failed: '暂时无法续期，请稍后重试', source_request_failed: '书源请求失败，请稍后重试' }
+    const messages: Record<string, string> = {
+      import_timeout: '导入处理超时，结果尚未确认。请先刷新书架，必要时重新选择同一文件。',
+      unauthorized: '登录已失效，请重新登录',
+      validation_error: '输入格式不正确',
+      progress_conflict: '另一端已更新阅读进度',
+      relocation_failed: '目标源目录为空或无法定位，请先同步目录',
+      blocked_private_address: '书源地址被安全策略阻止',
+      session_account_changed: '当前浏览器已切换账号或会话，请重新确认身份。',
+      stale_session_projection: '账号或会话已变化，已丢弃旧请求。',
+      logout_unconfirmed: '退出结果尚未确认，请检查网络后重试。',
+      source_request_failed: '书源请求失败，请稍后重试',
+      source_timeout: '书源请求超时，请稍后重试或切换书源',
+      sandbox_timeout: '书源规则执行超时，请检查规则或切换书源',
+      response_too_large: '书源返回内容过大，无法解析',
+      redirect_limit: '书源重定向次数过多，请检查书源地址',
+      invalid_json: '服务器返回数据格式异常，请稍后重试',
+      invalid_stream_event: '搜索结果流数据异常，已保留收到的结果',
+    }
     return messages[error.code] ?? `请求失败（${error.code}）`
   }
   return error instanceof Error ? error.message : '操作失败，请重试'

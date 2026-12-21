@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -32,8 +34,8 @@ func (r *SourceHealthRepository) RecordSuccess(ctx context.Context, q Querier, u
 		UPDATE book_sources
 		   SET failure_count = 0,
 		       respond_time = CASE
-		         WHEN respond_time = 0 THEN $3
-		         ELSE ((respond_time * 3 + $3) / 4)::integer
+		         WHEN respond_time = 0 THEN $3::integer
+		         ELSE ((respond_time::bigint * 3 + $3::integer) / 4)::integer
 		       END,
 		       last_checked_at = now(),
 		       last_success_at = now()
@@ -44,7 +46,7 @@ func (r *SourceHealthRepository) RecordSuccess(ctx context.Context, q Querier, u
 	}
 	_, err := q.Exec(ctx, `
 		UPDATE source_failures
-		   SET resolved_at = now()
+		   SET resolved_at = statement_timestamp()
 		 WHERE user_id = $1 AND source_id = $2 AND resolved_at IS NULL`,
 		userID, sourceID,
 	)
@@ -61,7 +63,14 @@ func (r *SourceHealthRepository) RecordFailure(ctx context.Context, q Querier, u
 		errorCode = "source_request_failed"
 	}
 	if len(message) > 512 {
-		message = message[:512]
+		end := 512
+		// Preserve the previous handling of messages outside the text contract.
+		if !utf8.RuneStart(message[end]) && utf8.ValidString(message) && strings.IndexByte(message, 0) < 0 {
+			for !utf8.RuneStart(message[end]) {
+				end--
+			}
+		}
+		message = message[:end]
 	}
 
 	if _, err := q.Exec(ctx, `

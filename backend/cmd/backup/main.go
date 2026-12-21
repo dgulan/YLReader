@@ -17,11 +17,12 @@ import (
 )
 
 func formatBoundReviewText(b backup.BoundReviewDiagnostic) string {
-	presence := "不存在"
-	if b.Present {
+	presence := "未知(" + b.Status + ")"
+	switch b.PresenceObservation {
+	case "observed_present":
 		presence = "存在"
-	} else if b.Status == "unavailable" || b.Status == "changed" {
-		presence = "未知(" + b.Status + ")"
+	case "observed_absent":
+		presence = "不存在"
 	}
 	reportStatus := b.ReportStatus
 	if reportStatus == "" {
@@ -50,6 +51,13 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out, errs io.Writer, open openControl, clock func() time.Time) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "v2-id", "v2-create", "v2-inspect", "v2-restore", "v2-library-seal":
+			return runV2(ctx, args, out, errs)
+		}
+	}
+
 	if len(args) > 0 && (args[0] == "inspect" || args[0] == "plan") {
 		return runPreview(ctx, args, out, errs, open, clock)
 	}

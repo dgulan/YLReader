@@ -10,7 +10,7 @@ import (
 
 var localChapterObjectKey = regexp.MustCompile(`^local/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9]+\.txt$`)
 
-func validateRestoredReferences(ctx context.Context, tx pgx.Tx, objects *stagedObjects) error {
+func validateRestoreOwnership(ctx context.Context, tx pgx.Tx) error {
 	var valid bool
 	e := tx.QueryRow(ctx, `SELECT
  NOT EXISTS(SELECT 1 FROM books b JOIN book_sources s ON s.id=b.active_source_id WHERE s.user_id<>b.user_id)
@@ -26,6 +26,13 @@ func validateRestoredReferences(ctx context.Context, tx pgx.Tx, objects *stagedO
  AND NOT EXISTS(SELECT 1 FROM bookmarks p JOIN books b ON b.id=p.book_id WHERE b.book_type='local' AND NOT EXISTS(SELECT 1 FROM chapters c WHERE c.book_id=b.id AND c.source_id=b.active_source_id AND NOT c.is_volume AND c.chapter_index=p.chapter_index))`).Scan(&valid)
 	if e != nil || !valid {
 		return ErrObjectReferences
+	}
+	return nil
+}
+
+func validateRestoredReferences(ctx context.Context, tx pgx.Tx, objects *stagedObjects) error {
+	if e := validateRestoreOwnership(ctx, tx); e != nil {
+		return e
 	}
 	rows, e := tx.Query(ctx, `SELECT b.id::text,c.chapter_index FROM books b JOIN chapters c ON c.book_id=b.id WHERE b.book_type='local' AND NOT c.is_volume ORDER BY b.id,c.chapter_index`)
 	if e != nil {

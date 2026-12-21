@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,15 +13,18 @@ import (
 	"runtime"
 	"sync/atomic"
 	"time"
+
+	"yreader/backend/internal/engine/fetcher"
 )
 
 type remoteExecutor struct {
-	cfg       Config
-	client    HTTPClient
-	endpoints chan string
-	paths     []string
-	slots     chan struct{}
-	inflight  *byteBudget
+	cfg                 Config
+	client              HTTPClient
+	endpoints           chan string
+	paths               []string
+	slots               chan struct{}
+	inflight            *byteBudget
+	responseBudgetBytes int64
 }
 
 // NewRemote enables isolated workers explicitly. It never falls back to local JS.
@@ -43,6 +47,7 @@ func NewRemote(cfg Config, client HTTPClient, paths []string) (*Sandbox, error) 
 	for _, path := range paths {
 		r.endpoints <- path
 	}
+	r.responseBudgetBytes = 96 << 20
 	s.remote = r
 	return s, nil
 }
@@ -157,6 +162,7 @@ func (r *remoteExecutor) evaluate(parent context.Context, script string, vars ma
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
+	ctx, responseBudget := fetcher.WithResponseBudget(ctx, r.responseBudgetBytes)
 	if readWorkerHello(conn) != nil {
 		return fail()
 	}
@@ -228,6 +234,15 @@ func (r *remoteExecutor) evaluate(parent context.Context, script string, vars ma
 			if ctx.Err() != nil {
 				return fail()
 			}
+			// Each callback is synchronous. Charge the exact normal JSON/base64
+			// reply plus wire header before json.Marshal allocates its buffer.
+			n := len(`{"body":null,"code":""}`) + len(reply.Code)
+			if reply.Body != nil {
+				n += base64.StdEncoding.EncodedLen(len(reply.Body)) - 2
+			}
+			if !responseBudget.Charge(int64(n + 13)) {
+				return nil, ErrRuleExecution
+			}
 			expected.Add(1)
 			pending.Store(false)
 			if writeWorkerFrame(conn, wireReply, f.Seq, reply) != nil {
@@ -251,6 +266,15 @@ func (r *remoteExecutor) evaluate(parent context.Context, script string, vars ma
 		}
 		if result.Code != "" || len(result.Value) == 0 {
 			return fail()
+		}
+		// Worker supplies canonical JSON. Reject encoded result bytes before
+		// decoding the value into an object graph in the parent.
+		cap := min(r.cfg.OutputLimit, int(frameLimit(wireResult)))
+		if !structured {
+			cap = cap*6 + 2
+		}
+		if len(result.Value) > cap {
+			return nil, ErrSandboxOutputLimit
 		}
 		var value any
 		d := json.NewDecoder(bytes.NewReader(result.Value))

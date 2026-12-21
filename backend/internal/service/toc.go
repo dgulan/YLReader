@@ -39,7 +39,7 @@ type ChapterListView struct {
 
 // TOCService 编排目录的抓取、差异入库与读取。
 type TOCService struct {
-	pool      *pgxpool.Pool
+	pool      transactionPool
 	books     *repository.BookRepository
 	mappings  *repository.MappingRepository
 	chapters  *repository.ChapterRepository
@@ -104,30 +104,40 @@ func (s *TOCService) GetChapters(ctx context.Context, userID, bookID uuid.UUID, 
 		return nil, err
 	}
 
-	localCount, err := s.chapters.CountReadable(ctx, s.pool, userID, bookID, src.ID)
-	if err != nil {
-		return nil, err
-	}
-	if refresh || localCount == 0 {
+	online := book.BookType != repository.BookTypeLocal
+	if online && refresh {
 		if err := s.refresh(ctx, userID, book, src); err != nil {
 			return nil, err
 		}
 	}
 
-	items, err := s.chapters.ListWithOverrides(ctx, s.pool, userID, bookID, src.ID)
+	readSnapshot := func() ([]*repository.TOCChapter, *time.Time, int, error) {
+		items, refreshedAt, err := s.chapters.ListWithOverridesAndRefreshTime(ctx, s.pool, userID, bookID, src.ID)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		total := 0
+		for _, item := range items {
+			if item.ChapterIndex != nil {
+				total++
+			}
+		}
+		return items, refreshedAt, total, nil
+	}
+	items, refreshedAt, total, err := readSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	total, err := s.chapters.CountReadable(ctx, s.pool, userID, bookID, src.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	var refreshedAt *time.Time
-	if m, err := s.mappings.GetBySourceID(ctx, s.pool, userID, bookID, src.ID); err == nil {
-		refreshedAt = m.LastSyncedAt
-	} else if !errors.Is(err, repository.ErrNotFound) {
-		return nil, err
+	// An existing catalogue is sufficient. First reads without a readable
+	// chapter still fetch and then read the newly published snapshot.
+	if online && !refresh && total == 0 {
+		if err := s.refresh(ctx, userID, book, src); err != nil {
+			return nil, err
+		}
+		items, refreshedAt, total, err = readSnapshot()
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return &ChapterListView{
@@ -172,9 +182,13 @@ func (s *TOCService) resolveSource(ctx context.Context, userID uuid.UUID, book *
 // refresh 抓取目标源目录并在单事务内落库。
 func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *repository.Book, src *repository.BookSource) error {
 	ctx = sourceFetchContext(ctx, src)
-	bookURL, tocURL := bookURLForSource(book, src.ID, func() (*repository.BookSourceMapping, error) {
+	ctx = fetcher.WithResponseCharset(ctx, derefString(src.Charset))
+	bookURL, tocURL, mappingID, err := bookURLForSource(book, src.ID, func() (*repository.BookSourceMapping, error) {
 		return s.mappings.GetBySourceID(ctx, s.pool, userID, book.ID, src.ID)
 	})
+	if err != nil {
+		return err
+	}
 	if tocURL != "" {
 		bookURL = tocURL
 	}
@@ -219,13 +233,16 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	if err := s.mappings.LockForTOC(ctx, tx, userID, book.ID, src.ID); err != nil {
 		return err
 	}
-	currentURL, currentTOC := bookURLForSource(current, src.ID, func() (*repository.BookSourceMapping, error) {
+	currentURL, currentTOC, currentMappingID, err := bookURLForSource(current, src.ID, func() (*repository.BookSourceMapping, error) {
 		return s.mappings.GetBySourceID(ctx, tx, userID, book.ID, src.ID)
 	})
+	if err != nil {
+		return err
+	}
 	if currentTOC != "" {
 		currentURL = currentTOC
 	}
-	if currentURL != bookURL {
+	if currentMappingID != mappingID || currentURL != bookURL {
 		return fmt.Errorf("%w: mapping changed while fetching", ErrRelocationFailed)
 	}
 	active := current.ActiveSourceID != nil && *current.ActiveSourceID == src.ID
@@ -239,6 +256,7 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	var progress *repository.ReadingProgress
 	var refs repository.TOCReferences
 	var moves []repository.BookmarkTOCMove
+	summaryOnly, appendedTotal := false, 0
 	if active {
 		positions, err := planTOCPositions(old, chapters)
 		if err != nil {
@@ -253,6 +271,34 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 			if err != nil {
 				return err
 			}
+			// Other chapters can move even when the saved position did not.
+			// Let the existing summary update compare persisted fields before
+			// changing its version; bookmark moves still publish in this transaction.
+			if refs.Progress != nil && progress.ChapterIndex == refs.Progress.ChapterIndex {
+				// Apply the same label ownership rule as a rename with no reorder.
+				// Moving other chapters does not make a reader-supplied label ours to replace.
+				labels := refs.Progress
+				if relabeled := positions.relabelProgress(old, refs.Progress); relabeled != nil {
+					labels = relabeled
+				}
+				progress.ChapterTitle, progress.NormalizedTitle = labels.ChapterTitle, labels.NormalizedTitle
+				summaryOnly, appendedTotal = true, positions.total
+			}
+		} else if positions.hasLabelChanges(old) || (len(positions.old) > 0 && positions.total > len(positions.old)) {
+			refs, err = s.chapters.LockTOCReferences(ctx, tx, userID, book.ID)
+			if err != nil {
+				return err
+			}
+			progress = positions.relabelProgress(old, refs.Progress)
+			if refs.Progress != nil && positions.total > len(positions.old) {
+				if oldURL := positions.old[refs.Progress.ChapterIndex]; oldURL != "" {
+					appendedTotal = positions.total
+					if progress == nil {
+						progress = refs.Progress
+					}
+				}
+			}
+			summaryOnly = progress != nil
 		}
 	}
 	newTotal, err := s.chapters.ReplaceTOC(ctx, tx, userID, book.ID, src.ID, chapters)
@@ -262,7 +308,9 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	if progress != nil {
 		progress.UserID, progress.BookID = userID, book.ID
 		progressRepo := repository.NewProgressRepository()
-		if refs.Progress == nil {
+		if summaryOnly {
+			err = progressRepo.UpdateCatalogSummary(ctx, tx, progress, appendedTotal)
+		} else if refs.Progress == nil {
 			progress.ClientUpdatedAt = s.now()
 			err = progressRepo.InsertInitial(ctx, tx, progress)
 		} else {
@@ -275,13 +323,37 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 			return err
 		}
 	}
-	if err := s.mappings.UpdateLastSyncedAt(ctx, tx, userID, book.ID, src.ID, s.now()); err != nil {
-		return err
+	var latestTitle string
+	var latestAt *time.Time
+	last := lastReadable(chapters)
+	if last != nil {
+		latestTitle, latestAt = last.Title, last.PublishedAt
+	}
+	if mappingID != uuid.Nil {
+		if err := s.mappings.UpdateCatalogSummary(ctx, tx, userID, book.ID, src.ID, mappingID, s.now(), newTotal, latestTitle); err != nil {
+			if errors.Is(err, repository.ErrNotFound) {
+				return fmt.Errorf("%w: mapping changed while fetching", ErrRelocationFailed)
+			}
+			return err
+		}
 	}
 
 	// 活跃源刷新：更新 books 统计与最新章节，并在目录缩水时标记越界覆盖。
 	if active {
-		latestTitle, latestAt := lastReadable(chapters)
+		if latestAt == nil && last != nil {
+			// An omitted timestamp may retain the date of this same chapter,
+			// never that of a different former final chapter.
+			for i := len(old) - 1; i >= 0; i-- {
+				prior := old[i]
+				if prior.IsVolume || prior.ChapterIndex == nil {
+					continue
+				}
+				if prior.URL == last.URL && current.LatestChapterTitle != nil && *current.LatestChapterTitle == prior.Title {
+					latestAt = current.LatestChapterAt
+				}
+				break
+			}
+		}
 		if err := s.books.UpdateTOCMeta(ctx, tx, userID, book.ID, newTotal, latestTitle, latestAt); err != nil {
 			return err
 		}
@@ -320,10 +392,14 @@ func sameTOCSnapshot(a, b []*repository.Chapter) bool {
 	return true
 }
 
-// bookURLForSource 取书籍在目标源下的 book_url / toc_url。
-func bookURLForSource(book *repository.Book, sourceID uuid.UUID, getMapping func() (*repository.BookSourceMapping, error)) (bookURL, tocURL string) {
-	if m, err := getMapping(); err == nil && m != nil {
-		bookURL = m.BookURL
+// bookURLForSource returns the selected binding and its URLs. An active-book URL can be used without a binding.
+func bookURLForSource(book *repository.Book, sourceID uuid.UUID, getMapping func() (*repository.BookSourceMapping, error)) (bookURL, tocURL string, mappingID uuid.UUID, err error) {
+	m, err := getMapping()
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return "", "", uuid.Nil, err
+	}
+	if m != nil {
+		mappingID, bookURL = m.ID, m.BookURL
 		if m.TOCURL != nil {
 			tocURL = strings.TrimSpace(*m.TOCURL)
 		}
@@ -331,7 +407,7 @@ func bookURLForSource(book *repository.Book, sourceID uuid.UUID, getMapping func
 	if bookURL == "" && book.ActiveSourceID != nil && *book.ActiveSourceID == sourceID && book.ActiveBookURL != nil {
 		bookURL = strings.TrimSpace(*book.ActiveBookURL)
 	}
-	return bookURL, tocURL
+	return bookURL, tocURL, mappingID, nil
 }
 
 // fetchTOC 抓取目录（含多页翻页），返回有序章节行。
@@ -349,6 +425,14 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 
 	engine := parser.New(s.sb)
 	out := make([]repository.Chapter, 0, 512)
+	type chapterIdentity struct {
+		url, title, normalizedTitle string
+		vip                         bool
+		wordCount                   int32
+		publishedAt                 time.Time
+		hasPublishedAt              bool
+	}
+	seen := make(map[chapterIdentity]struct{})
 	visited := make(map[string]bool, maxTOCPages)
 
 	pageURL := strings.TrimSpace(startURL)
@@ -379,7 +463,7 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 			return nil, err
 		}
 		if resp.StatusCode >= 400 {
-			return nil, fmt.Errorf("%w: upstream status %d", fetcher.ErrUpstreamError, resp.StatusCode)
+			return nil, &fetcher.HTTPStatusError{StatusCode: resp.StatusCode}
 		}
 
 		base := strings.TrimSpace(resp.FinalURL)
@@ -403,6 +487,7 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 
 		for _, node := range nodes {
 			engine.ResetVars()
+			engine.SetVariable("baseUrl", base)
 			title, err := engine.EvalField(ctx, node, rules.ChapterName)
 			if err != nil {
 				return nil, err
@@ -433,6 +518,19 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 			} else {
 				// 单参数调用：仅从标题文本提取章节号，不含章节号时返回纯标题。
 				chapter.NormalizedTitle = textnorm.NormalizeChapter(chapter.Title)
+				// A different title or other persisted metadata at the same URL must
+				// still reach the existing uniqueness check.
+				key := chapterIdentity{
+					url: chapter.URL, title: chapter.Title, normalizedTitle: chapter.NormalizedTitle,
+					vip: chapter.IsVIP, wordCount: chapter.WordCount,
+				}
+				if chapter.PublishedAt != nil {
+					key.publishedAt, key.hasPublishedAt = chapter.PublishedAt.UTC(), true
+				}
+				if _, duplicate := seen[key]; duplicate {
+					continue
+				}
+				seen[key] = struct{}{}
 				chapter.URLHash = sha256Hex(chapter.URL)
 				idx := chapterIndex
 				chapter.ChapterIndex = &idx
@@ -445,6 +543,7 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 		if strings.TrimSpace(rules.NextTocURL) == "" {
 			break
 		}
+		engine.SetVariable("baseUrl", base)
 		next, nextErr := engine.EvalNextURL(ctx, rules.NextTocURL, body)
 		if nextErr != nil {
 			return nil, nextErr
@@ -472,14 +571,30 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if chapterIndex == 0 {
+		return nil, fmt.Errorf("%w: no readable chapters extracted", sandbox.ErrRuleExecution)
+	}
 	return out, nil
 }
 
 func tocPageKey(raw string) string {
 	if i := strings.IndexByte(raw, '#'); i >= 0 {
-		return raw[:i]
+		raw = raw[:i]
 	}
-	return raw
+	scheme, authorityAndRest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return raw
+	}
+	end := strings.IndexAny(authorityAndRest, "/?")
+	if end < 0 {
+		end = len(authorityAndRest)
+	}
+	authority := authorityAndRest[:end]
+	hostStart := strings.LastIndexByte(authority, '@') + 1
+	// Scheme and host case variations identify the same page; path and
+	// query retain their exact bytes, and the fetched URL is never rewritten.
+	return strings.ToLower(scheme) + "://" + authority[:hostStart] +
+		strings.ToLower(authority[hostStart:]) + authorityAndRest[end:]
 }
 
 // evalText 求值可选规则；规则为空或求值失败返回空串。
@@ -500,29 +615,44 @@ func evalFlag(ctx context.Context, engine *parser.Engine, node parser.RuleNode, 
 	return v == "true" || v == "1" || v == "yes"
 }
 
-// parseTOCTime 依次尝试 RFC3339 / "2006-01-02 15:04:05" / "2006-01-02"；
+// parseTOCTime 支持 RFC3339、带明确时区的 HTML 分钟格式及既有日期格式；
 // 相对时间或解析失败一律返回 nil。
 func parseTOCTime(raw string) *time.Time {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
-	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05", "2006-01-02"} {
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05Z07:00", "2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02", "2006-01-02T15:04Z07:00", "2006-01-02 15:04Z07:00"} {
 		if t, err := time.Parse(layout, raw); err == nil {
 			return &t
+		}
+	}
+	// HTML timestamps may omit the colon in an explicit numeric offset.
+	// Validate that offset before passing this additional spelling to Parse.
+	if len(raw) > 5 {
+		zone := raw[len(raw)-5:]
+		if (zone[0] == '+' || zone[0] == '-') &&
+			zone[1] >= '0' && zone[1] <= '2' && zone[2] >= '0' && zone[2] <= '9' &&
+			(zone[1] != '2' || zone[2] <= '3') &&
+			zone[3] >= '0' && zone[3] <= '5' && zone[4] >= '0' && zone[4] <= '9' {
+			for _, layout := range []string{"2006-01-02T15:04:05-0700", "2006-01-02 15:04:05-0700", "2006-01-02T15:04-0700", "2006-01-02 15:04-0700"} {
+				if t, err := time.Parse(layout, raw); err == nil {
+					return &t
+				}
+			}
 		}
 	}
 	return nil
 }
 
 // lastReadable 找最后一个非卷名的可读章节。
-func lastReadable(chapters []repository.Chapter) (string, *time.Time) {
+func lastReadable(chapters []repository.Chapter) *repository.Chapter {
 	for i := len(chapters) - 1; i >= 0; i-- {
-		if !chapters[i].IsVolume {
-			return chapters[i].Title, chapters[i].PublishedAt
+		if !chapters[i].IsVolume && chapters[i].ChapterIndex != nil {
+			return &chapters[i]
 		}
 	}
-	return "", nil
+	return nil
 }
 
 // sha256Hex 返回 URL 的 sha256 十六进制摘要（url_hash）。
@@ -561,13 +691,13 @@ func parseTOCRules(raw json.RawMessage) tocRules {
 			out.NextTocURL = rawText(m, "nextTocUrl")
 		}
 	}
-	if out.ChapterList == "" {
+	if strings.TrimSpace(out.ChapterList) == "" {
 		out.ChapterList = firstNonEmpty(rawText(obj, "ruleTocChapterList"), nestedText(obj, "ruleToc", "chapterList"))
 	}
-	if out.ChapterName == "" {
+	if strings.TrimSpace(out.ChapterName) == "" {
 		out.ChapterName = firstNonEmpty(rawText(obj, "ruleTocChapterName"), nestedText(obj, "ruleToc", "chapterName"))
 	}
-	if out.ChapterUrl == "" {
+	if strings.TrimSpace(out.ChapterUrl) == "" {
 		out.ChapterUrl = firstNonEmpty(rawText(obj, "ruleTocChapterUrl"), nestedText(obj, "ruleToc", "chapterUrl"))
 	}
 	if out.IsVolume == "" {
@@ -579,7 +709,7 @@ func parseTOCRules(raw json.RawMessage) tocRules {
 	if out.UpdateTime == "" {
 		out.UpdateTime = firstNonEmpty(rawText(obj, "ruleTocUpdateTime"), nestedText(obj, "ruleToc", "updateTime"))
 	}
-	if out.NextTocURL == "" {
+	if strings.TrimSpace(out.NextTocURL) == "" {
 		out.NextTocURL = firstNonEmpty(rawText(obj, "ruleTocNextTocUrl"), nestedText(obj, "ruleToc", "nextTocUrl"))
 	}
 	return out

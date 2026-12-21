@@ -13,12 +13,13 @@ import (
 // Redis 是最小 RESP 客户端，仅实现正文缓存所需的 GET / SETEX。
 // 每次调用建立一次短连接（缓存访问频率低、超时短），保持实现简单可靠。
 type Redis struct {
-	addr      string
-	timeout   time.Duration
-	username  string
-	password  string
-	database  int
-	tlsConfig *tls.Config
+	addr             string
+	timeout          time.Duration
+	username         string
+	password         string
+	database         int
+	tlsConfig        *tls.Config
+	admissionBinding string
 }
 
 // NewRedis 创建 Redis 缓存客户端。

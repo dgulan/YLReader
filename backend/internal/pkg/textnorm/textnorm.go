@@ -9,7 +9,6 @@
 package textnorm
 
 import (
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,9 +28,6 @@ var authorPrefixRe = regexp.MustCompile(`^(?:作者|著)[[:space:]]*[:：]?`)
 // authorSuffixRe 对齐 books_fill_normalized_keys 的后缀剥离（末尾「著」），
 // 并额外覆盖括号形式（著）/（著）（SQL 版不处理括号，Go 版为超集）。
 var authorSuffixRe = regexp.MustCompile(`[[:space:]]*(?:[（(][[:space:]]*著[[:space:]]*[)）]|著)[[:space:]]*$`)
-
-// leadMarkerRe 去除章节号后的可选「章/节/回/话/卷/篇/集」标记（含前导空白）。
-var leadMarkerRe = regexp.MustCompile(`^[[:space:]]*(?:章|节|回|话|卷|篇|集)?`)
 
 // 中文数字：数字位与单位（十/百/千）。万/亿 超出「九千九百九十九」上限，识别但不解析。
 var cnDigit = map[rune]int{
@@ -53,12 +49,17 @@ func NormalizeBook(name string) string {
 	return normalizeKey(name)
 }
 
-// NormalizeAuthor 归一化作者名：先剥离「作者[:：]/著」前缀与末尾「著/(著)/（著）」
-// 后缀，再走与 NormalizeBook 相同的归一化流程。
+// NormalizeAuthor 清理输入后，剥离「作者[:：]/著」前缀与末尾「著/(著)/（著）」后缀。
 func NormalizeAuthor(author string) string {
-	a := authorPrefixRe.ReplaceAllString(author, "")
-	a = authorSuffixRe.ReplaceAllString(a, "")
-	return normalizeKey(a)
+	a := prepareLabel(author)
+	if strings.HasPrefix(a, "作者") || strings.HasPrefix(a, "著") {
+		a = authorPrefixRe.ReplaceAllString(a, "")
+	}
+	// The suffix can only match when the literal marker is present.
+	if strings.Contains(a, "著") {
+		a = authorSuffixRe.ReplaceAllString(a, "")
+	}
+	return labelKey(a)
 }
 
 // NormalizeChapter 归一化普通可读章节标题（is_volume=false 时由调用方调用）。
@@ -71,17 +72,19 @@ func NormalizeAuthor(author string) string {
 // 章节号支持阿拉伯数字（首位数字、最长 6 位）与中文数字（一 ~ 九千九百九十九）。
 // 罗马数字不解析为数字，回退为纯标题。
 func NormalizeChapter(title string) string {
-	nfkc := norm.NFKC.String(title)
-	runes := []rune(nfkc)
+	title = prepareLabel(title)
+	runes := []rune(title)
 	num, end, ok := findFirstNumber(runes)
 	if !ok {
-		return normalizeKey(nfkc)
+		return labelKey(title)
 	}
 	clean := cleanChapterTitle(runes, end)
+	var scratch [24]byte
+	key := strconv.AppendInt(append(scratch[:0], "n:"...), int64(num), 10)
 	if clean == "" {
-		return fmt.Sprintf("n:%d", num)
+		return string(key)
 	}
-	return fmt.Sprintf("n:%d:%s", num, clean)
+	return string(key) + ":" + clean
 }
 
 // NormalizeChapterTitle 归一化卷名行（is_volume=true 时由调用方调用）。
@@ -95,20 +98,47 @@ func normalizeKey(s string) string {
 	s = norm.NFKC.String(s)
 	s = stripZeroWidth(s)
 	s = strings.ToLower(s)
+	// Avoid materializing a replacement when the normalized key contains no separators.
+	if !normalizeRe.MatchString(s) {
+		return s
+	}
 	return normalizeRe.ReplaceAllString(s, "")
+}
+
+// prepareLabel 在识别作者标记或章节序号前清理不可见字符，保留空白的分隔作用。
+func prepareLabel(s string) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case isZeroWidth(r) || unicode.IsControl(r):
+			return -1
+		default:
+			return r
+		}
+	}, norm.NFKC.String(s))
+	return strings.TrimSpace(clean)
+}
+
+func labelKey(s string) string {
+	key := strings.Map(func(r rune) rune {
+		if isSeparator(r) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, s)
+	// 删除分隔字符后，相邻字符可能形成新的规范等价序列。
+	return norm.NFC.String(key)
 }
 
 // stripZeroWidth 移除零宽字符（零宽空格、连接符、方向标记、BOM 等）。
 func stripZeroWidth(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
+	return strings.Map(func(r rune) rune {
 		if isZeroWidth(r) {
-			continue
+			return -1
 		}
-		b.WriteRune(r)
-	}
-	return b.String()
+		return r
+	}, s)
 }
 
 func isZeroWidth(r rune) bool {
@@ -183,10 +213,10 @@ func isChapterUnit(r rune) bool {
 	return false
 }
 
-// isSeparator 判断字符是否为归一化会移除的空白/标点分隔符（对齐 normalizeRe
-// 字符类）。「～」属符号类（Sm）需单独处理。
+// isSeparator 同时用于章节号边界及作者与章节键的清理。
+// ASCII 符号沿用旧键的 POSIX punct 范围，「～」涵盖尚未做 NFKC 的分隔符。
 func isSeparator(r rune) bool {
-	return unicode.IsSpace(r) || unicode.IsPunct(r) || r == '～'
+	return unicode.IsSpace(r) || unicode.IsPunct(r) || (r <= unicode.MaxASCII && unicode.IsSymbol(r)) || r == '～'
 }
 
 // isPureNumeralTitle 判断数字串两侧是否只有空白/标点，即标题本身就是纯中文数字。
@@ -206,8 +236,19 @@ func isPureNumeralTitle(runes []rune, i, j int) bool {
 
 // cleanChapterTitle 去掉章节号后的可选章节标记，再归一化剩余文本。
 func cleanChapterTitle(runes []rune, numEnd int) string {
-	rest := leadMarkerRe.ReplaceAllString(string(runes[numEnd:]), "")
-	return normalizeKey(rest)
+	// Match Go regexp's POSIX space class [\t\n\v\f\r ] before at most one unit.
+	for numEnd < len(runes) {
+		switch runes[numEnd] {
+		case '\t', '\n', '\v', '\f', '\r', ' ':
+			numEnd++
+			continue
+		}
+		break
+	}
+	if numEnd < len(runes) && isChapterUnit(runes[numEnd]) {
+		numEnd++
+	}
+	return labelKey(string(runes[numEnd:]))
 }
 
 func isArabicDigit(r rune) bool {
@@ -227,25 +268,37 @@ func isChineseNumeralChar(r rune) bool {
 	return false
 }
 
-// parseChineseNumeral 解析中文数字（零 ~ 九千九百九十九）。含「万/亿」返回 ok=false。
+// parseChineseNumeral 解析按位或带十/百/千单位的中文数字（0..9999）。
 func parseChineseNumeral(s string) (int, bool) {
-	accumulated := 0
-	number := 0
-	for _, r := range s {
-		if d, ok := cnDigit[r]; ok {
-			number = d
-			continue
-		}
-		if u, ok := cnUnit[r]; ok {
-			if number == 0 {
-				number = 1
-			}
-			accumulated += number * u
-			number = 0
-			continue
-		}
-		// 万/亿等大单位：超出支持范围
+	const limit = 9999
+	if s == "" {
 		return 0, false
 	}
-	return accumulated + number, true
+	total, number, digits := 0, 0, 0
+	lastUnit := limit + 1
+	for _, r := range s {
+		if d, ok := cnDigit[r]; ok {
+			number = number*10 + d
+			if number > limit {
+				return 0, false
+			}
+			digits++
+			continue
+		}
+		unit, ok := cnUnit[r]
+		if !ok || unit >= lastUnit || number > 9 || (digits > 0 && number == 0) {
+			return 0, false
+		}
+		total += max(number, 1) * unit
+		lastUnit = unit
+		number, digits = 0, 0
+	}
+	if lastUnit <= limit && number > 9 {
+		return 0, false
+	}
+	// 百、千后的单个非零数字表示下一位，显式零占位时仍按个位计算。
+	if lastUnit <= 1000 && lastUnit >= 100 && digits == 1 {
+		number *= lastUnit / 10
+	}
+	return total + number, true
 }

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -44,7 +46,11 @@ func (s *Server) GetJob(w http.ResponseWriter, r *http.Request, jobId BookId) {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAPIJob(job))
+	out := toAPIJob(job)
+	if s.reportOverdueJobs {
+		reportOverdueJob(&out, time.Now())
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // CancelJob 取消任务：终态 → 409；未命中 → 404。
@@ -69,9 +75,12 @@ func toAPIJob(j *repository.Job) Job {
 		StartedAt:    j.StartedAt,
 		FinishedAt:   j.FinishedAt,
 	}
-	if j.Result != nil && len(*j.Result) > 0 {
+	if j.Result != nil && json.Valid(*j.Result) {
+		// Job.result permits arbitrary JSON properties. Do not round stored numbers.
+		dec := json.NewDecoder(bytes.NewReader(*j.Result))
+		dec.UseNumber()
 		var m map[string]any
-		if err := json.Unmarshal(*j.Result, &m); err == nil {
+		if err := dec.Decode(&m); err == nil {
 			out.Result = &m
 		}
 	}

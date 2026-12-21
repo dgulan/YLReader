@@ -201,6 +201,14 @@ func TestDiagnosticChangesDuringObservation(t *testing.T) {
 				}
 			}
 			r := DiagnoseRestoreRecords(ctx, f, o.ID)
+			if name == "canceled_context" {
+				if r.Status != "unavailable" || r.Reason != "comparison_canceled" ||
+					r.ObservedGeneration != 0 || r.DatabaseOutcome != "" || r.PublicationState != "" ||
+					r.DeploymentAuthorized || r.ReadyForCutover {
+					t.Fatalf("canceled comparison must be unavailable without observations or authority: %+v", r)
+				}
+				return
+			}
 			if r.Status != "changed" || r.Reason != "snapshot_changed" || r.ObservedGeneration != 0 {
 				t.Fatalf("change accepted: %+v", r)
 			}

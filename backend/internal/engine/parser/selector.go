@@ -24,6 +24,8 @@ func splitSelectorChain(rule string) []string {
 	for i := 0; i < len(rule); i++ {
 		c := rule[i]
 		switch {
+		case c == '\\' && i+1 < len(rule):
+			i++
 		case inSingle:
 			if c == '\'' {
 				inSingle = false
@@ -32,8 +34,6 @@ func splitSelectorChain(rule string) []string {
 			if c == '"' {
 				inDouble = false
 			}
-		case c == '\\' && i+1 < len(rule):
-			i++
 		case c == '\'':
 			inSingle = true
 		case c == '"':
@@ -65,6 +65,8 @@ func lastTopLevelAt(s string) int {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
+		case c == '\\' && i+1 < len(s):
+			i++
 		case inSingle:
 			if c == '\'' {
 				inSingle = false
@@ -73,8 +75,6 @@ func lastTopLevelAt(s string) int {
 			if c == '"' {
 				inDouble = false
 			}
-		case c == '\\' && i+1 < len(s):
-			i++
 		case c == '\'':
 			inSingle = true
 		case c == '"':

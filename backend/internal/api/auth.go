@@ -51,7 +51,12 @@ func (s *Server) Logout(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
-	if err := s.Auth.Logout(r.Context(), req.RefreshToken); err != nil {
+	uid := userIDFrom(r.Context())
+	if uid == uuidNil() {
+		writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if err := s.Auth.LogoutForUser(r.Context(), uid, req.RefreshToken); err != nil {
 		writeError(w, r, err)
 		return
 	}
@@ -81,11 +86,12 @@ func (s *Server) AuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		header := r.Header.Get("Authorization")
-		if !strings.HasPrefix(header, "Bearer ") {
+		scheme, credential, hasSpace := strings.Cut(header, " ")
+		if !hasSpace || !strings.EqualFold(scheme, "Bearer") {
 			writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-		uid, tv, err := s.Auth.Authenticate(r.Context(), strings.TrimPrefix(header, "Bearer "))
+		uid, tv, err := s.Auth.Authenticate(r.Context(), strings.TrimLeft(credential, " "))
 		if err != nil {
 			writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
 			return

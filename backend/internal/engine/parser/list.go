@@ -86,11 +86,11 @@ func (e *Engine) evalJSBody(ctx context.Context, script, content string) (string
 	if e.sb == nil {
 		return "", sandbox.ErrRuleExecution
 	}
-	vars := map[string]any{"result": content}
-	for k, v := range e.vars {
-		vars[k] = v
+	program, vars, err := e.bindJSDataSlots(ctx, script, content, content)
+	if err != nil {
+		return "", err
 	}
-	return e.sb.Eval(ctx, script, vars)
+	return e.sb.Eval(ctx, program, vars)
 }
 
 // evalJSValue 执行 JS 并返回导出后的 Go 值（用于数组/对象切分）。
@@ -98,11 +98,11 @@ func (e *Engine) evalJSValue(ctx context.Context, script, content string) (any, 
 	if e.sb == nil {
 		return nil, sandbox.ErrRuleExecution
 	}
-	vars := map[string]any{"result": content}
-	for k, v := range e.vars {
-		vars[k] = v
+	program, vars, err := e.bindJSDataSlots(ctx, script, content, content)
+	if err != nil {
+		return nil, err
 	}
-	return e.sb.EvalValue(ctx, script, vars)
+	return e.sb.EvalValue(ctx, program, vars)
 }
 
 // nodesFromJSValue 把 JS 导出值包装为节点列表：数组逐项，对象→NodeJSON，
@@ -157,7 +157,7 @@ func evalListNodesCSS(rule, content string) ([]RuleNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]RuleNode, 0, 16)
+	var results [][]RuleNode
 	for _, seg := range segs {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
@@ -167,17 +167,31 @@ func evalListNodesCSS(rule, content string) ([]RuleNode, error) {
 		for _, part := range splitSelectorChain(seg) {
 			sel = selectElements(sel, part)
 		}
-		before := len(out)
-		seen := map[*html.Node]bool{}
+		group := make([]RuleNode, 0, len(sel.Nodes))
 		for _, n := range sel.Nodes {
-			if n == nil || seen[n] {
-				continue
+			if n != nil {
+				group = append(group, RuleNode{Kind: NodeHTML, docNode: n})
 			}
-			seen[n] = true
-			out = append(out, RuleNode{Kind: NodeHTML, docNode: n})
 		}
-		if op == "||" && len(out) > before {
-			break
+		if len(group) != 0 {
+			results = append(results, group)
+			if op == "||" {
+				break
+			}
+		}
+	}
+	// Each goquery Selection is already unique. Keep deduplication for
+	// overlaps only when results from several selections are combined.
+	if len(results) == 1 {
+		return results[0], nil
+	}
+	combined := combine(results, op)
+	out := combined[:0]
+	seen := make(map[*html.Node]bool)
+	for _, node := range combined {
+		if !seen[node.docNode] {
+			seen[node.docNode] = true
+			out = append(out, node)
 		}
 	}
 	return out, nil
@@ -193,7 +207,7 @@ func evalListNodesXPath(rule, content string) ([]RuleNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []RuleNode
+	var results [][]RuleNode
 	for _, seg := range segs {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
@@ -203,28 +217,32 @@ func evalListNodesXPath(rule, content string) ([]RuleNode, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid xpath %q: %v", sandbox.ErrRuleExecution, seg, err)
 		}
-		for _, n := range nodes {
-			out = append(out, RuleNode{Kind: NodeHTML, docNode: n})
-		}
-		if op == "||" && len(out) > 0 {
-			break
+		if len(nodes) > 0 {
+			group := make([]RuleNode, 0, len(nodes))
+			for _, n := range nodes {
+				group = append(group, RuleNode{Kind: NodeHTML, docNode: n})
+			}
+			results = append(results, group)
+			if op == "||" {
+				break
+			}
 		}
 	}
-	return out, nil
+	return combine(results, op), nil
 }
 
 // evalListNodesJSON 用 gjson 切分 JSON 数组。
 func evalListNodesJSON(rule, content string) ([]RuleNode, error) {
 	rule = strings.TrimSpace(rule)
 	// 递归下降 `..` 显式拒绝（gjson 无等价语义，静默降级不可诊断）。
-	if strings.Contains(rule, "..") {
+	if hasJSONRecursiveDescent(rule) {
 		return nil, fmt.Errorf("%w: recursive descent '..' is not supported", sandbox.ErrUnsupportedRule)
 	}
 	segs, op, err := splitRule(rule, "&&", "||", "%%")
 	if err != nil {
 		return nil, err
 	}
-	var out []RuleNode
+	var results [][]RuleNode
 	for _, seg := range segs {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
@@ -234,18 +252,24 @@ func evalListNodesJSON(rule, content string) ([]RuleNode, error) {
 		if !res.Exists() || res.Type == gjson.Null {
 			continue
 		}
+		var group []RuleNode
 		if res.IsArray() {
-			for _, item := range res.Array() {
-				out = append(out, RuleNode{Kind: NodeJSON, raw: json.RawMessage(item.Raw)})
+			items := res.Array()
+			group = make([]RuleNode, 0, len(items))
+			for _, item := range items {
+				group = append(group, RuleNode{Kind: NodeJSON, raw: json.RawMessage(item.Raw)})
 			}
 		} else {
-			out = append(out, RuleNode{Kind: NodeJSON, raw: json.RawMessage(res.Raw)})
+			group = append(group, RuleNode{Kind: NodeJSON, raw: json.RawMessage(res.Raw)})
 		}
-		if op == "||" && len(out) > 0 {
-			break
+		if len(group) > 0 {
+			results = append(results, group)
+			if op == "||" {
+				break
+			}
 		}
 	}
-	return out, nil
+	return combine(results, op), nil
 }
 
 // evalListNodesRegex 用正则切分列表，每个匹配结果包装为 NodeText。
@@ -254,14 +278,22 @@ func evalListNodesRegex(rule, content string) ([]RuleNode, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRuleSyntax, err)
 	}
-	matches := re.FindAllStringSubmatch(content, -1)
-	out := make([]RuleNode, 0, len(matches))
-	for _, m := range matches {
-		if len(m) > 1 {
-			out = append(out, RuleNode{Kind: NodeText, text: m[1]})
-		} else {
-			out = append(out, RuleNode{Kind: NodeText, text: m[0]})
+	if re.NumSubexp() == 0 {
+		matches := re.FindAllString(content, -1)
+		out := make([]RuleNode, len(matches))
+		for i, match := range matches {
+			out[i] = RuleNode{Kind: NodeText, text: match}
 		}
+		return out, nil
+	}
+	matches := re.FindAllStringSubmatchIndex(content, -1)
+	out := make([]RuleNode, len(matches))
+	for i, m := range matches {
+		var value string
+		if m[2] >= 0 {
+			value = content[m[2]:m[3]]
+		}
+		out[i] = RuleNode{Kind: NodeText, text: value}
 	}
 	return out, nil
 }
@@ -270,24 +302,54 @@ func evalListNodesRegex(rule, content string) ([]RuleNode, error) {
 // 复用 M1a 的 EvalList 全套管线（|| / && / %% / ## / makeUp / @put / @get）；
 // 仅对 CSS 的显式 @getter 与 JSON 的纯 @js: 做必要的预处理。
 func (e *Engine) EvalField(ctx context.Context, node RuleNode, rule string) (string, error) {
-	value, err := e.evalField(ctx, node, rule, firstNonEmpty)
+	value, err := e.evalField(ctx, node, rule, firstNonEmpty, false)
 	return strings.TrimSpace(value), err
 }
 
 // EvalContent keeps all matched paragraphs in document order.
 func (e *Engine) EvalContent(ctx context.Context, node RuleNode, rule string) (string, error) {
-	return e.evalField(ctx, node, rule, func(list []string) string {
-		paragraphs := make([]string, 0, len(list))
-		for _, paragraph := range list {
-			if paragraph = strings.TrimSpace(paragraph); paragraph != "" {
-				paragraphs = append(paragraphs, paragraph)
-			}
-		}
-		return strings.Join(paragraphs, "\n")
-	})
+	return e.evalField(ctx, node, rule, joinContent, node.Kind == NodeHTML)
 }
 
-func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, combine func([]string) string) (string, error) {
+func joinContent(list []string) string {
+	// Avoid collecting a second slice just to trim and skip empty paragraphs.
+	const maxInt = int(^uint(0) >> 1)
+	var first string
+	var size, count int
+	for _, paragraph := range list {
+		paragraph = strings.TrimSpace(paragraph)
+		if paragraph == "" {
+			continue
+		}
+		sep := 0
+		if count == 0 {
+			first = paragraph
+		} else {
+			sep = 1
+		}
+		if size > maxInt-len(paragraph)-sep {
+			panic("strings: Join output length overflow")
+		}
+		size += len(paragraph) + sep
+		count++
+	}
+	if count < 2 {
+		return first
+	}
+	var b strings.Builder
+	b.Grow(size)
+	for _, paragraph := range list {
+		if paragraph = strings.TrimSpace(paragraph); paragraph != "" {
+			if b.Len() != 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(paragraph)
+		}
+	}
+	return b.String()
+}
+
+func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, combine func([]string) string, htmlContent bool) (string, error) {
 	rule = strings.TrimSpace(rule)
 	if rule == "" {
 		return "", nil
@@ -301,9 +363,7 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 		if err := e.initRule(&classified); err != nil {
 			return "", err
 		}
-		if classified.literal && classified.fromTemplate {
-			mode = ModeRegex
-		}
+		mode = classified.mode
 	}
 	// （1）跨类型不兼容预检。
 	switch node.Kind {
@@ -312,26 +372,29 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 			return "", sandbox.ErrUnsupportedRule
 		}
 	case NodeJSON:
-		if mode == ModeXPath || strings.HasPrefix(rule, "@css:") || strings.HasPrefix(rule, "@@") {
+		if mode == ModeXPath || hasCSSPrefix(rule) {
 			return "", sandbox.ErrUnsupportedRule
 		}
 	case NodeText:
-		if mode == ModeXPath || mode == ModeJSON || strings.HasPrefix(rule, "@css:") || strings.HasPrefix(rule, "@@") {
+		if mode == ModeXPath || mode == ModeJSON || hasCSSPrefix(rule) {
 			return "", sandbox.ErrUnsupportedRule
 		}
 	}
 
 	// （2）NodeJSON 无前缀的简单路径规则自动补 $.。
-	if node.Kind == NodeJSON && mode == ModeDefault && jsonPlainPath.MatchString(rule) {
+	body, _, _, _ := splitReplace(rule)
+	if node.Kind == NodeJSON && mode == ModeDefault && jsonPlainPath.MatchString(body) {
 		rule = "$." + rule
 		mode, _ = detectMode(rule)
 	}
 
-	// NodeJSON 的纯 @js: 规则：把解析后的对象注入 result，字段可直接
-	// result.fieldName；混合规则（.x@js:...）走标准管线。
+	// A NodeJSON field starting with JS receives the decoded node in its
+	// first step. Keep the existing temporary @get binding scoped to the field.
+	var initialJSResult *any
 	if node.Kind == NodeJSON && mode == ModeJS {
 		var val any
 		if err := json.Unmarshal(node.raw, &val); err == nil {
+			initialJSResult = &val
 			prev, had := e.vars["result"]
 			e.vars["result"] = val
 			defer func() {
@@ -366,7 +429,7 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 			}
 			return strings.TrimSpace(val), nil
 		case getter != "" && getter != "text" && selector != "" && simpleAttrRe.MatchString(getter):
-			val := extractGetter(node, selector, getter)
+			val := extractGetter(node, selector, getter, htmlContent)
 			if repl != "" {
 				if out := applyReplace([]string{val}, repl, replacement, first); len(out) > 0 {
 					val = out[0]
@@ -377,7 +440,7 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 	}
 
 	// （4）标准管线。
-	list, err := e.EvalList(ctx, rule, node.Raw())
+	list, err := e.evalList(ctx, rule, node.Raw(), nil, htmlContent, initialJSResult)
 	if err != nil {
 		return "", err
 	}
@@ -391,7 +454,7 @@ var jsonPlainPath = regexp.MustCompile(`^[A-Za-z0-9_.\[\]-]+$`)
 var simpleAttrRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 // extractGetter 在节点上按 selector 查找子节点并提取 getter 值。
-func extractGetter(node RuleNode, selector, getter string) string {
+func extractGetter(node RuleNode, selector, getter string, htmlContent bool) string {
 	if node.Kind != NodeHTML || node.docNode == nil {
 		return ""
 	}
@@ -419,12 +482,16 @@ func extractGetter(node RuleNode, selector, getter string) string {
 	first := sel.First()
 	switch getter {
 	case "textNodes", "ownText", "html", "all":
-		if out := getResultLast(sel, getter); len(out) > 0 {
+		out := getResultLast(sel, getter)
+		if htmlContent && getter != "all" {
+			return joinContent(out)
+		}
+		if len(out) > 0 {
 			return out[0]
 		}
 		return ""
 	default:
-		if v, ok := first.Attr(getter); ok {
+		if v, ok := cssHTMLAttribute(first, getter); ok {
 			return v
 		}
 		return ""

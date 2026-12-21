@@ -1,5 +1,5 @@
 import { api } from '@/api/reader'
-import type { Model } from '@/api/client'
+import { ApiError, originalJsonDocument, type Model } from '@/api/client'
 import { jsonObject } from './sourceDraft'
 
 export interface NewSourceInput {
@@ -53,20 +53,38 @@ export async function exportSourcesBundle(ids?: string[]) {
   return {
     count: items.length,
     filename: exportFilename(),
-    json: JSON.stringify(items, null, 2),
+    json: originalJsonDocument(items) ?? JSON.stringify(items, null, 2),
   }
+}
+
+export interface DeleteSelectedOptions {
+  shouldContinue?: () => boolean
+  onStop?: (reason: 'aborted' | 'unauthorized', error?: unknown) => void
 }
 
 export async function deleteSelectedSources<T extends { id: string; book_source_type: number }>(
   sources: T[],
   remove: (id: string) => Promise<void>,
+  options?: DeleteSelectedOptions,
 ): Promise<{ deleted: number; failed: T[] }> {
   const failed: T[] = []
   let deleted = 0
   for (const source of sources) {
     if (source.book_source_type === 3) continue
-    try { await remove(source.id); deleted++ }
-    catch { failed.push(source) }
+    if (options?.shouldContinue && !options.shouldContinue()) {
+      options.onStop?.('aborted')
+      break
+    }
+    try {
+      await remove(source.id)
+      deleted++
+    } catch (error) {
+      failed.push(source)
+      if (error instanceof ApiError && error.status === 401) {
+        options?.onStop?.('unauthorized', error)
+        break
+      }
+    }
   }
   return { deleted, failed }
 }

@@ -20,51 +20,55 @@ import (
 
 // Deps 是构造 API 服务的依赖集合。
 type Deps struct {
-	Auth          *service.AuthService
-	Sources       *service.SourceService
-	Debug         *service.DebugService
-	Search        *service.SearchService
-	Books         *service.BookService
-	Progress      *service.ProgressService
-	Mapping       *service.MappingService
-	Overrides     *service.OverrideService
-	TOC           *service.TOCService
-	Content       *service.ContentService
-	Import        LocalImporter
-	ImportTimeout time.Duration
-	Settings      *service.SettingsService
-	Bookmarks     *service.BookmarkService
-	ReplaceRules  *service.ReplaceRuleService
-	Jobs          *service.JobService
-	Storage       storage.Provider
-	DBPing        func(context.Context) error
-	RedisPing     func(context.Context) error
-	SchemaPing    func(context.Context) error
-	SandboxPing   func(context.Context) error
-	Log           *slog.Logger
+	Auth               *service.AuthService
+	Sources            *service.SourceService
+	Debug              *service.DebugService
+	Search             *service.SearchService
+	Books              *service.BookService
+	Progress           *service.ProgressService
+	Mapping            *service.MappingService
+	Overrides          *service.OverrideService
+	TOC                *service.TOCService
+	Content            *service.ContentService
+	Import             LocalImporter
+	ImportTimeout      time.Duration
+	BoundImportStaging bool
+	ReportOverdueJobs  bool
+	Settings           *service.SettingsService
+	Bookmarks          *service.BookmarkService
+	ReplaceRules       *service.ReplaceRuleService
+	Jobs               *service.JobService
+	Storage            storage.Provider
+	DBPing             func(context.Context) error
+	RedisPing          func(context.Context) error
+	SchemaPing         func(context.Context) error
+	SandboxPing        func(context.Context) error
+	Log                *slog.Logger
 }
 
 // Server 实现全部已冻结的 OpenAPI 操作。
 type Server struct {
 	Unimplemented
 
-	Auth          *service.AuthService
-	Sources       *service.SourceService
-	Debug         *service.DebugService
-	Search        *service.SearchService
-	Books         *service.BookService
-	Progress      *service.ProgressService
-	Mapping       *service.MappingService
-	Overrides     *service.OverrideService
-	TOC           *service.TOCService
-	Content       *service.ContentService
-	Import        LocalImporter
-	importTimeout time.Duration
-	Settings      *service.SettingsService
-	Bookmarks     *service.BookmarkService
-	ReplaceRules  *service.ReplaceRuleService
-	Jobs          *service.JobService
-	Storage       storage.Provider
+	Auth              *service.AuthService
+	Sources           *service.SourceService
+	Debug             *service.DebugService
+	Search            *service.SearchService
+	Books             *service.BookService
+	Progress          *service.ProgressService
+	Mapping           *service.MappingService
+	Overrides         *service.OverrideService
+	TOC               *service.TOCService
+	Content           *service.ContentService
+	Import            LocalImporter
+	importTimeout     time.Duration
+	importStage       chan struct{}
+	reportOverdueJobs bool
+	Settings          *service.SettingsService
+	Bookmarks         *service.BookmarkService
+	ReplaceRules      *service.ReplaceRuleService
+	Jobs              *service.JobService
+	Storage           storage.Provider
 
 	dbPing      func(context.Context) error
 	redisPing   func(context.Context) error
@@ -82,54 +86,107 @@ func NewServer(d Deps) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
+	var importStage chan struct{}
+	if d.BoundImportStaging {
+		// One 100 MiB staging file at a time in the 144 MiB v2 temporary filesystem.
+		importStage = make(chan struct{}, 1)
+	}
 	return &Server{
-		Auth:          d.Auth,
-		Sources:       d.Sources,
-		Debug:         d.Debug,
-		Search:        d.Search,
-		Books:         d.Books,
-		Progress:      d.Progress,
-		Mapping:       d.Mapping,
-		Overrides:     d.Overrides,
-		TOC:           d.TOC,
-		Content:       d.Content,
-		Import:        d.Import,
-		importTimeout: d.ImportTimeout,
-		Settings:      d.Settings,
-		Bookmarks:     d.Bookmarks,
-		ReplaceRules:  d.ReplaceRules,
-		Jobs:          d.Jobs,
-		Storage:       d.Storage,
-		dbPing:        d.DBPing,
-		redisPing:     d.RedisPing,
-		schemaPing:    d.SchemaPing,
-		sandboxPing:   d.SandboxPing,
-		log:           log,
+		Auth:              d.Auth,
+		Sources:           d.Sources,
+		Debug:             d.Debug,
+		Search:            d.Search,
+		Books:             d.Books,
+		Progress:          d.Progress,
+		Mapping:           d.Mapping,
+		Overrides:         d.Overrides,
+		TOC:               d.TOC,
+		Content:           d.Content,
+		Import:            d.Import,
+		importTimeout:     d.ImportTimeout,
+		importStage:       importStage,
+		reportOverdueJobs: d.ReportOverdueJobs,
+		Settings:          d.Settings,
+		Bookmarks:         d.Bookmarks,
+		ReplaceRules:      d.ReplaceRules,
+		Jobs:              d.Jobs,
+		Storage:           d.Storage,
+		dbPing:            d.DBPing,
+		redisPing:         d.RedisPing,
+		schemaPing:        d.SchemaPing,
+		sandboxPing:       d.SandboxPing,
+		log:               log,
 	}
 }
 
 // Handler 组装公开 HTTP 中间件与路由：受保护探针与 /api/v1 OpenAPI 路由。
 // /metrics 与 /debug/pprof 不再挂载到公开路由，由 OpsHandler 仅在回环/内网地址暴露。
 func (s *Server) Handler() http.Handler {
+	return s.handler(nil)
+}
+
+// BrowserHandler mounts the existing product routes behind the v2 browser
+// boundary only. This does not select an authentication mode per request.
+func (s *Server) BrowserHandler(auth *BrowserAuth) http.Handler {
+	if auth == nil {
+		panic("v2 browser auth is required")
+	}
+	return auth.defaultEntrance(s.handler(auth))
+}
+
+func (s *Server) handler(auth *BrowserAuth) http.Handler {
 	r := chi.NewRouter()
 	r.Use(securityHeaders)
 	r.Use(RequestID)
-	r.Use(Recover(s.log))
 	r.Use(Logging(s.log))
+	r.Use(Recover(s.log))
+	if auth != nil {
+		r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+			writeErrorCode(w, req, http.StatusNotFound, "not_found")
+		})
+		r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+			writeErrorCode(w, req, http.StatusMethodNotAllowed, "method_not_allowed")
+		})
+	}
 
 	r.Group(func(protected chi.Router) {
-		protected.Use(s.AuthMiddleware)
+		if auth == nil {
+			protected.Use(s.AuthMiddleware)
+		} else {
+			protected.Use(func(next http.Handler) http.Handler {
+				guard := auth.Handler(next)
+				return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					switch req.Method + " " + req.URL.Path {
+					case "GET /healthz", "GET /readyz", "GET /api/v1/healthz", "GET /api/v1/readyz":
+						next.ServeHTTP(w, req)
+					default:
+						guard.ServeHTTP(w, req)
+					}
+				})
+			})
+		}
 		protected.Use(IdempotencyKeyValidation(s.log))
+		if auth != nil {
+			// These operations do not exist in the frozen v1 contract. Their
+			// implementation lives only in the cookie auth boundary.
+			unreachable := func(w http.ResponseWriter, req *http.Request) {
+				writeErrorCode(w, req, http.StatusNotFound, "not_found")
+			}
+			protected.Post("/api/v1/auth/password", unreachable)
+			protected.Post("/api/v1/auth/username", unreachable)
+			protected.Get("/api/v1/auth/users", unreachable)
+			protected.Post("/api/v1/auth/users", unreachable)
+			protected.Patch("/api/v1/auth/users/{userId}", unreachable)
+			protected.Get("/api/v1/auth/sessions", unreachable)
+			protected.Delete("/api/v1/auth/sessions", unreachable)
+			protected.Delete("/api/v1/auth/sessions/{deviceSessionId}", unreachable)
+		}
 
-		// 容器编排探针（docker-compose / k8s 用根路径）。
 		protected.Get("/healthz", s.Healthz)
 		protected.Get("/readyz", s.Readyz)
-
 		HandlerWithOptions(s, ChiServerOptions{
 			BaseURL:    "/api/v1",
 			BaseRouter: protected,
-			// 缺失 If-Match（PUT /books/{id}/progress）按契约返回 428 precondition_required，
-			// 其余参数绑定错误统一 400 validation_error。
 			ErrorHandlerFunc: func(w http.ResponseWriter, req *http.Request, err error) {
 				var headerErr *RequiredHeaderError
 				if errors.As(err, &headerErr) && strings.EqualFold(headerErr.ParamName, "If-Match") {
@@ -139,12 +196,8 @@ func (s *Server) Handler() http.Handler {
 				writeErrorCode(w, req, http.StatusBadRequest, "validation_error")
 			},
 		})
-
-		// 封面同源代理不在冻结的 OpenAPI 操作集内：作为受保护资源路由直接挂载，
-		// 避免为防盗链改动 docs/openapi.yaml 与生成代码。
 		protected.Get("/api/v1/books/{bookId}/cover", s.BookCover)
 	})
-
 	return r
 }
 
@@ -198,7 +251,15 @@ func (s *Server) Readyz(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 		}
 	}
-	payload := map[string]any{"status": "ok", "checks": checks}
+	// Keep the frozen OpenAPI response shape. Outside the authorized probe
+	// this object is always empty and never discloses a component name.
+	payload := map[string]any{"status": "ok", "checks": map[string]string{}}
+	if e := browserTarget(r); e.auth == nil || e.privateProbe {
+		payload["checks"] = checks
+	}
+	if browserTarget(r).auth != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	if status != http.StatusOK {
 		payload["status"] = "degraded"
 	}

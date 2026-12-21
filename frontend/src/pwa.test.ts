@@ -15,6 +15,9 @@ describe('PWA app shell', () => {
     expect(isCacheableShellURL('https://reader.example.com/api/v1/books', origin)).toBe(false)
     expect(isCacheableShellURL('https://reader.example.com/api/v1/auth/me', origin)).toBe(false)
     expect(isCacheableShellURL('https://reader.example.com/sw.js', origin)).toBe(false)
+    expect(isCacheableShellURL('https://reader.example.com/readyz', origin)).toBe(false)
+    expect(isCacheableShellURL('https://reader.example.com/download/private-file', origin)).toBe(false)
+    expect(isCacheableShellURL('https://reader.example.com/assets/app.js?unexpected', origin)).toBe(false)
     expect(isCacheableShellURL('https://other.example.com/assets/app.js', origin)).toBe(false)
     expect(isCacheableShellURL('https://reader.example.com/assets/app.js', origin, 'POST')).toBe(false)
   })
@@ -22,7 +25,7 @@ describe('PWA app shell', () => {
   it('public/sw.js explicitly rejects /api/*, Set-Cookie, and non-basic responses and manifest is valid JSON', () => {
     expect(swSource).toContain("url.pathname.startsWith('/api/')")
     expect(swSource).toContain("response.type !== 'basic'")
-    expect(swSource).toContain("response.headers.has('Set-Cookie')")
+    expect(swSource).toContain("h.has('Set-Cookie')")
     expect(swSource).toContain('no-store')
     const manifest = JSON.parse(manifestRaw) as { start_url?: string; display?: string }
     expect(manifest.start_url).toBe('/bookshelf')
@@ -38,6 +41,6 @@ describe('PWA app shell', () => {
     await registerAppShell(false)
     expect(register).not.toHaveBeenCalled()
     await registerAppShell(true)
-    expect(register).toHaveBeenCalledWith('/sw.js', { scope: '/' })
+    expect(register).toHaveBeenCalledWith('/sw.js', { scope: '/', updateViaCache: 'none' })
   })
 })

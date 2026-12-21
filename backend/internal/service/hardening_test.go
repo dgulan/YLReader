@@ -205,11 +205,14 @@ func TestReplaceRuleLengthAndContentOutputCap(t *testing.T) {
 
 func TestWorkerPoolExecuteSafeRecoversPanic(t *testing.T) {
 	wp := NewWorkerPool(nil, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	wp.SetExecuteFunc(func(context.Context, uuid.UUID) error {
+	determined, err := wp.executeSafe(context.Background(), func(context.Context, uuid.UUID) error {
 		panic("boom")
-	})
-	if err := wp.executeSafe(context.Background(), 1, uuid.New()); err == nil || !strings.Contains(err.Error(), "panic") {
+	}, uuid.New())
+	if err == nil || !strings.Contains(err.Error(), "panic") {
 		t.Fatalf("executeSafe err = %v, want panic error", err)
+	}
+	if determined {
+		t.Fatal("an ordinary panic must not be reported as a known pre-effect failure")
 	}
 }
 

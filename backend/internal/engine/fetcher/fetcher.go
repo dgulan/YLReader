@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
 
@@ -44,24 +46,37 @@ const (
 	DefaultRetries               = 2
 )
 
+const (
+	nat64WellKnown = "64:ff9b::/96"
+	nat64LocalUse  = "64:ff9b:1::/48"
+)
+
+var nat64Prefixes = mustPrefixes(nat64WellKnown, nat64LocalUse)
+
 // blockedCIDRs 是 netip 内置判定之外仍需显式阻断的保留/特殊网段。
 var blockedCIDRs = mustPrefixes(
+	"0.0.0.0/8",      // this network
 	"100.64.0.0/10",  // CGNAT
 	"198.18.0.0/15",  // benchmark
 	"169.254.0.0/16", // link-local IPv4（冗余但显式）
 	"240.0.0.0/4",    // reserved / class E
-	"64:ff9b::/96",   // NAT64
-	"64:ff9b:1::/48", // NAT64 local-use
-	"2002::/16",      // 6to4
-	"2001::/32",      // Teredo
-	"2001:db8::/32",  // documentation
+	"::/96",          // deprecated IPv4-compatible addresses
+	"fec0::/10",      // deprecated IPv6 site-local
+	nat64WellKnown,
+	nat64LocalUse,
+	"2002::/16",     // 6to4
+	"2001::/32",     // Teredo
+	"2001:db8::/32", // documentation
 )
 
 // Config 定义抓取客户端参数。零值字段取默认值。
 type Config struct {
 	// DomainLimiter is shared across all outbound attempts, including redirects.
 	// Production always supplies one; nil is allowed for isolated engine tests.
-	DomainLimiter         *DomainLimiter
+	DomainLimiter *DomainLimiter
+	// OnBlockedRequest observes a request denied by the IP policy. The callback
+	// must be safe to call concurrently.
+	OnBlockedRequest      func(reason string)
 	ConnectTimeout        time.Duration
 	TLSHandshakeTimeout   time.Duration
 	ResponseHeaderTimeout time.Duration
@@ -141,9 +156,10 @@ func normalize(c Config) Config {
 	return c
 }
 
-// IsBlockedIP 判定一个 IP 是否属于 SSRF 需阻断的网段。入参为 v4-mapped v6 时先 Unmap。
+// IsBlockedIP rejects prohibited address classes and scoped destinations.
 func IsBlockedIP(addr netip.Addr) bool {
-	a := addr.Unmap()
+	scoped := addr.Zone() != ""
+	a := addr.WithZone("").Unmap()
 	if !a.IsValid() {
 		return true
 	}
@@ -161,7 +177,7 @@ func IsBlockedIP(addr netip.Addr) bool {
 			return true
 		}
 	}
-	return false
+	return scoped
 }
 
 // Get 发起一次 GET 请求并返回 UTF-8 解码后的响应。
@@ -171,6 +187,7 @@ func (f *Fetcher) Get(ctx context.Context, rawURL string, header http.Header) (*
 
 // Fetch 发起请求，执行 SSRF 校验、重定向策略、幂等重试与编码转换。
 func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.Header, body io.Reader) (*Response, error) {
+	reportAttempt, _ := ctx.Value(searchPolicyKey{}).(searchReporter)
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("%w: parse url: %v", ErrUnsafeURL, err)
@@ -190,8 +207,24 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 
 	var lastErr error
 	for attempt := 0; attempt < attempts; attempt++ {
+		var measured *attemptTiming
+		if reportAttempt != nil {
+			measured = &attemptTiming{data: SearchFetchAttempt{Number: attempt + 1}, start: time.Now()}
+		}
+		report := func(result error) {
+			if measured != nil {
+				reportAttempt(measured.finish(result))
+			}
+		}
 		if attempt > 0 {
-			if err := sleepBackoff(ctx, f.cfg.backoff(attempt)); err != nil {
+			delay := f.cfg.backoff(attempt)
+			wait := time.Now()
+			err := sleepBackoff(ctx, delay)
+			if measured != nil {
+				measured.data.BackoffUS = time.Since(wait).Microseconds()
+			}
+			if err != nil {
+				report(err)
 				return nil, err
 			}
 		}
@@ -203,36 +236,66 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 			}
 			attemptBody = replayed
 		}
-		resp, err := f.do(ctx, method, rawURL, header, attemptBody)
+		httpCtx := ctx
+		if measured != nil {
+			httpCtx = measured.attach(ctx)
+			measured.data.Started = true
+		}
+		resp, err := f.do(httpCtx, method, rawURL, header, attemptBody)
 		if err != nil {
+			report(err)
 			lastErr = err
 			if !isRetryableErr(err) {
+				if observe := f.cfg.OnBlockedRequest; observe != nil {
+					var blocked *blockedRequestError
+					if errors.As(err, &blocked) {
+						observe(blocked.reason)
+					}
+				}
 				return nil, err
 			}
 			continue
 		}
+		if measured != nil {
+			measured.data.Status = resp.StatusCode
+		}
 		if resp.StatusCode < 500 {
 			if challengeHeader(resp.Header) {
 				resp.Body.Close()
+				report(ErrChallengeRequired)
 				return nil, ErrChallengeRequired
 			}
-			decoded, err := f.decodeWithContext(ctx, resp, rawURL)
+			decoded, err := f.decodeWithContext(httpCtx, resp, rawURL)
 			if err == nil && challengeResponse(decoded.StatusCode, decoded.Header, decoded.Body) {
+				report(ErrChallengeRequired)
 				return nil, ErrChallengeRequired
 			}
+			report(err)
 			return decoded, err
 		}
 		// 5xx：幂等请求重试。
 		lastErr = &HTTPStatusError{StatusCode: resp.StatusCode}
 		if challengeHeader(resp.Header) {
 			resp.Body.Close()
+			report(ErrChallengeRequired)
 			return nil, ErrChallengeRequired
 		}
-		prefix, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		limit := min(f.cfg.MaxBodyBytes, challengeInspectionLimit)
+		mode, _ := ctx.Value(responseModeKey{}).(responseMode)
+		if mode.binaryLimit > 0 {
+			limit = min(limit, mode.binaryLimit)
+		}
+		prefix, readErr := readSearchResponse(httpCtx, resp.Body, limit, false)
 		resp.Body.Close()
+		if errors.Is(readErr, ErrResponseBudget) {
+			report(readErr)
+			return nil, readErr
+		}
 		if challengeResponse(resp.StatusCode, resp.Header, prefix) {
+			report(ErrChallengeRequired)
 			return nil, ErrChallengeRequired
 		}
+		report(lastErr)
 	}
 	// 两个重试耗尽出口（5xx 与网络/TLS）统一包装 ErrUpstreamError，
 	// 供上层 errors.Is 精确映射为 502 source_request_failed。
@@ -267,6 +330,14 @@ func validateTarget(u *url.URL) error {
 			return fmt.Errorf("%w: invalid port %q", ErrUnsafeURL, p)
 		}
 	}
+	return validateTargetScope(u)
+}
+
+func validateTargetScope(u *url.URL) error {
+	ip, err := netip.ParseAddr(u.Hostname())
+	if err == nil && ip.Zone() != "" {
+		return fmt.Errorf("%w: scoped address is not allowed", ErrUnsafeURL)
+	}
 	return nil
 }
 
@@ -300,7 +371,7 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 	if mode.binaryLimit > 0 {
 		limit = min(limit, mode.binaryLimit)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	raw, err := readSearchResponse(ctx, resp.Body, limit, true)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUpstreamError, err)
 	}
@@ -309,20 +380,23 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 	}
 	data := raw
 	if mode.binaryLimit == 0 {
-		encoding, name, certain := charset.DetermineEncoding(raw, ct)
-		peek := raw[:min(len(raw), 1024)]
-		if !certain && !bytes.Contains(bytes.ToLower(peek), []byte("charset")) {
-			switch {
-			case mode.charset == "gb18030":
-				encoding = simplifiedchinese.GB18030
-			case mode.charset == "gbk" || mode.charset == "gb2312":
-				encoding = simplifiedchinese.GBK
-			case name == "windows-1252" && !utf8.Valid(raw):
-				encoding = simplifiedchinese.GB18030
+		detected, name, certain := charset.DetermineEncoding(raw, ct)
+		if !certain && !htmlCharsetDeclared(raw, detected) {
+			switch strings.ToLower(mode.charset) {
+			case "gb18030":
+				detected = simplifiedchinese.GB18030
+			case "gbk", "gb2312":
+				detected = simplifiedchinese.GBK
+			case "utf-8", "utf8":
+				detected, _ = charset.Lookup("utf-8")
+			default:
+				if name == "windows-1252" && !utf8.Valid(raw) {
+					detected = simplifiedchinese.GB18030
+				}
 			}
 		}
-		r := transform.NewReader(bytes.NewReader(raw), encoding.NewDecoder())
-		data, err = io.ReadAll(io.LimitReader(r, limit+1))
+		r := transform.NewReader(bytes.NewReader(raw), detected.NewDecoder())
+		data, err = readBudgetedResponse(ctx, r, limit, true)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrUpstreamError, err)
 		}
@@ -344,7 +418,30 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 	}, nil
 }
 
-// checkRedirect 限制跳数、校验 scheme、跨 host 或 https->http 降级剥离敏感头。
+// htmlCharsetDeclared distinguishes an actual HTML meta declaration from the
+// UTF-8 and Windows-1252 guesses made by charset.DetermineEncoding.
+func htmlCharsetDeclared(raw []byte, detected encoding.Encoding) bool {
+	if detected != encoding.Nop {
+		// An explicit Windows-1252 meta uses the HTML decoder wrapper.
+		return detected != charmap.Windows1252
+	}
+	// A UTF-16 meta is treated as UTF-8 by the HTML prescan and also returns
+	// encoding.Nop. Suppress the UTF-8 guess while retaining ASCII markup,
+	// encoding labels, and the original byte boundary of the prescan.
+	const sniffLimit = 1024
+	peek := raw[:min(len(raw), sniffLimit)]
+	var ascii [sniffLimit]byte
+	for i, b := range peek {
+		if b >= utf8.RuneSelf {
+			b = '?'
+		}
+		ascii[i] = b
+	}
+	meta, _, _ := charset.DetermineEncoding(ascii[:len(peek)], "")
+	return meta != charmap.Windows1252
+}
+
+// checkRedirect validates the destination and enforces the metadata origin on every hop.
 func (f *Fetcher) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= f.cfg.MaxRedirects {
 		return fmt.Errorf("%w: more than %d redirects", ErrRedirectTooMany, f.cfg.MaxRedirects)
@@ -352,53 +449,13 @@ func (f *Fetcher) checkRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 		return fmt.Errorf("fetcher: unsupported redirect scheme %q", req.URL.Scheme)
 	}
-	if len(via) > 0 {
-		origin := via[0].URL
-		prev := via[len(via)-1].URL
-		if prev.Scheme != req.URL.Scheme || !strings.EqualFold(prev.Host, req.URL.Host) {
-			req.Header.Del("Referer")
-		}
-		if isCrossOriginOrDowngrade(origin, req.URL) || isCrossOriginOrDowngrade(prev, req.URL) {
-			stripSensitiveRedirectHeaders(req.Header)
-		}
+	if err := validateTargetScope(req.URL); err != nil {
+		return err
+	}
+	if !redirectMetadataAllowed(req.URL, via) {
+		RemoveUnscopedMetadata(req.Header)
 	}
 	return nil
-}
-
-func isCrossOriginOrDowngrade(prev, next *url.URL) bool {
-	if prev == nil || next == nil {
-		return true
-	}
-	if !strings.EqualFold(prev.Hostname(), next.Hostname()) {
-		return true
-	}
-	return strings.EqualFold(prev.Scheme, "https") && strings.EqualFold(next.Scheme, "http")
-}
-
-func stripSensitiveRedirectHeaders(h http.Header) {
-	if h == nil {
-		return
-	}
-	h.Del("Authorization")
-	h.Del("Proxy-Authorization")
-	h.Del("Cookie")
-	h.Del("Cookie2")
-	for k := range h {
-		canonical := http.CanonicalHeaderKey(k)
-		if strings.HasPrefix(canonical, "X-") || isSensitiveHeaderName(canonical) {
-			h.Del(k)
-		}
-	}
-}
-
-func isSensitiveHeaderName(canonical string) bool {
-	lower := strings.ToLower(canonical)
-	return strings.Contains(lower, "auth") ||
-		strings.Contains(lower, "token") ||
-		strings.Contains(lower, "secret") ||
-		strings.Contains(lower, "session") ||
-		strings.Contains(lower, "cookie") ||
-		strings.Contains(lower, "key")
 }
 
 // dialContext 解析目标全部 IP，过滤被阻断的地址，对剩余 IP 依次拨号，任一成功即返回。
@@ -419,9 +476,12 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 	// 第 1 步：host 已是 IP 字面量时，直接 IsBlockedIP 校验并拨号，无需 DNS 解析。
 	if ip, perr := netip.ParseAddr(host); perr == nil {
 		if IsBlockedIP(ip) {
-			return nil, fmt.Errorf("%w: %s", ErrSSRFBlocked, ip)
+			return nil, &blockedRequestError{
+				error:  fmt.Errorf("%w: %s", ErrSSRFBlocked, ip),
+				reason: ssrfBlockReason(ip),
+			}
 		}
-		return dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		return measuredDial(ctx, dial, network, net.JoinHostPort(ip.Unmap().String(), port))
 	}
 
 	resolve := cfg.resolveFunc
@@ -430,7 +490,7 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 			return net.DefaultResolver.LookupNetIP(ctx, network, host)
 		}
 	}
-	ips, err := resolve(ctx, "ip", host)
+	ips, err := measuredResolve(ctx, resolve, host)
 	if err != nil {
 		return nil, err
 	}
@@ -440,23 +500,50 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 
 	var errs []error
 	attempted := 0
+	blockReason := ""
 	for _, ip := range ips {
 		if IsBlockedIP(ip) {
 			errs = append(errs, fmt.Errorf("%w: %s", ErrSSRFBlocked, ip))
+			reason := ssrfBlockReason(ip)
+			switch {
+			case blockReason == "":
+				blockReason = reason
+			case blockReason != reason:
+				blockReason = "other"
+			}
 			continue
 		}
 		attempted++
 		target := ip.Unmap()
-		conn, err := dial(ctx, network, net.JoinHostPort(target.String(), port))
+		conn, err := measuredDial(ctx, dial, network, net.JoinHostPort(target.String(), port))
 		if err == nil {
 			return conn, nil
 		}
 		errs = append(errs, err)
 	}
 	if attempted == 0 {
-		return nil, fmt.Errorf("%w: all resolved addresses for %q are blocked", ErrSSRFBlocked, host)
+		return nil, &blockedRequestError{
+			error:  fmt.Errorf("%w: all resolved addresses for %q are blocked", ErrSSRFBlocked, host),
+			reason: blockReason,
+		}
 	}
 	return nil, fmt.Errorf("fetcher: dial %q: %w", host, errors.Join(errs...))
+}
+
+// ssrfBlockReason labels an already-denied address without changing the policy.
+func ssrfBlockReason(ip netip.Addr) string {
+	switch {
+	case ip.Is4In6():
+		return "mapped"
+	case ip.IsLoopback():
+		return "loopback"
+	case ip.IsPrivate():
+		return "private"
+	case nat64Prefixes[0].Contains(ip) || nat64Prefixes[1].Contains(ip):
+		return "nat64"
+	default:
+		return "other"
+	}
 }
 
 func mustPrefixes(ss ...string) []netip.Prefix {

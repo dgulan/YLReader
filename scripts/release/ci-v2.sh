@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Validation only. No registry login, Docker push, compose up, migrations, or database access setup.
+set -euo pipefail
+umask 077
+[[ $EUID -ne 0 ]] || { echo 'Validation requires an unprivileged user.' >&2; exit 1; }
+repo=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+cd "$repo"
+[[ $# == 1 ]] || { echo 'usage: ci-v2.sh api|go|frontend|compose|layout' >&2; exit 64; }
+scratch=$(mktemp -d /tmp/ylrc.XXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir -m 700 "$scratch"/{home,c,t}
+[[ $(stat -c '%a:%u' "$scratch/c") == "700:$EUID" && $(readlink -f "$scratch/c") == "$scratch/c" ]]
+modcache=$(env GOENV=off GOTOOLCHAIN=local go env GOMODCACHE 2>/dev/null || true)
+gocache=$(env GOENV=off GOTOOLCHAIN=local go env GOCACHE 2>/dev/null || true)
+# No inherited DB, Valkey, proxy, credentials, GOTMPDIR, go flags, or npm user configuration.
+clean(){ env -i PATH="$PATH" HOME="$scratch/home" TMPDIR="$scratch/t" LANG=C.UTF-8 \
+  GOMODCACHE="$modcache" GOCACHE="$gocache" GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local \
+  GOENV=off GOTELEMETRY=off "$@"; }
+go_ready(){
+  [[ -d "$modcache" && -n "$gocache" ]]
+  [[ $(clean go version) == 'go version go1.27.5 linux/amd64' ]]
+}
+node_ready(){
+  [[ $(clean node --version) == 'v22.23.5' && $(clean npm --version) == '10.9.9' ]]
+}
+case "$1" in
+  api)
+    go_ready; node_ready
+    gen_go=$(command -v oapi-codegen)
+    gen_ts="$repo/frontend/node_modules/.bin/openapi-typescript"
+    clean "$gen_go" --version | grep -Eq '(^|[[:space:]])v2\.4\.1([[:space:]]|$)'
+    clean "$gen_ts" --version | grep -Exq 'v?7\.13\.0'
+    # The v2 Go artifact is types-only; handlers served by the product are not regenerated here.
+    clean "$gen_go" -generate types -package browsercontract -o "$scratch/v2.go" docs/openapi-v2-candidate.yaml
+    clean "$gen_ts" docs/openapi-v2-candidate.yaml -o "$scratch/schemaV2.d.ts"
+    cmp "$scratch/v2.go" backend/internal/api/browsercontract/generated.gen.go
+    cmp "$scratch/schemaV2.d.ts" frontend/src/api/schemaV2.d.ts
+    printf 'v2 OpenAPI generated artifacts match byte for byte\n'
+    ;;
+  go)
+    go_ready
+    cd backend
+    clean W65_CONTROL_ROOT="$scratch/c" go test -json -mod=readonly -buildvcs=false -p 2 -count=1 \
+      -run '^(TestW65Target0166|TestW65Target0168|TestW65Target0196)$' ./cmd/backup > "$scratch/w65.jsonl" || {
+        cat "$scratch/w65.jsonl"; exit 1;
+      }
+    cat "$scratch/w65.jsonl"
+    python3 - "$scratch/w65.jsonl" <<'W65'
+import collections
+import json
+import sys
+want = {"TestW65Target0166": 8, "TestW65Target0168": 6, "TestW65Target0196": 7}
+tops = set()
+subs = collections.defaultdict(set)
+for line in open(sys.argv[1], encoding="utf-8"):
+    item = json.loads(line)
+    if item.get("Action") not in {"pass", "skip", "fail"} or not item.get("Test"):
+        continue
+    case = item["Test"]
+    top, _, sub = case.partition("/")
+    if item["Action"] != "pass" or top not in want:
+        sys.exit("Unexpected W65 result: " + case)
+    if sub:
+        subs[top].add(sub)
+    else:
+        tops.add(top)
+if tops != set(want) or {k: len(v) for k, v in subs.items()} != want:
+    sys.exit("Incomplete W65 test execution")
+W65
+    clean W65_CONTROL_ROOT="$scratch/c" go test -mod=readonly -buildvcs=false -p 2 -count=1 ./...
+    clean W65_CONTROL_ROOT="$scratch/c" go test -mod=readonly -buildvcs=false -p 2 -count=1 -run '^$' ./...
+    clean W65_CONTROL_ROOT="$scratch/c" go test -mod=readonly -buildvcs=false -p 2 -count=1 -tags integration -run '^$' ./...
+    ;;
+  frontend)
+    node_ready
+    cd frontend
+    clean npm run type-check
+    clean npm test
+    clean npm run build
+    ;;
+  compose)
+    export COMPOSE_DISABLE_ENV_FILE=1
+    # A parser-only fixture. The marked strings are not credentials or a deployable .env.
+    cat >"$scratch/compose.env" <<'FIXTURE'
+YLREADER_APP_IMAGE=ylreader-ci/app:compose-model-only
+YLREADER_WORKER_IMAGE=ylreader-ci/worker:compose-model-only
+YLREADER_PG_IMAGE=postgres:16.16
+YLREADER_VALKEY_IMAGE=valkey/valkey:8.1.13
+YLREADER_PG_BOOTSTRAP_PASSWORD=NOT_A_CREDENTIAL
+YLREADER_MIGRATOR_PASSWORD=NOT_A_CREDENTIAL
+YLREADER_APP_PASSWORD=NOT_A_CREDENTIAL
+YLREADER_VALKEY_PASSWORD=NOT_A_CREDENTIAL
+YLREADER_HEADER_KEY=NOT_A_VALID_KEY
+YLREADER_SEED_USER=invalid-model-fixture
+YLREADER_SEED_PASSWORD=NOT_A_CREDENTIAL
+YLREADER_V2_PG_IP=172.30.81.10
+YLREADER_V2_VALKEY_IP=172.30.81.11
+YLREADER_V2_ORIGIN=https://127.0.0.1:8443
+YLREADER_V2_HTTPS_PORT=8443
+YLREADER_V2_TLS_DIR=/nonexistent-ylreader-ci-tls
+YLREADER_V2_SUBNET=172.30.81.0/24
+FIXTURE
+    clean COMPOSE_DISABLE_ENV_FILE=1 docker compose --project-name ylreader-ci-model --env-file "$scratch/compose.env" -f compose.v2.yaml config --format json > "$scratch/compose.json"
+    python3 - "$scratch/compose.json" <<'COMPOSE'
+import json
+import sys
+def require(ok, message):
+    if not ok:
+        sys.exit(message)
+with open(sys.argv[1], encoding="utf-8") as stream:
+    model = json.load(stream)
+services = model["services"]
+require(set(services) == {"pg", "valkey", "permissions", "migrate", "app", "worker1", "worker2"}, "Unexpected v2 Compose services")
+for name, service in services.items():
+    require(service.get("pull_policy") == "never", f"Unexpected pull policy: {name}")
+    if name.startswith("worker"):
+        require(service.get("network_mode") == "none" and service.get("read_only") and service.get("user") == "10001:10001", f"Worker isolation changed: {name}")
+        require(service.get("image") == "ylreader-ci/worker:compose-model-only", f"Worker image changed: {name}")
+    if name != "app":
+        require(not service.get("ports"), f"Unexpected published dependency: {name}")
+require(services["app"].get("image") == "ylreader-ci/app:compose-model-only", "App image changed")
+require(all(port.get("host_ip") == "127.0.0.1" for port in services["app"].get("ports", ())), "Unexpected App bind address")
+print("Canonical v2 Compose model validated (no services started)")
+COMPOSE
+    ;;
+  layout)
+    for role in app worker; do
+      file="scripts/release/Dockerfile.v2.$role"
+      [[ $(grep -Ec '^FROM scratch$' "$file") == 1 && $(grep -c '^FROM ' "$file") == 1 ]]
+      grep -Fxq 'USER 10001:10001' "$file"
+    done
+    [[ -r scripts/release/build-v2-offline.sh ]]
+    sha256sum scripts/release/{build-v2-offline.sh,Dockerfile.v2.app,Dockerfile.v2.worker} \
+      backend/go.{mod,sum} frontend/package-lock.json docs/openapi-v2-candidate.yaml
+    printf 'Qualified publication target names (not pushed): %s and %s; platform linux/amd64 only\n' \
+      ghcr.io/dgulan/ylreader ghcr.io/dgulan/ylreader-worker
+    ;;
+  *) echo 'unknown validation command' >&2; exit 64;;
+esac
+

@@ -1,4 +1,4 @@
-import { request, requestSearchStream, jsonBody, type Model } from './client'
+import { currentProfile, loginSession, request, requestJsonDocument, requestSearchStream, jsonBody, type Model } from './client'
 const id = encodeURIComponent
 export const api = {
   replaceRules: () => request<Model<'ReplaceRule'>[]>('/replace-rules'),
@@ -10,8 +10,8 @@ export const api = {
   cancelJob: (jobId: string) => request<void>(`/jobs/${id(jobId)}`, { method: 'DELETE' }),
   settings: (signal?: AbortSignal) => request<Model<'Settings'>>('/settings', { signal }),
   patchSettings: (patch: Model<'SettingsPatch'>, signal?: AbortSignal) => request<Model<'Settings'>>('/settings', { method: 'PATCH', ...jsonBody(patch), signal }),
-  login: (username: string, password: string) => request<Model<'TokensResponse'>>('/auth/login', { method: 'POST', ...jsonBody({ username, password }) }),
-  me: (signal?: AbortSignal) => request<Model<'User'>>('/auth/me', { signal }),
+  me: currentProfile,
+  login: loginSession,
   books: (page = 1, q = '', signal?: AbortSignal) => request<Model<'BookPage'>>(`/books?page=${page}&page_size=20&q=${id(q)}`, { signal }),
   book: (bookId: string, signal?: AbortSignal) => request<Model<'Book'>>(`/books/${id(bookId)}`, { signal }),
   updateBook: (bookId: string, data: Model<'BookUpdate'>) => request<Model<'Book'>>(`/books/${id(bookId)}`, { method: 'PATCH', ...jsonBody(data) }),
@@ -19,7 +19,7 @@ export const api = {
   importBook: (file: File) => request<Model<'BookImportResult'>>(`/books/import?filename=${id(file.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file }),
   source: (sourceId: string, signal?: AbortSignal) => request<Model<'Source'>>(`/sources/${id(sourceId)}`, { signal }),
   createSource: (data: Model<'SourceCreate'>) => request<Model<'Source'>>('/sources', { method: 'POST', ...jsonBody(data) }),
-  exportSources: (ids?: string[]) => request<Model<'Source'>[]>(`/sources/export${ids?.length ? `?ids=${ids.map(id).join(',')}` : ''}`),
+  exportSources: (ids?: string[]) => requestJsonDocument<Model<'Source'>[]>(`/sources/export${ids?.length ? `?ids=${ids.map(id).join(',')}` : ''}`),
   updateSource: (sourceId: string, data: Model<'SourceUpdate'>) => request<Model<'Source'>>(`/sources/${id(sourceId)}`, { method: 'PUT', ...jsonBody(data) }),
   deleteSource: (sourceId: string) => request<void>(`/sources/${id(sourceId)}`, { method: 'DELETE' }),
   debugSource: (sourceId: string, data: Model<'DebugRequest'>) => request<Model<'DebugResult'>>(`/sources/${id(sourceId)}/debug`, { method: 'POST', ...jsonBody(data) }),
@@ -29,7 +29,8 @@ export const api = {
   setChapterOverride: (bookId: string, chapterIndex: number, data: Model<'ChapterOverrideCreate'>, signal?: AbortSignal) => request<Model<'ChapterOverride'>>(`/books/${id(bookId)}/chapters/${chapterIndex}/override`, { method: 'POST', signal, ...jsonBody(data) }),
   deleteChapterOverride: (bookId: string, chapterIndex: number, signal?: AbortSignal) => request<void>(`/books/${id(bookId)}/chapters/${chapterIndex}/override`, { method: 'DELETE', signal }),
   switchSource: (bookId: string, data: Model<'SwitchSourceRequest'>, signal?: AbortSignal) => request<Model<'SwitchSourceResult'>>(`/books/${id(bookId)}/switch-source`, { method: 'POST', signal, ...jsonBody(data) }),
-  sources: (page = 1, q = '') => request<Model<'SourcePage'>>(`/sources?page=${page}&page_size=100&q=${id(q)}`),
+  sources: (page = 1, q = '', options?: { enabled?: boolean; signal?: AbortSignal }) =>
+    request<Model<'SourcePage'>>(`/sources?page=${page}&page_size=100&q=${id(q)}${options?.enabled === undefined ? '' : '&enabled=' + options.enabled}`, { signal: options?.signal }),
   importSources: (data: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite' = 'skip') => request<Model<'ImportResult'>>('/sources/import', { method: 'POST', ...jsonBody({ format: 'legado_json', data, dry_run, conflict_mode }) }),
   importSourcesFromUrl: (url: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite' = 'skip') => request<Model<'ImportResult'>>('/sources/import-url', { method: 'POST', ...jsonBody({ url, dry_run, conflict_mode }) }),
   search: (keyword: string, signal?: AbortSignal, onGroup?: (group: Model<'SearchGroup'>) => void, onProbe?: (searched: number) => void) => {

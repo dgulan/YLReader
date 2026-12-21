@@ -32,7 +32,7 @@ func (s *backupLocal) OpenDirectory(ctx context.Context, key string, create bool
 	if e != nil {
 		return nil, e
 	}
-	return &backupLocal{fd: fd}, nil
+	return &backupLocal{fd: fd, syncDirectory: s.syncDirectory}, nil
 }
 
 func (s *backupLocal) Location(ctx context.Context) (DirectoryLocation, error) {

@@ -21,15 +21,18 @@ const bookColumns = `id, user_id, book_type, normalized_name, normalized_author,
 	active_book_url, total_chapters, latest_chapter_title, latest_chapter_at, last_read_at,
 	version, created_at, updated_at, file_hash`
 
-func scanBook(row pgx.Row) (*Book, error) {
-	var b Book
-	err := row.Scan(
+func bookScanDest(b *Book) []any {
+	return []any{
 		&b.ID, &b.UserID, &b.BookType, &b.NormalizedName, &b.NormalizedAuthor, &b.Name, &b.Author,
 		&b.CoverURL, &b.CustomCoverURL, &b.Intro, &b.Kind, &b.WordCount, &b.Status, &b.ActiveSourceID,
 		&b.ActiveBookURL, &b.TotalChapters, &b.LatestChapterTitle, &b.LatestChapterAt, &b.LastReadAt,
 		&b.Version, &b.CreatedAt, &b.UpdatedAt, &b.FileHash,
-	)
-	if err != nil {
+	}
+}
+
+func scanBook(row pgx.Row) (*Book, error) {
+	var b Book
+	if err := row.Scan(bookScanDest(&b)...); err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
 		}
@@ -82,6 +85,40 @@ func (r *BookRepository) Get(ctx context.Context, q Querier, userID, bookID uuid
 		FROM books WHERE user_id = $1 AND id = $2`, userID, bookID))
 }
 
+// GetWithProgress reads book detail and progress in one database snapshot.
+func (r *BookRepository) GetWithProgress(ctx context.Context, q Querier, userID, bookID uuid.UUID) (*Book, *ReadingProgress, error) {
+	var b Book
+	p := &ReadingProgress{UserID: userID, BookID: bookID}
+	var progressID *uuid.UUID
+	var client, server *time.Time
+	err := q.QueryRow(ctx, `SELECT b.*, p.id,
+		COALESCE(p.chapter_index, 0), COALESCE(p.char_offset, 0),
+		COALESCE(p.chapter_title, ''), COALESCE(p.normalized_title, ''),
+		COALESCE(p.chapter_ratio, 0)::float8, COALESCE(p.progress_percent, 0)::float8,
+		p.client_updated_at, p.server_updated_at, COALESCE(p.version, 1), p.device_id
+		FROM (SELECT `+bookColumns+` FROM books WHERE user_id = $1 AND id = $2) b
+		LEFT JOIN reading_progress p ON p.user_id = b.user_id AND p.book_id = b.id`, userID, bookID).
+		Scan(append(bookScanDest(&b), &progressID, &p.ChapterIndex, &p.CharOffset,
+			&p.ChapterTitle, &p.NormalizedTitle, &p.ChapterRatio, &p.ProgressPercent,
+			&client, &server, &p.Version, &p.DeviceID)...)
+	if err == pgx.ErrNoRows {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if progressID != nil {
+		p.ID = *progressID
+	}
+	if client != nil {
+		p.ClientUpdatedAt = *client
+	}
+	if server != nil {
+		p.ServerUpdatedAt = *server
+	}
+	return &b, p, nil
+}
+
 // FindByNormalized 按 (user_id, normalized_name, normalized_author) 读取逻辑书。
 func (r *BookRepository) FindByNormalized(ctx context.Context, q Querier, userID uuid.UUID, normalizedName, normalizedAuthor string) (*Book, error) {
 	return scanBook(q.QueryRow(ctx, `SELECT `+bookColumns+`
@@ -89,22 +126,23 @@ func (r *BookRepository) FindByNormalized(ctx context.Context, q Querier, userID
 		userID, normalizedName, normalizedAuthor))
 }
 
-// UpdateActiveSource 在调用方事务内完成换源的四步流转：
+// UpdateActiveSource 在调用方事务内完成换源的原子流转：
 //
-//  1. 更新 books.active_source_id + active_book_url；
-//  2. 目标源 B 的 mapping 置为 active（不存在则新建）；
-//  3. 原源 A 的 active mapping 置为 stale（保留 URL/目录信息）；
-//  4. 其他备用源 mapping 保持不变。
+//  1. 按 (user_id, book_id) 行锁校验逻辑书归属，更新 books.active_source_id + active_book_url；
+//  2. 先将该书除目标 (newSourceID, newBookURL) 外的所有 active mapping 置为 stale
+//     （涵盖原源、同源换 URL 及历史残留 active，避免激活目标时触发 uq_mappings_one_active）；
+//  3. 将目标 (book_id, newSourceID, newBookURL) 置为 active（复用历史映射，不存在则新建）；
+//  4. 其他非 active 备用源 mapping 保持不变。
 //
-// 重要：本方法要求 q 为 pgx.Tx；传 *pgxpool.Pool 会导致四步非原子。
+// 重要：本方法要求 q 为 pgx.Tx；传 *pgxpool.Pool 会导致步骤非原子。
 // 另外，v1.1 契约 §4.6.4 规定「整本书换源需在同一事务内清空
 // chapter_source_overrides」；调用方应在同一 tx 中额外调用
 // OverrideRepository.DeleteBookOverrides。
 func (r *BookRepository) UpdateActiveSource(ctx context.Context, q Querier, userID, bookID, newSourceID uuid.UUID, newBookURL string) error {
-	// 0. 锁定并读取当前 active source，作为「原源 A」。
-	var oldSourceID *uuid.UUID
-	err := q.QueryRow(ctx, `SELECT active_source_id FROM books WHERE user_id = $1 AND id = $2 FOR UPDATE`,
-		userID, bookID).Scan(&oldSourceID)
+	// 0. 锁定并校验逻辑书归属。
+	var lockedID uuid.UUID
+	err := q.QueryRow(ctx, `SELECT id FROM books WHERE user_id = $1 AND id = $2 FOR UPDATE`,
+		userID, bookID).Scan(&lockedID)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return ErrNotFound
@@ -112,7 +150,7 @@ func (r *BookRepository) UpdateActiveSource(ctx context.Context, q Querier, user
 		return err
 	}
 
-	// 1. 更新逻辑书的活动源。
+	// 1. 更新逻辑书的活动源（保持既有 version / updated_at 触发器合同）。
 	tag, err := q.Exec(ctx, `UPDATE books SET active_source_id = $3, active_book_url = $4
 		WHERE user_id = $1 AND id = $2`, userID, bookID, newSourceID, newBookURL)
 	if err != nil {
@@ -122,7 +160,16 @@ func (r *BookRepository) UpdateActiveSource(ctx context.Context, q Querier, user
 		return ErrNotFound
 	}
 
-	// 2. 目标源 B 的 mapping 置 active（按 (book_id, source_id, book_url) 定位，不存在则新建）。
+	// 2. 先将该书所有非目标 active mapping 降级为 stale（含同源不同 URL、目标源旧 active 及残留第三源 active）；
+	//    目标 (book_id, newSourceID, newBookURL) 若已是 active 则保持不变，不误删历史映射。
+	if _, err := q.Exec(ctx, `UPDATE book_source_mappings SET sync_status = 'stale'
+		WHERE book_id = $1 AND sync_status = 'active'
+		  AND NOT (source_id = $2 AND book_url = $3)`,
+		bookID, newSourceID, newBookURL); err != nil {
+		return err
+	}
+
+	// 3. 目标映射置 active（按 (book_id, source_id, book_url) 复用历史映射，不存在则新建）。
 	tag, err = q.Exec(ctx, `UPDATE book_source_mappings SET sync_status = 'active'
 		WHERE book_id = $1 AND source_id = $2 AND book_url = $3`, bookID, newSourceID, newBookURL)
 	if err != nil {
@@ -131,15 +178,6 @@ func (r *BookRepository) UpdateActiveSource(ctx context.Context, q Querier, user
 	if tag.RowsAffected() == 0 {
 		if _, err := q.Exec(ctx, `INSERT INTO book_source_mappings (book_id, source_id, book_url, sync_status)
 			VALUES ($1, $2, $3, 'active')`, bookID, newSourceID, newBookURL); err != nil {
-			return err
-		}
-	}
-
-	// 3. 原源 A 的 active mapping 置 stale。
-	if oldSourceID != nil && *oldSourceID != newSourceID {
-		if _, err := q.Exec(ctx, `UPDATE book_source_mappings SET sync_status = 'stale'
-			WHERE book_id = $1 AND source_id = $2 AND sync_status = 'active'`,
-			bookID, *oldSourceID); err != nil {
 			return err
 		}
 	}
@@ -182,29 +220,23 @@ func (r *BookRepository) UpdateMeta(ctx context.Context, q Querier, userID, book
 		s := string(*p.Status)
 		status = &s
 	}
-	var version int64
-	var updatedAt time.Time
-	err := q.QueryRow(ctx, `
+	book, err := scanBook(q.QueryRow(ctx, `
 		UPDATE books SET
 			name = COALESCE($3, name),
 			author = COALESCE($4, author),
-			custom_cover_url = COALESCE($5, custom_cover_url),
+			custom_cover_url = CASE WHEN $5::text IS NULL THEN custom_cover_url ELSE NULLIF($5, '') END,
 			intro = COALESCE($6, intro),
 			status = COALESCE($7::book_status, status),
 			normalized_name = COALESCE($9, normalized_name),
 			normalized_author = COALESCE($10, normalized_author)
 		WHERE id = $1 AND user_id = $2 AND version = $8
-		RETURNING version, updated_at`,
+		RETURNING `+bookColumns,
 		bookID, userID, p.Name, p.Author, p.CustomCoverURL, p.Intro, status, expectedVersion, normalizedName, normalizedAuthor,
-	).Scan(&version, &updatedAt)
+	))
 	if err == nil {
-		b, gerr := r.Get(ctx, q, userID, bookID)
-		if gerr != nil {
-			return nil, gerr
-		}
-		return b, nil
+		return book, nil
 	}
-	if err != pgx.ErrNoRows {
+	if err != ErrNotFound {
 		if isUniqueViolation(err) {
 			return nil, fmt.Errorf("%w: %w", ErrDuplicate, err)
 		}
@@ -348,26 +380,37 @@ func (r *MappingRepository) UpsertStandby(ctx context.Context, q Querier, userID
 	return err
 }
 
-// ListByBook 列出某用户某本书的全部源绑定。
+// ListByBook returns an empty list for an existing book with no mappings,\n// and ErrNotFound if that book does not exist in the same snapshot.
 func (r *MappingRepository) ListByBook(ctx context.Context, q Querier, userID, bookID uuid.UUID) ([]*BookSourceMapping, error) {
 	rows, err := q.Query(ctx, `SELECT `+mappingColumns+`, s.book_source_name, s.book_source_url
-		FROM book_source_mappings m
-		JOIN books b ON b.id = m.book_id AND b.user_id = $1
+		FROM books b
+		LEFT JOIN book_source_mappings m ON m.book_id = b.id
 		LEFT JOIN book_sources s ON s.id = m.source_id AND s.user_id = $1
-		WHERE m.book_id = $2 ORDER BY m.created_at ASC, m.id`, userID, bookID)
+		WHERE b.user_id = $1 AND b.id = $2 ORDER BY m.created_at ASC, m.id`, userID, bookID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := make([]*BookSourceMapping, 0, 4)
+	owned := false
 	for rows.Next() {
+		owned = true
+		if rows.RawValues()[0] == nil { // m.id is NULL only for an owned book with no mappings.
+			continue
+		}
 		m, err := scanMappingRow(rows, true)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if !owned {
+		return nil, ErrNotFound
+	}
+	return out, nil
 }
 
 // UpdateTOCMeta 更新书籍目录元数据（总数 / 最新章节）。
@@ -376,19 +419,25 @@ func (r *BookRepository) UpdateTOCMeta(ctx context.Context, q Querier, userID, b
 	_, err := q.Exec(ctx, `UPDATE books SET
 			total_chapters = $3,
 			latest_chapter_title = $4,
-			latest_chapter_at = COALESCE($5, latest_chapter_at)
+			latest_chapter_at = $5
 		WHERE id = $1 AND user_id = $2`, bookID, userID, totalChapters, latestTitle, latestAt)
 	return err
 }
 
-// UpdateLastSyncedAt 只更新目录同步时间，绝不触碰 sync_status
-// （避免误改状态或触发 uq_mappings_one_active 冲突）。
-func (r *MappingRepository) UpdateLastSyncedAt(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, at time.Time) error {
-	_, err := q.Exec(ctx, `UPDATE book_source_mappings m SET last_synced_at = $4
-		WHERE m.book_id = $1 AND m.source_id = $2
+// UpdateCatalogSummary records the fetched catalogue only on its binding, without changing its status.
+func (r *MappingRepository) UpdateCatalogSummary(ctx context.Context, q Querier, userID, bookID, sourceID, mappingID uuid.UUID, at time.Time, total int, latestTitle string) error {
+	tag, err := q.Exec(ctx, `UPDATE book_source_mappings m SET last_synced_at = $5,
+		total_chapters = $6, latest_chapter_title = NULLIF($7, '')
+		WHERE m.id = $4 AND m.book_id = $1 AND m.source_id = $2
 		  AND EXISTS (SELECT 1 FROM books b WHERE b.id = $1 AND b.user_id = $3)`,
-		bookID, sourceID, userID, at)
-	return err
+		bookID, sourceID, userID, mappingID, at, total, latestTitle)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // Insert 新增一条「备用源」映射（pending）。冲突（同 book_id/source_id/book_url）
@@ -435,6 +484,28 @@ func (r *MappingRepository) DeleteByID(ctx context.Context, q Querier, userID, b
 		return ErrNotFound
 	}
 	return nil
+}
+
+// DeleteUnmappedChapters removes a standby directory after its last mapping is removed.
+// The caller holds the book row lock in tx, which serializes TOC publication and FK-referencing inserts.
+func (r *MappingRepository) DeleteUnmappedChapters(ctx context.Context, tx pgx.Tx, userID, bookID, sourceID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `DELETE FROM chapters c
+		USING books b
+		WHERE b.id = $2 AND b.user_id = $1 AND b.active_source_id IS DISTINCT FROM $3
+		  AND c.book_id = b.id AND c.source_id = $3
+		  AND NOT EXISTS (SELECT 1 FROM book_source_mappings m WHERE m.book_id = b.id AND m.source_id = $3)`,
+		userID, bookID, sourceID)
+	return err
+}
+
+// LockChapterCount locks the same owned book needed for updating progress, and returns only its chapter count.
+func (r *BookRepository) LockChapterCount(ctx context.Context, q Querier, userID, bookID uuid.UUID) (int32, error) {
+	var total int32
+	err := q.QueryRow(ctx, `SELECT total_chapters FROM books WHERE user_id=$1 AND id=$2 FOR UPDATE`, userID, bookID).Scan(&total)
+	if err == pgx.ErrNoRows {
+		return 0, ErrNotFound
+	}
+	return total, err
 }
 
 // Lock serializes progress and source changes using the same book-first lock order.

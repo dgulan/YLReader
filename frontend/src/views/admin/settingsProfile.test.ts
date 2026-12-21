@@ -25,7 +25,7 @@ describe('useAccountProfile', () => {
       refresh_token: 'r1',
       token_type: 'Bearer',
       expires_in: 900,
-      user: { id: 'u1', username: 'alice', role: 'admin', token_version: 2, created_at: '2026-11-01T00:00:00Z' },
+      user: { id: 'u1', username: 'alice', role: 'admin', created_at: '2026-11-01T00:00:00Z' },
     })
 
     let resolveFirst!: (u: Model<'User'>) => void
@@ -40,13 +40,13 @@ describe('useAccountProfile', () => {
       refresh_token: 'r2',
       token_type: 'Bearer',
       expires_in: 900,
-      user: { id: 'u2', username: 'bob', role: 'user', token_version: 1, created_at: '2026-11-02T00:00:00Z' },
+      user: { id: 'u2', username: 'bob', role: 'user', created_at: '2026-11-02T00:00:00Z' },
     })
-    resolveFirst({ id: 'u1', username: 'alice', role: 'admin', token_version: 2, created_at: '2026-11-01T00:00:00Z' })
+    resolveFirst({ id: 'u1', username: 'alice', role: 'admin', created_at: '2026-11-01T00:00:00Z' })
     await p
     expect(state.profile.value).toBeUndefined()
 
-    meSpy.mockResolvedValueOnce({ id: 'u2', username: 'bob', display_name: 'Bob', role: 'user', token_version: 1, created_at: '2026-11-02T00:00:00Z' })
+    meSpy.mockResolvedValueOnce({ id: 'u2', username: 'bob', display_name: 'Bob', role: 'user', created_at: '2026-11-02T00:00:00Z' })
     await state.load()
     expect(state.profile.value?.username).toBe('bob')
     expect(state.profile.value?.display_name).toBe('Bob')

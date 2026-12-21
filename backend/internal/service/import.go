@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,18 +65,16 @@ type ImportBookResult struct {
 	Created      bool
 }
 
-// importPool 是 ImportService 依赖的最小数据库能力：
-// Begin 用于导入事务；其余方法（Query/QueryRow/Exec）使其可直接作为 repository.Querier 使用，
-// 便于单测注入 fake 覆盖 commit 后探查失败等无法用真实 PG 触发的路径（DEF-CODE-04）。
-// *pgxpool.Pool 满足该接口。
-type importPool interface {
+// transactionPool is the query and transaction boundary used by services.
+// The production constructors supply a *pgxpool.Pool.
+type transactionPool interface {
 	repository.Querier
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
 // ImportService 负责本地 EPUB / TXT 的解析、落库与正文落盘。
 type ImportService struct {
-	pool        importPool
+	pool        transactionPool
 	books       *repository.BookRepository
 	chapters    *repository.ChapterRepository
 	mappings    *repository.MappingRepository
@@ -114,11 +113,6 @@ func (s *ImportService) ImportBook(
 	ctx context.Context, userID uuid.UUID, file *os.File, size int64,
 	fileHash, filename, fileType string, title, author *string,
 ) (*ImportBookResult, error) {
-	src, err := s.localSource.EnsureLocalSource(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
-
 	// 三态预检查：命中 = 已导入；ErrNotFound = 新书；其它错误熔断。
 	existing, err := s.books.GetByFileHash(ctx, s.pool, userID, fileHash)
 	switch {
@@ -169,7 +163,16 @@ func (s *ImportService) ImportBook(
 	originalName := name
 	explicitTitle := title != nil && strings.TrimSpace(*title) != ""
 	normName, normAuthor := textnorm.NormalizeBook(name), textnorm.NormalizeAuthor(authorName)
-	if _, ferr := s.books.FindByNormalized(ctx, s.pool, userID, normName, normAuthor); ferr == nil {
+	if found, ferr := s.books.FindByNormalized(ctx, s.pool, userID, normName, normAuthor); ferr == nil {
+		if found.FileHash != nil && *found.FileHash == fileHash {
+			return &ImportBookResult{
+				Book:         found,
+				ChapterCount: int(found.TotalChapters),
+				FileType:     fileType,
+				FileHash:     fileHash,
+				Created:      false,
+			}, nil
+		}
 		if explicitTitle {
 			return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
 		}
@@ -179,6 +182,18 @@ func (s *ImportService) ImportBook(
 		}
 	} else if !errors.Is(ferr, repository.ErrNotFound) {
 		return nil, fmt.Errorf("find book: %w", ferr)
+	}
+
+	// The same readability test used by buildLocalTOC must also pass before
+	// creating the user's persistent virtual source for a rejected import.
+	if !slices.ContainsFunc(pBook.Chapters, func(ch parsedChapter) bool { return !ch.IsVolume }) {
+		return nil, fmt.Errorf("%w: no readable chapters", repository.ErrInvalidArgument)
+	}
+
+	// 解析和名称预检通过后才创建虚拟源，拒绝无效文件时不写入书库。
+	src, err := s.localSource.EnsureLocalSource(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 
 	// 预分配 ID：正文落盘路径与 books.id 保持一致。
@@ -228,7 +243,8 @@ func (s *ImportService) ImportBook(
 		if attempt > 0 && !explicitTitle {
 			newName, newNorm, nerr := s.nextAvailableName(ctx, userID, baseName, authorName)
 			if nerr != nil {
-				break
+				s.cleanupBook(bookID)
+				return nil, fmt.Errorf("retry import name: %w", nerr)
 			}
 			book.Name, book.NormalizedName = newName, newNorm
 		}
@@ -245,23 +261,11 @@ func (s *ImportService) ImportBook(
 			return nil, err
 		}
 
-		// 显式标题冲突 → 直接 409，不进重试。
-		if explicitTitle && errors.Is(err, repository.ErrDuplicate) {
-			s.cleanupBook(bookID)
-			return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
-		}
-
-		// ② 非显式标题的 name_author 冲突 → 重试。
+		// ② 同一文件并发双击（文件哈希唯一键优先于显式标题冲突）→ 幂等命中（200）。
 		var pgErr *pgconn.PgError
 		if errors.Is(err, repository.ErrDuplicate) && errors.As(err, &pgErr) &&
-			pgErr.Code == "23505" && pgErr.ConstraintName == "uq_books_user_name_author" {
-			continue
-		}
-
-		// ③ 同一文件并发双击 → 幂等命中（200）。
-		if errors.Is(err, repository.ErrDuplicate) && errors.As(err, &pgErr) &&
 			pgErr.Code == "23505" && pgErr.ConstraintName == "uq_books_user_file_hash" {
-			existing, _ := s.waitFileHash(ctx, userID, fileHash, 40)
+			existing, waitErr := s.waitFileHash(ctx, userID, fileHash, 40)
 			if existing != nil {
 				s.cleanupBook(bookID)
 				return &ImportBookResult{
@@ -273,7 +277,42 @@ func (s *ImportService) ImportBook(
 				}, nil
 			}
 			s.cleanupBook(bookID)
+			if waitErr != nil {
+				return nil, waitErr
+			}
 			return nil, err
+		}
+
+		// ③ name_author 唯一键冲突：显式标题时先核对同文件哈希（并发同文件同标题可能先命中该约束）；
+		// 非显式标题继续既有自动重命名重试路径。
+		if errors.Is(err, repository.ErrDuplicate) && errors.As(err, &pgErr) &&
+			pgErr.Code == "23505" && pgErr.ConstraintName == "uq_books_user_name_author" {
+			if explicitTitle {
+				existing, hashErr := s.books.GetByFileHash(ctx, s.pool, userID, fileHash)
+				if hashErr == nil && existing != nil {
+					s.cleanupBook(bookID)
+					return &ImportBookResult{
+						Book:         existing,
+						ChapterCount: int(existing.TotalChapters),
+						FileType:     fileType,
+						FileHash:     fileHash,
+						Created:      false,
+					}, nil
+				}
+				if hashErr != nil && !errors.Is(hashErr, repository.ErrNotFound) {
+					s.cleanupBook(bookID)
+					return nil, fmt.Errorf("check file hash after conflict: %w", hashErr)
+				}
+				s.cleanupBook(bookID)
+				return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
+			}
+			continue
+		}
+
+		// 显式标题的其他重复冲突 → 直接 409，不进重试。
+		if explicitTitle && errors.Is(err, repository.ErrDuplicate) {
+			s.cleanupBook(bookID)
+			return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
 		}
 
 		// ④ 其他错误（事务异常等）：清理后原样返回。

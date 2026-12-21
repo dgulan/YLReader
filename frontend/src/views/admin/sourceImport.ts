@@ -2,6 +2,35 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import { api } from '@/api/reader'
 import { errorText, getSession, type Model } from '@/api/client'
 
+// input has already passed JSON.parse. Slice validated top-level records
+// so the overwrite subset keeps original number tokens and other raw fields.
+function originalImportRows(input: string, array: boolean): string[] {
+  const value = input.trim()
+  if (!array) return [value]
+  const body = value.slice(1, -1)
+  const rows: string[] = []
+  let quoted = false, depth = 0, start = 0
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]
+    if (quoted) {
+      if (ch === '\\') i++
+      else if (ch === '"') quoted = false
+    } else if (ch === '"') {
+      quoted = true
+    } else if (ch === '[' || ch === '{') {
+      depth++
+    } else if (ch === ']' || ch === '}') {
+      depth--
+    } else if (ch === ',' && depth === 0) {
+      rows.push(body.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  const tail = body.slice(start).trim()
+  if (tail) rows.push(tail)
+  return rows
+}
+
 export function useSourceImport(reload: () => Promise<void>, confirmOverwrite: (report: Model<'ImportResult'>) => Promise<boolean> = async () => false) {
   const text = ref(''), sourceUrl = ref(''), fileLabel = ref(''), error = ref(''), busy = ref(false)
   const dryRun = ref<Model<'ImportResult'>>(), result = ref<Model<'ImportResult'>>()
@@ -52,7 +81,9 @@ export function useSourceImport(reload: () => Promise<void>, confirmOverwrite: (
           return urls.delete(row.bookSourceUrl)
         })
         if (selected.length) {
-          const updated = await api.importSources(JSON.stringify(selected.map(entry => entry.row)), false, 'overwrite')
+          const rawRows = originalImportRows(input, Array.isArray(original))
+          if (rawRows.length !== rows.length) throw new Error('无法确认原始导入条目，未执行覆盖')
+          const updated = await api.importSources('[' + selected.map(entry => rawRows[entry.index]).join(',') + ']', false, 'overwrite')
           if (!valid()) return
           report = {
             ...updated, imported: report.imported + updated.imported,

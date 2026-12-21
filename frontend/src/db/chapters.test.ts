@@ -25,6 +25,8 @@ it('clears one users offline data without deleting another users chapters', asyn
 
 it('invalidates only the switched book and leaves other books and accounts intact', async () => {
   await putChapter('a', 'one', 0, 'old', content); await putChapter('a', 'two', 0, 'other', content); await putChapter('b', 'one', 0, 'other', content)
+  await db.jobs.put({ key: 'a:one', owner: 'a', bookId: 'one', job: { id: 'inflight', type: 'full_cache', status: 'running', progress: 1, created_at: '' } })
   await clearBookCache('a', 'one')
+  expect((await db.jobs.get('a:one'))?.job.id).toBe('inflight')
   expect(await getChapter('a', 'one', 0, 'old')).toBeUndefined(); expect(await db.chapters.count()).toBe(2)
 })

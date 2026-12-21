@@ -23,3 +23,68 @@ html, body, #app { max-width: 100%; overflow-x: hidden; box-sizing: border-box; 
   .login-layout, .login-panel { width: 100%; max-width: 100%; min-width: 0; }
   .login-panel input { font-size: 16px !important; }
 }
+
+.pwa-update-notice {
+  position: fixed;
+  top: max(0.5rem, env(safe-area-inset-top));
+  right: 0.5rem;
+  z-index: 50;
+  max-width: min(28rem, calc(100vw - 1rem));
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #8a6b42;
+  border-radius: 0.5rem;
+  background: #fff8e8;
+  color: #382b1e;
+  font-size: 0.85rem;
+  pointer-events: none;
+}
+
+/* Shared settings layout. Reader chapter chrome and the bookshelf are unaffected. */
+.page-width.settings-density {
+  --settings-control: 36px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding-top: 20px;
+  padding-bottom: max(32px, env(safe-area-inset-bottom));
+  overflow-wrap: anywhere;
+}
+.settings-density > * { min-width: 0; max-width: 100%; }
+.settings-density .page-heading, .settings-density :is(h1, h2, .section-heading) { margin: 0; }
+.settings-density :is(h1, .page-heading h1) { font-size: clamp(22px, 3vw, 28px); line-height: 1.25; }
+.settings-density h2 { font-size: 17px; line-height: 1.35; }
+.settings-density .surface { margin: 0; padding: 14px; min-width: 0; }
+.settings-density .surface > :is(p, ul, .section-heading, .el-alert) { margin-block: 8px; }
+.settings-density .section-heading { gap: 8px 12px; }
+.settings-density .section-heading > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-density .button-row { gap: 8px; margin-block-start: 8px; }
+.settings-density .el-form-item { margin-block-end: 10px; min-width: 0; }
+.settings-density .el-form-item__label { line-height: 1.4; margin-block-end: 4px; }
+.settings-density :is(button, .file-button, .el-select__wrapper, .el-input__wrapper, select, input:not([type=checkbox],[type=file],[type=radio],.el-input__inner)) {
+  min-height: var(--settings-control);
+  max-width: 100%;
+}
+.settings-density :is(button, .file-button) { min-width: var(--settings-control); white-space: normal; }
+.settings-density .file-button { display: inline-flex; align-items: center; margin: 0; }
+.settings-density .el-button { height: auto; min-width: var(--settings-control); margin-inline-start: 0; }
+.settings-density .el-button > span { white-space: normal; overflow-wrap: anywhere; }
+.settings-density .el-input-number { max-width: 100%; }
+.settings-density .el-input-number :is(.el-input-number__decrease, .el-input-number__increase) { min-width: var(--settings-control); }
+.settings-density .el-input-number:not(.is-controls-right) .el-input__wrapper { padding-inline: calc(var(--settings-control) + 2px); }
+.settings-density .el-switch { min-height: var(--settings-control); min-width: var(--settings-control); }
+@media (max-width: 900px), (pointer: coarse) {
+  .page-width.settings-density { --settings-control: 44px; padding-top: 12px; gap: 12px; }
+  .settings-density .surface { padding: 12px; }
+}
+@media (min-width: 800px) {
+  .page-width.settings-density.accounts-page { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (min-width: 900px) {
+  .page-width.settings-density.settings-home { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+.settings-density :is(.source-actions a, .section-heading a, .source-check), .settings-density > a {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: var(--settings-control);
+  min-block-size: var(--settings-control);
+}

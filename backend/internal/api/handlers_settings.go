@@ -39,15 +39,13 @@ func (s *Server) PatchSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toAPISettings(values))
 }
 
-// toAPISettings 把原始 JSON 值解码为契约要求的 map[string]interface{}。
+// toAPISettings 保留 JSON 值的精度，避免将数字转换为 float64。
 func toAPISettings(values map[string]json.RawMessage) Settings {
 	out := make(Settings, len(values))
 	for key, raw := range values {
-		var v any
-		if err := json.Unmarshal(raw, &v); err != nil {
-			continue
+		if json.Valid(raw) {
+			out[key] = raw
 		}
-		out[key] = v
 	}
 	return out
 }

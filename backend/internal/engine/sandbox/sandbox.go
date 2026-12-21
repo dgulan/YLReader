@@ -46,6 +46,9 @@ type HTTPClient interface {
 
 // Config 定义沙箱参数。零值字段取默认值。
 type Config struct {
+	// OnEvaluation observes the final result of each Eval or EvalValue call.
+	// A configured callback must be safe to call concurrently.
+	OnEvaluation        func(error)
 	ScriptTimeout       time.Duration
 	OutputLimit         int
 	ProgramCacheEntries int
@@ -144,6 +147,9 @@ func (s *Sandbox) EvalValue(ctx context.Context, script string, vars map[string]
 }
 
 func (s *Sandbox) evaluate(parent context.Context, script string, vars map[string]any, structured bool) (result any, err error) {
+	if observe := s.cfg.OnEvaluation; observe != nil {
+		defer func() { observe(err) }()
+	}
 	if s.remote != nil {
 		return s.remote.evaluate(parent, script, vars, structured)
 	}
@@ -219,7 +225,7 @@ func (s *Sandbox) evaluate(parent context.Context, script string, vars map[strin
 			if err != nil {
 				return
 			}
-			if goja.IsUndefined(value) || goja.IsNull(value) {
+			if value == nil || goja.IsUndefined(value) {
 				value = state.rt.Get("result")
 			}
 			if value == nil {
@@ -227,7 +233,14 @@ func (s *Sandbox) evaluate(parent context.Context, script string, vars map[strin
 			}
 			if structured {
 				result, err = exportBounded(ctx, value, s.cfg.OutputLimit)
+			} else if goja.IsUndefined(value) || goja.IsNull(value) {
+				result = ""
 			} else {
+				// Check the rope's UTF-16 length before flattening into UTF-8.
+				if text, ok := value.(goja.String); ok && text.Length() > s.cfg.OutputLimit {
+					err = ErrSandboxOutputLimit
+					return
+				}
 				out := value.String()
 				if len(out) > s.cfg.OutputLimit {
 					err = ErrSandboxOutputLimit

@@ -103,65 +103,130 @@ func (r *JobRepository) HasMappingForSource(ctx context.Context, q Querier, user
 	return exists, err
 }
 
-// UpdateProgress 更新进度（0-100）。
-func (r *JobRepository) UpdateProgress(ctx context.Context, q Querier, jobID uuid.UUID, progress int16) error {
-	_, err := q.Exec(ctx, `UPDATE jobs SET progress = $2 WHERE id = $1 AND status = 'running'`, jobID, progress)
+// JobClaim is the exact identity issued by ClaimNext for a running row.
+type JobClaim struct {
+	ID       uuid.UUID
+	WorkerID string
+	Attempts int16
+}
+
+// ErrJobOwnership means that the requested execution transition was not confirmed.
+var ErrJobOwnership = errors.New("job claim no longer owns the row")
+
+func (c JobClaim) valid(id uuid.UUID) bool {
+	return c.ID == id && id != uuid.Nil && c.WorkerID != "" && c.Attempts > 0
+}
+
+// ClaimNext increments the generation while the queued row is locked. An
+// exhausted generation is left queued for operator inspection.
+func (r *JobRepository) ClaimNext(ctx context.Context, q Querier, worker string, kinds []string) (*Job, error) {
+	if worker == "" || len(kinds) == 0 {
+		return nil, ErrJobOwnership
+	}
+	return scanJob(q.QueryRow(ctx, `UPDATE jobs
+		SET status = 'running', worker_id = $1, started_at = now(), attempts = attempts + 1
+		WHERE id = (
+			SELECT id FROM jobs
+			WHERE status = 'queued' AND attempts < 32767 AND type::text = ANY($2::text[])
+			ORDER BY created_at, id
+			FOR UPDATE SKIP LOCKED LIMIT 1
+		) RETURNING `+jobColumns, worker, kinds))
+}
+
+// CheckClaim reads current ownership without acquiring or changing the row.
+func (r *JobRepository) CheckClaim(ctx context.Context, q Querier, claim JobClaim) error {
+	if !claim.valid(claim.ID) {
+		return ErrJobOwnership
+	}
+	var status string
+	err := q.QueryRow(ctx, `SELECT status FROM jobs
+		WHERE id = $1 AND status = 'running' AND worker_id = $2 AND attempts = $3`,
+		claim.ID, claim.WorkerID, claim.Attempts).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrJobOwnership
+	}
 	return err
 }
 
-// MarkSucceeded 标记成功并写入结果。
-func (r *JobRepository) MarkSucceeded(ctx context.Context, q Querier, jobID uuid.UUID, progress int16, result map[string]any) error {
+func checkJobWrite(tag pgconn.CommandTag, err error) error {
+	if err != nil {
+		return err
+	}
+	switch tag.RowsAffected() {
+	case 1:
+		return nil
+	case 0:
+		return ErrJobOwnership
+	default:
+		return errors.New("job transition affected more than one row")
+	}
+}
+
+// UpdateProgress advances the successful-chapter percentage for one claim.
+func (r *JobRepository) UpdateProgress(ctx context.Context, q Querier, jobID uuid.UUID, progress int16, claims ...JobClaim) error {
+	if len(claims) != 1 || !claims[0].valid(jobID) || progress < 0 || progress > 100 {
+		return ErrJobOwnership
+	}
+	claim := claims[0]
+	return checkJobWrite(q.Exec(ctx, `UPDATE jobs SET progress = $2
+		WHERE id = $1 AND status = 'running' AND worker_id = $3 AND attempts = $4 AND progress <= $2`,
+		jobID, progress, claim.WorkerID, claim.Attempts))
+}
+
+// MarkSucceeded confirms a successful terminal transition by exact claim.
+func (r *JobRepository) MarkSucceeded(ctx context.Context, q Querier, jobID uuid.UUID, progress int16, result map[string]any, claims ...JobClaim) error {
+	if len(claims) != 1 || !claims[0].valid(jobID) || progress < 0 || progress > 100 {
+		return ErrJobOwnership
+	}
 	var raw []byte
 	if result != nil {
-		b, err := json.Marshal(result)
+		var err error
+		raw, err = json.Marshal(result)
 		if err != nil {
 			return err
 		}
-		raw = b
 	}
-	_, err := q.Exec(ctx, `UPDATE jobs SET status = 'succeeded', progress = $2, result = $3,
-		finished_at = now() WHERE id = $1 AND status IN ('queued','running')`, jobID, progress, raw)
-	return err
+	claim := claims[0]
+	return checkJobWrite(q.Exec(ctx, `UPDATE jobs SET status = 'succeeded', progress = $2, result = $3, finished_at = now()
+		WHERE id = $1 AND status = 'running' AND worker_id = $4 AND attempts = $5 AND progress <= $2`,
+		jobID, progress, raw, claim.WorkerID, claim.Attempts))
 }
 
-// MarkFailed 标记失败。
-func (r *JobRepository) MarkFailed(ctx context.Context, q Querier, jobID uuid.UUID, code, message string) error {
-	_, err := q.Exec(ctx, `UPDATE jobs SET status = 'failed', error_code = $2, error_message = $3,
-		finished_at = now() WHERE id = $1 AND status IN ('queued','running')`, jobID, code, message)
-	return err
+// MarkFailed confirms a failure by exact claim and preserves committed progress.
+func (r *JobRepository) MarkFailed(ctx context.Context, q Querier, jobID uuid.UUID, code, message string, claims ...JobClaim) error {
+	if len(claims) != 1 || !claims[0].valid(jobID) {
+		return ErrJobOwnership
+	}
+	claim := claims[0]
+	return checkJobWrite(q.Exec(ctx, `UPDATE jobs SET status = 'failed', error_code = $2, error_message = $3, finished_at = now()
+		WHERE id = $1 AND status = 'running' AND worker_id = $4 AND attempts = $5`,
+		jobID, code, message, claim.WorkerID, claim.Attempts))
 }
 
-// Cancel 把 queued/running 置为 canceled；返回是否命中。
+// CancelConfirmed returns the row that was canceled by this owner.
+func (r *JobRepository) CancelConfirmed(ctx context.Context, q Querier, userID, jobID uuid.UUID) (*Job, error) {
+	return scanJob(q.QueryRow(ctx, `UPDATE jobs SET status = 'canceled', finished_at = now()
+		WHERE id = $1 AND user_id = $2 AND status IN ('queued','running') RETURNING `+jobColumns, jobID, userID))
+}
+
+// Cancel reports whether the owner canceled a queued or running job.
 func (r *JobRepository) Cancel(ctx context.Context, q Querier, userID, jobID uuid.UUID) (bool, error) {
-	tag, err := q.Exec(ctx, `UPDATE jobs SET status = 'canceled', finished_at = now()
-		WHERE id = $1 AND user_id = $2 AND status IN ('queued','running')`, jobID, userID)
-	if err != nil {
-		return false, err
+	_, err := r.CancelConfirmed(ctx, q, userID, jobID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
 	}
-	return tag.RowsAffected() > 0, nil
+	return err == nil, err
 }
 
-// MarkStaleRunningAsFailed 回收遗留 running 任务（v1.3 Worker 租约自愈）。
-//
-// 三条准则（OR 关系）：
-//  1. 同主机旧实例遗留：worker_id 以 hostPrefix 开头且不是当前活跃进程 → 秒级自愈；
-//  2. 跨主机宕机残留：started_at 早于 2 小时租约上限 → 兜底回收；
-//  3. 升级前 worker_id 为 NULL 的历史残留 → 立即回收。
-//
-// 跨主机且未超时的活跃任务受保护，绝不被其他节点误杀。
-func (r *JobRepository) MarkStaleRunningAsFailed(ctx context.Context, q Querier, code, message, hostPrefix, currentWorkerID string) (int64, error) {
-	tag, err := q.Exec(ctx, `UPDATE jobs SET status = 'failed', error_code = $1, error_message = $2,
-		finished_at = now()
-		WHERE status = 'running'
-		  AND (
-		    (worker_id LIKE $3 AND worker_id <> $4)
-		    OR (started_at < now() - interval '2 hours')
-		    OR (worker_id IS NULL)
-		  )`, code, message, hostPrefix+"%", currentWorkerID)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
+// Observe returns counts for reporting only. Age and missing ownership are not
+// evidence that a running task can be reclaimed.
+func (r *JobRepository) Observe(ctx context.Context, q Querier) (longRunning int64, exhausted bool, err error) {
+	err = q.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM jobs WHERE status = 'running'
+			AND (worker_id IS NULL OR started_at < now() - interval '2 hours')),
+		EXISTS(SELECT 1 FROM jobs WHERE status = 'queued' AND attempts = 32767)`).
+		Scan(&longRunning, &exhausted)
+	return longRunning, exhausted, err
 }
 
 // IsUniqueViolation 供服务层识别 23505（同 job 防重等场景）。

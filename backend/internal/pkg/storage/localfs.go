@@ -57,6 +57,25 @@ func (l *LocalFS) path(key string) (string, error) {
 	return filepath.Join(l.root, filepath.FromSlash(filepath.Clean(key))), nil
 }
 
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c *ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := c.r.Read(p)
+	if err != nil {
+		return n, err
+	}
+	if cerr := c.ctx.Err(); cerr != nil {
+		return n, cerr
+	}
+	return n, nil
+}
+
 func (l *LocalFS) Put(ctx context.Context, key string, r io.Reader, size int64) error {
 	target, err := l.path(key)
 	if err != nil {
@@ -64,6 +83,9 @@ func (l *LocalFS) Put(ctx context.Context, key string, r io.Reader, size int64) 
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if r == nil {
+		return fmt.Errorf("storage: nil reader for %s", key)
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("storage: mkdir %s: %w", filepath.Dir(target), err)
@@ -74,28 +96,61 @@ func (l *LocalFS) Put(ctx context.Context, key string, r io.Reader, size int64) 
 		return fmt.Errorf("storage: temp file: %w", err)
 	}
 	tmpName := tmp.Name()
+	closed := false
+	published := false
 	defer func() {
-		tmp.Close()
-		_ = os.Remove(tmpName)
+		if !closed {
+			_ = tmp.Close()
+		}
+		if !published {
+			_ = os.Remove(tmpName)
+		}
 	}()
 
-	written, err := io.Copy(tmp, r)
-	if err != nil {
-		return fmt.Errorf("storage: write %s: %w", key, err)
+	cr := &ctxReader{ctx: ctx, r: r}
+	if size >= 0 {
+		written, err := io.Copy(tmp, io.LimitReader(cr, size))
+		if err != nil {
+			return fmt.Errorf("storage: write %s: %w", key, err)
+		}
+		if written != size {
+			return fmt.Errorf("storage: size mismatch for %s: wrote %d, want %d", key, written, size)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		extra, extraErr := io.CopyN(io.Discard, cr, 1)
+		if extra > 0 {
+			return fmt.Errorf("storage: size mismatch for %s: input exceeds declared size %d", key, size)
+		}
+		if extraErr != nil && !errors.Is(extraErr, io.EOF) {
+			return fmt.Errorf("storage: write %s: %w", key, extraErr)
+		}
+	} else {
+		if _, err := io.Copy(tmp, cr); err != nil {
+			return fmt.Errorf("storage: write %s: %w", key, err)
+		}
 	}
-	if size >= 0 && written != size {
-		return fmt.Errorf("storage: size mismatch for %s: wrote %d, want %d", key, written, size)
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		return fmt.Errorf("storage: sync %s: %w", key, err)
 	}
 	if err := tmp.Close(); err != nil {
+		closed = true
 		return fmt.Errorf("storage: close %s: %w", key, err)
 	}
+	closed = true
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// 同目录 Rename：同文件系统内原子替换，不会出现 EXDEV。
+	// Rename 前复检 ctx.Err() 可拦截发布前已知取消；一旦 Rename 成功，对象已发布。
 	if err := os.Rename(tmpName, target); err != nil {
 		return fmt.Errorf("storage: rename %s: %w", key, err)
 	}
+	published = true
 	return nil
 }
 
@@ -184,8 +239,14 @@ func (l *LocalFS) DeletePrefix(ctx context.Context, prefix string) error {
 		return walkErr
 	}
 	// 自底向上删除目录（含空目录）；根目录本身也删除。
+	// 传播非 ErrNotExist 的真实目录删除错误，保留合法幂等语义且不扩大删除作用域。
 	for i := len(dirs) - 1; i >= 0; i-- {
-		_ = os.Remove(dirs[i])
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if rerr := os.Remove(dirs[i]); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			return fmt.Errorf("storage: remove dir %s: %w", dirs[i], rerr)
+		}
 	}
 	return nil
 }

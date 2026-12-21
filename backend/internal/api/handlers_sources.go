@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 
@@ -31,7 +32,7 @@ func (s *Server) ListSources(w http.ResponseWriter, r *http.Request, params List
 		Group:        params.Group,
 		Enabled:      params.Enabled,
 		Limit:        pageSize,
-		Offset:       (page - 1) * pageSize,
+		Offset:       paginationOffset(page, pageSize),
 		ExcludeLocal: true, // 本地书库虚拟源不在在线书源列表中展示
 	}
 	if params.Q != nil {
@@ -75,6 +76,10 @@ func (s *Server) CreateSource(w http.ResponseWriter, r *http.Request, _ CreateSo
 		writeError(w, r, err)
 		return
 	}
+	if invalidPublicSourceType(req.BookSourceType) || invalidSourceWeight(req.Weight) {
+		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+		return
+	}
 	src := &repository.BookSource{
 		UserID:          uid,
 		BookSourceURL:   strings.TrimSpace(req.BookSourceUrl),
@@ -89,6 +94,10 @@ func (s *Server) CreateSource(w http.ResponseWriter, r *http.Request, _ CreateSo
 		src.BookSourceName = src.BookSourceURL
 	}
 	applySourceCreate(src, req)
+	if err := service.ValidateJSONNoNUL(src.Header); err != nil {
+		writeError(w, r, err)
+		return
+	}
 
 	if err := s.Sources.Create(r.Context(), uid, src); err != nil {
 		writeError(w, r, err)
@@ -132,7 +141,25 @@ func (s *Server) UpdateSource(w http.ResponseWriter, r *http.Request, sourceId S
 			return
 		}
 	}
+	if cur.BookSourceType == 3 {
+		writeError(w, r, repository.ErrNotFound)
+		return
+	}
+	if invalidPublicSourceType(req.BookSourceType) || invalidSourceWeight(req.Weight) {
+		if int64(req.Version) != cur.Version {
+			writeError(w, r, repository.ErrVersionConflict)
+			return
+		}
+		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+		return
+	}
 	applySourceUpdate(cur, req)
+	if req.Header != nil {
+		if err := service.ValidateJSONNoNUL(cur.Header); err != nil {
+			writeError(w, r, err)
+			return
+		}
+	}
 
 	if err := s.Sources.Update(r.Context(), uid, cur, int64(req.Version)); err != nil {
 		writeError(w, r, err)
@@ -178,7 +205,7 @@ func (s *Server) ImportSources(w http.ResponseWriter, r *http.Request, _ ImportS
 	}
 
 	sources, err := parseImportPayload(req.Data)
-	if err != nil {
+	if err != nil || sources == nil {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
@@ -354,6 +381,14 @@ func validateSourceURL(raw string) error {
 	return service.ValidateSourceURL(raw)
 }
 
+func invalidPublicSourceType(value *int) bool {
+	return value != nil && (*value < 0 || *value > 2)
+}
+
+func invalidSourceWeight(value *int) bool {
+	return value != nil && (*value < math.MinInt32 || *value > math.MaxInt32)
+}
+
 func applySourceCreate(dst *repository.BookSource, req SourceCreate) {
 	if req.BookSourceGroup != nil && strings.TrimSpace(*req.BookSourceGroup) != "" {
 		dst.BookSourceGroup = *req.BookSourceGroup
@@ -483,7 +518,8 @@ func toAPISource(s *repository.BookSource) Source {
 
 // parseImportPayload 解析导入数据：对象数组或单对象。
 func parseImportPayload(data string) ([]json.RawMessage, error) {
-	data = strings.TrimSpace(data)
+	// A UTF-8 file may carry one encoding signature before its JSON text.
+	data = strings.TrimSpace(strings.TrimPrefix(data, "\uFEFF"))
 	if data == "" {
 		return nil, fmt.Errorf("%w: empty data", repository.ErrInvalidArgument)
 	}

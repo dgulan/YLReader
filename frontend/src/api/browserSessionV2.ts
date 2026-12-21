@@ -1,0 +1,306 @@
+import { withDeadline } from './deadline'
+export interface BrowserAccountV2 {
+  id: string
+  username: string
+  role: 'admin' | 'user'
+  display_name?: string | null
+  created_at: string
+  last_login_at?: string | null
+}
+
+export type SessionStateV2 = 'unknown' | 'signed-out' | 'signed-in' | 'logout-unconfirmed'
+
+export class BrowserSessionError extends Error {
+  constructor(public readonly status: number, message: string) { super(message) }
+}
+
+const apiOrigin = '/api/v1'
+type BrowserFetch = typeof fetch
+type Notify = () => void
+
+function accountFrom<T>(value: T): BrowserAccountV2 {
+  const a = value as unknown as Partial<BrowserAccountV2> | null
+  if (!a || typeof a.id !== 'string' || !a.id || typeof a.username !== 'string' ||
+      typeof a.created_at !== 'string' || (a.role !== 'admin' && a.role !== 'user')) {
+    throw new BrowserSessionError(502, 'invalid_account_response')
+  }
+  // Copy only public properties; never retain extraneous credentials.
+  return { id: a.id, username: a.username, role: a.role, display_name: a.display_name,
+    created_at: a.created_at, last_login_at: a.last_login_at }
+}
+
+function browserPath(path: string): string {
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('#') || path.includes('\\') ||
+      /(?:^|\/)\.\.?(?:\/|$|\?)|%2e|%2f|%5c/i.test(path.split('?', 1)[0]!)) {
+    throw new BrowserSessionError(400, 'not_a_product_path')
+  }
+  return apiOrigin + path
+}
+
+// Replaces the known obsolete credential keys only on an explicit v2 cutover.
+// Do not delete reader drafts, chapter caches, device fonts or other preferences.
+export function clearLegacyBrowserCredentialKeys(storage: Pick<Storage, 'removeItem'>) {
+  storage.removeItem('yreader-session')
+  storage.removeItem('yreader-refresh-uncertain-owner')
+}
+
+export class BrowserSessionV2 {
+  private account: BrowserAccountV2 | null = null
+  private status: SessionStateV2 = 'unknown'
+  private generation = 0
+  private device: string | null = null
+  private loginIntent=0
+  private uncommittedLogin: {owner:string;device:string|null}|null=null
+  private pending: {owner: string; device: string | null} | null = null
+  private mutation: Promise<void> = Promise.resolve()
+  private recover: { generation: number; work: Promise<BrowserAccountV2 | null> } | undefined
+
+  constructor(private readonly send: BrowserFetch = fetch, private readonly changed: Notify = () => {},
+    private readonly strictReceipt = false, private readonly announce: Notify = () => {},
+    private readonly pendingStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>) {
+    try {
+      const raw = pendingStorage?.getItem('ylreader-v2-pending-logout')
+      const p = raw ? JSON.parse(raw) : null
+      if (p && typeof p.owner === 'string' && typeof p.device === 'string') {
+        this.pending = { owner: p.owner, device: p.device }
+        this.status = 'logout-unconfirmed'
+      }
+    } catch { /* In-memory fencing still applies. */ }
+  }
+  private savePending(p: {owner: string; device: string | null} | null) {
+    this.pending = p
+    try { if (p) this.pendingStorage?.setItem('ylreader-v2-pending-logout', JSON.stringify(p))
+    else this.pendingStorage?.removeItem('ylreader-v2-pending-logout') } catch { /* No credential is stored. */ }
+  }
+  private receipt(r: Response) {
+    const v = r.headers.get('X-YLReader-Session')
+    if (this.strictReceipt && (!v || !/^[0-9a-f-]{36}$/i.test(v))) throw new BrowserSessionError(502, 'invalid_session_receipt')
+    return v
+  }
+  fixture(account: BrowserAccountV2 | null, device: string | null = null) {
+    if (import.meta.env.MODE !== 'test') throw new Error('fixture outside tests')
+    this.savePending(null)
+    this.loginIntent++
+    this.publish(account ? 'signed-in' : 'signed-out', account, device)
+  }
+
+  snapshot() { return { state: this.status, user: this.status === 'signed-in' ? this.account : null, generation: this.generation, device: this.status === 'signed-in' ? this.device : null } as const }
+
+  private publish(state: SessionStateV2, account: BrowserAccountV2 | null, device: string | null = null) {
+    const changed = state !== this.status || account?.id !== this.account?.id || device !== this.device
+    this.status = state
+    this.device = device
+    this.account = account === null ? null : Object.freeze(account)
+    if (changed) { this.generation++; this.changed() }
+  }
+
+  // A storage/BroadcastChannel/pageshow signal can invalidate the projection,
+  // never establish an account. While disconnected, don't adopt another owner.
+  invalidate() {
+    this.generation++
+    this.recover = undefined
+    if (this.status !== 'logout-unconfirmed') {
+      this.status = 'unknown'
+      this.account = null
+      this.device = null
+    }
+    this.changed()
+  }
+
+  private queue<T>(f: () => Promise<T>): Promise<T> {
+    const run = () => {
+      const locking = typeof navigator === 'undefined' ? undefined : navigator.locks
+      return locking?.request('ylreader-v2-auth-cookie', f) ?? f()
+    }
+    const next = this.mutation.then(run, run)
+    this.mutation = next.then(() => {}, () => {})
+    return next
+  }
+
+  private async perform(path: string, init: RequestInit = {}, owner?: string, device?: string | null) {
+    const method = (init.method ?? 'GET').toUpperCase()
+    const headers = new Headers(init.headers)
+    headers.delete('Authorization')
+    headers.delete('X-YLReader-Account')
+    headers.delete('X-YLReader-CSRF')
+    headers.delete('X-YLReader-Session')
+    if (device) headers.set('X-YLReader-Session', device)
+    if (owner) headers.set('X-YLReader-Account', owner)
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-YLReader-CSRF', '1')
+    return this.send(browserPath(path), {...init, method, headers, credentials: 'same-origin', redirect: 'error', cache: 'no-store'})
+  }
+
+  // GET /auth/me is the only recovery authority. Network/503/other operational
+  // failures cannot clear a previously established account.
+  async restore(): Promise<BrowserAccountV2 | null> {
+    if (this.status === 'logout-unconfirmed') throw new BrowserSessionError(409, 'logout_unconfirmed')
+    await this.mutation
+    const generation = this.generation
+    if (this.snapshot().state === 'logout-unconfirmed') throw new BrowserSessionError(409, 'logout_unconfirmed')
+    if (this.recover?.generation === generation) return this.recover.work
+    const work = (async () => {
+      const r = await this.perform('/auth/me')
+      if (generation !== this.generation) throw new BrowserSessionError(409, 'stale_session_projection')
+      if (r.status === 401) { this.publish('signed-out', null); return null }
+      if (!r.ok) throw new BrowserSessionError(r.status, 'account_recovery_unavailable')
+      const a = accountFrom(await r.json())
+      if (generation !== this.generation) throw new BrowserSessionError(409, 'stale_session_projection')
+      this.publish('signed-in', a, this.receipt(r))
+      return a
+    })().finally(() => { if (this.recover?.work === work) this.recover = undefined })
+    this.recover = {generation, work}
+    return work
+  }
+
+  login(username: string, password: string, remember = false): Promise<BrowserAccountV2> {
+    const intent=++this.loginIntent
+    return this.queue(async () => {
+      this.invalidate()
+      const g = this.generation
+      const r = await withDeadline(signal=>this.perform('/auth/login', {
+        method: 'POST', signal, headers: {'Content-Type': 'application/json'}, body: JSON.stringify({username, password, remember}),
+      }))
+      if (!r.ok) throw new BrowserSessionError(r.status, 'login_failed')
+      const a = accountFrom(await r.json()),device=this.receipt(r)
+      if (intent!==this.loginIntent || this.generation!==g) {
+        if(device) this.uncommittedLogin={owner:a.id,device}
+        throw new BrowserSessionError(409, 'stale_session_projection')
+      }
+      this.uncommittedLogin=null
+      this.savePending(null)
+      this.publish('signed-in', a, device)
+      this.announce()
+      return a
+    })
+  }
+
+  logout(): Promise<void> {
+    this.loginIntent++
+    return this.queue(async () => {
+      const target=this.uncommittedLogin ?? this.pending ?? (this.account ? {owner:this.account.id,device:this.device} : null)
+      if (!target) throw new BrowserSessionError(409, 'logout_owner_unknown')
+      this.savePending(target)
+      this.publish('logout-unconfirmed', null)
+      this.announce()
+      const g=this.generation
+      const r=await withDeadline(signal=>this.perform('/auth/logout', {method:'POST',signal},target.owner,target.device))
+      if (r.status!==204 || this.generation!==g) throw new BrowserSessionError(r.status, 'logout_unconfirmed')
+      this.uncommittedLogin=null
+      this.savePending(null)
+      this.publish('signed-out', null)
+      this.announce()
+    })
+  }
+
+  async profile(signal?:AbortSignal) {
+    signal?.throwIfAborted()
+    const g=this.generation,owner=this.account?.id,device=this.device
+    if(!owner||this.status!=='signed-in')throw new BrowserSessionError(401,'account_not_confirmed')
+    const r=await this.perform('/auth/me',{signal})
+    signal?.throwIfAborted()
+    if(g!==this.generation)throw new BrowserSessionError(409,'stale_session_projection')
+    if(r.status===401)this.publish('signed-out',null)
+    if(!r.ok)throw new BrowserSessionError(r.status, r.status===401?'unauthorized':'account_recovery_unavailable')
+    const a=accountFrom(await r.json())
+    signal?.throwIfAborted()
+    if(g!==this.generation)throw new BrowserSessionError(409,'stale_session_projection')
+    if(a.id!==owner || (device && this.receipt(r)!==device)){
+      this.invalidate()
+      throw new BrowserSessionError(409,'session_account_changed')
+    }
+    return a
+  }
+
+  async devices(after?: string) {
+    const g=this.generation, owner=this.account?.id
+    if (!owner || this.status!=='signed-in') throw new BrowserSessionError(401,'account_not_confirmed')
+    const r=await this.perform('/auth/sessions'+(after?'?after='+encodeURIComponent(after):''),{},owner,this.device)
+    const payload=await r.json().catch(()=>null)
+    if (this.generation!==g) throw new BrowserSessionError(409,'stale_session_projection')
+    if (r.status===401) this.publish('signed-out',null)
+    if (r.status===409 && payload?.error?.code==='session_account_changed') this.invalidate()
+    if (!r.ok) throw new BrowserSessionError(r.status,payload?.error?.code ?? 'session_list_failed')
+    if (!Array.isArray(payload)) throw new BrowserSessionError(502,'invalid_session_list')
+    return payload as {id:string;created_at:string;expires_at:string;persistent:boolean}[]
+  }
+
+  revokeDevice(id?:string):Promise<void> {
+    return this.queue(async()=>{
+      const g=this.generation, owner=this.account?.id, device=this.device
+      if (!owner || this.status!=='signed-in') throw new BrowserSessionError(401,'account_not_confirmed')
+      const r=await this.perform('/auth/sessions'+(id?'/'+encodeURIComponent(id):''),{method:'DELETE'},owner,device)
+      if(g!==this.generation) throw new BrowserSessionError(409,'stale_session_projection')
+      if(r.status===401) this.publish('signed-out',null)
+      if(r.status===409) this.invalidate()
+      if(r.status!==204) throw new BrowserSessionError(r.status,'session_revoke_failed')
+      if(!id || id===device){ this.publish('signed-out',null); this.announce() }
+    })
+  }
+
+  changePassword(current: string, replacement: string): Promise<void> {
+    return this.changeCredential('password', current, replacement)
+  }
+
+  rename(current: string, replacement: string): Promise<void> {
+    return this.changeCredential('username', current, replacement)
+  }
+
+  private changeCredential(kind: 'password' | 'username', current: string, replacement: string): Promise<void> {
+    const unconfirmed = kind + '_change_unconfirmed'
+    return this.queue(async () => {
+      const {generation, user, device}=this.snapshot()
+      if (!user || !device) throw new BrowserSessionError(401,'account_not_confirmed')
+      let r: Response
+      try {
+        r=await withDeadline(signal=>this.perform('/auth/'+kind,{
+          method:'POST',signal,headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({current_password:current,[kind === 'username' ? 'new_username' : 'new_password']:replacement}),
+        },user.id,device))
+      } catch {
+        if (generation===this.generation) { this.invalidate(); this.announce() }
+        throw new BrowserSessionError(503,unconfirmed)
+      }
+      if (generation!==this.generation) throw new BrowserSessionError(409,unconfirmed)
+      if (r.status===204) {
+        this.publish('signed-out',null); this.announce(); return
+      }
+      if (r.status===401) this.publish('signed-out',null)
+      if (kind==='username' && (r.status===409 || r.status===503)) {
+        const payload = await withDeadline(() => r.json()).catch(() => null)
+        if (generation!==this.generation) throw new BrowserSessionError(409,unconfirmed)
+        if (r.status===409 && payload?.error?.code==='account_conflict') throw new BrowserSessionError(409,'account_conflict')
+        if (r.status===503 && payload?.error?.code==='account_rename_unavailable') throw new BrowserSessionError(503,'account_rename_unavailable')
+      }
+      if (r.status===409 || r.status>=500) {
+        this.invalidate(); this.announce()
+        throw new BrowserSessionError(r.status,unconfirmed)
+      }
+      throw new BrowserSessionError(r.status,r.status===422?'invalid_current_password':kind+'_change_failed')
+    })
+  }
+
+  async productRequest(path: string, init: RequestInit = {}): Promise<Response> {
+    if (path.startsWith('/auth/') && !/^\/auth\/users(?:\?after=[a-f0-9-]+|\/[a-f0-9-]+)?$/i.test(path)) throw new BrowserSessionError(400, 'use_session_entry_point')
+    const generation = this.generation, owner = this.account?.id
+    if (!owner || this.status !== 'signed-in') throw new BrowserSessionError(401, 'account_not_confirmed')
+    const r = await this.perform(path, init, owner, this.device)
+    init.signal?.throwIfAborted()
+    if (this.generation !== generation) {
+      await r.body?.cancel().catch(() => {})
+      throw new BrowserSessionError(409, 'stale_session_projection')
+    }
+    if (r.status === 401) this.publish('signed-out', null)
+    if (r.status === 409) {
+      // Not every 409 is a session fence. Preserve normal product CAS
+      // conflicts and let the reader display them with the original body.
+      const body = await r.clone().json().catch(() => null)
+      init.signal?.throwIfAborted()
+      if (this.generation !== generation) {
+        await r.body?.cancel().catch(() => {})
+        throw new BrowserSessionError(409, 'stale_session_projection')
+      }
+      if (body?.error?.code === 'session_account_changed') this.invalidate()
+    }
+    return r
+  }
+}

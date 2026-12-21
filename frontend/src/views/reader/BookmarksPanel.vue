@@ -1,22 +1,31 @@
 <script setup lang="ts">
-import { computed, ref, toRef, watch } from 'vue'
-import type { Model } from '@/api/client'
+import { computed, onScopeDispose, ref, toRef, watch } from 'vue'
+import { getSession, sessionEvents, type Model } from '@/api/client'
 import VirtualList from '@/components/VirtualList.vue'
 import { useBookmarks } from './bookmarks'
-const props = defineProps<{ bookId: string; total: number }>()
+const props = defineProps<{ bookId: string; total: number; readableIndices?: ReadonlySet<number>; directoryComplete?: boolean }>()
 const emit = defineEmits<{ navigate: [bookmark: Model<'Bookmark'>] }>()
 const { items, busy, error, message, load, create, remove, reset } = useBookmarks(toRef(props, 'bookId'))
 const dialog = ref<HTMLDialogElement>(), position = ref<Model<'BookmarkCreate'>>(), note = ref(''), selected = ref(''), deleting = ref(false)
+const noteLimit = 4096
+const noteTooLong = computed(() => Array.from(note.value).length > noteLimit)
 const active = computed(() => items.value.find(b => b.id === selected.value))
 const entries = computed(() => items.value.map(b => ({ id: b.id, label: `第 ${b.chapter_index + 1} 章 · ${b.chapter_title || '未命名章节'} · ${b.note || b.excerpt || `字符 ${b.char_offset}`}`, disabled: busy.value })))
-const invalid = computed(() => !!active.value && active.value.chapter_index >= props.total)
+const invalid = computed(() => {
+  const index = active.value?.chapter_index
+  if (index == null) return false
+  if (!Number.isSafeInteger(index) || index < 0) return true
+  return !props.readableIndices?.has(index) && (props.directoryComplete || index >= props.total)
+})
 let lastTrigger: HTMLElement | null = null
+let openedOwner: string | undefined
 function restoreFocus() {
   const target = lastTrigger
   lastTrigger = null
   if (target && target.isConnected && !target.hasAttribute('disabled')) target.focus()
 }
 function clearState() {
+  openedOwner = undefined
   reset()
   position.value = undefined
   note.value = ''
@@ -30,16 +39,26 @@ function onDialogClose() {
 function closeDialog() {
   dialog.value?.close()
 }
+function sessionChanged() {
+  if (openedOwner === getSession()?.user.id) return
+  lastTrigger = null
+  closeDialog()
+  clearState()
+}
+sessionEvents.addEventListener('change', sessionChanged)
+onScopeDispose(() => sessionEvents.removeEventListener('change', sessionChanged))
 watch(selected, () => { deleting.value = false })
 watch(() => props.bookId, () => { lastTrigger = null; dialog.value?.close(); clearState() })
 async function open(at?: Model<'BookmarkCreate'>, trigger?: HTMLElement | null) {
+  openedOwner = getSession()?.user.id
+  if (!openedOwner) return
   const activeElement = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
   lastTrigger = trigger && trigger.isConnected ? trigger : activeElement
   position.value = at ? { ...at } : undefined; note.value = ''; selected.value = ''; deleting.value = false
   dialog.value?.showModal()
   await load()
 }
-async function save() { if (position.value && Array.from(note.value).length <= 4096 && await create({ ...position.value, note: note.value })) { note.value = ''; selected.value = items.value.find(b => b.chapter_index === position.value!.chapter_index && b.char_offset === position.value!.char_offset)?.id ?? '' } }
+async function save() { if (position.value && !noteTooLong.value && await create({ ...position.value, note: note.value })) { note.value = ''; selected.value = items.value.find(b => b.chapter_index === position.value!.chapter_index && b.char_offset === position.value!.char_offset)?.id ?? '' } }
 async function confirmDelete() { if (active.value && await remove(active.value.id)) { selected.value = ''; deleting.value = false } }
 function jump() { if (!active.value || invalid.value || busy.value) return; emit('navigate', active.value); dialog.value?.close() }
 defineExpose({ open })
@@ -48,7 +67,7 @@ defineExpose({ open })
   <dialog ref="dialog" class="bookmarks-dialog" aria-labelledby="bookmarks-title" @close="onDialogClose">
     <header><h2 id="bookmarks-title">阅读书签</h2><button type="button" autofocus @click="closeDialog">关闭</button></header>
     <p v-if="error" role="alert">{{ error }}</p><p v-if="message" role="status">{{ message }}</p><p v-if="busy" role="status">正在处理书签…</p>
-    <form v-if="position" @submit.prevent="save"><p>当前位置：第 {{ position.chapter_index + 1 }} 章 · 字符 {{ position.char_offset ?? 0 }}</p><blockquote>{{ position.excerpt }}</blockquote><label for="bookmark-note">书签备注（可选）</label><textarea id="bookmark-note" v-model="note" maxlength="4096" rows="2" :disabled="busy" /><button type="submit" :disabled="busy">保存当前位置书签</button></form>
+    <form v-if="position" @submit.prevent="save"><p>当前位置：第 {{ position.chapter_index + 1 }} 章 · 字符 {{ position.char_offset ?? 0 }}</p><blockquote>{{ position.excerpt }}</blockquote><label for="bookmark-note">书签备注（可选）</label><textarea id="bookmark-note" v-model="note" :maxlength="noteLimit * 2" rows="2" :disabled="busy" :aria-invalid="noteTooLong" /><p v-if="noteTooLong" role="alert">书签备注最多 {{ noteLimit }} 个字符</p><button type="submit" :disabled="busy || noteTooLong">保存当前位置书签</button></form>
     <div class="list-heading"><h3>已保存书签（{{ items.length }}）</h3><button :disabled="busy" @click="selected = ''; load()">刷新书签</button></div>
     <p v-if="!busy && !error && !items.length">还没有书签。</p><VirtualList v-if="items.length" :style="{ height: `${Math.min(items.length, 6) * 44}px` }" :items="entries" :selected="selected" @select="selected = String($event)" />
     <section v-if="active" class="bookmark-detail" aria-label="书签详情"><h3>{{ active.chapter_title || `第 ${active.chapter_index + 1} 章` }}</h3><p>第 {{ active.chapter_index + 1 }} 章 · 字符 {{ active.char_offset }}</p><blockquote v-if="active.excerpt">{{ active.excerpt }}</blockquote><p v-if="active.note" class="note">{{ active.note }}</p><p>书签按章节与字符位置保存，换源后请核对位置。</p><p v-if="invalid" role="alert">此章节已不在当前目录中，请打开目录核对。</p><button :disabled="busy || invalid" @click="jump">跳到书签位置</button><button v-if="!deleting" :disabled="busy" @click="deleting = true">删除书签</button><div v-else role="group" aria-label="确认删除书签"><p>确定删除这个书签？</p><button :disabled="busy" @click="confirmDelete">确认删除书签</button><button :disabled="busy" @click="deleting = false">取消删除</button></div></section>

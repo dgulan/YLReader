@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # ---- 构建阶段（官方镜像，严禁打入本地 .toolchain）----
-FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine3.24 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.24 AS build
 ARG GOPROXY=https://proxy.golang.org,direct
 ENV GOPROXY=${GOPROXY}
 WORKDIR /src

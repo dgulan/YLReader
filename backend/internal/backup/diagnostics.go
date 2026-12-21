@@ -66,6 +66,22 @@ func readDiagnosticSnapshot(ctx context.Context, files diagnosticFiles, id strin
 	return
 }
 
+// diagnosticComparisonFailure classifies what the second observation can
+// prove without changing the strict loaders or exposing storage diagnostics.
+func diagnosticComparisonFailure(ctx context.Context, err error) (status, reason string) {
+	switch {
+	case errors.Is(ctx.Err(), context.Canceled), errors.Is(err, context.Canceled):
+		return "unavailable", "comparison_canceled"
+	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+		return "unavailable", "comparison_deadline_exceeded"
+	case errors.Is(err, storage.ErrNotFound):
+		// Every required record was present in the successful first read.
+		return "changed", "snapshot_changed"
+	default:
+		return "unavailable", "record_invalid_or_unavailable"
+	}
+}
+
 // DiagnoseRestoreRecords performs two bounded rounds of strict record reads.
 // It never resumes, changes, or cleans up a restore. The repeated read is not
 // atomic, detects no ABA, and grants no freshness beyond this observation.
@@ -89,7 +105,11 @@ func DiagnoseRestoreRecords(ctx context.Context, reader RestoreRecordReader, id 
 		return r
 	}
 	second, err := readDiagnosticSnapshot(ctx, files, id)
-	if err != nil || s.tokens != second.tokens {
+	if err != nil {
+		r.Status, r.Reason = diagnosticComparisonFailure(ctx, err)
+		return r
+	}
+	if s.tokens != second.tokens {
 		r.Status, r.Reason = "changed", "snapshot_changed"
 		return r
 	}

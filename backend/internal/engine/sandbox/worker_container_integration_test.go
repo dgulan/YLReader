@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -158,4 +159,66 @@ func TestWorkerContainerIntegration(t *testing.T) {
 			t.Fatal("POST was repeated after crash")
 		}
 	})
+}
+
+// TestRemoteSmallResponseBudget exercises the production Fetcher and wire
+// client against an isolated, tiny HTTP fixture and two networkless workers.
+func TestRemoteSmallResponseBudget(t *testing.T) {
+	path, next := os.Getenv("TEST_SANDBOX_WORKER_SOCKET"), os.Getenv("TEST_SANDBOX_WORKER_SOCKET_2")
+	if path == "" || next == "" || os.Getenv("TEST_SANDBOX_WORKER_CLOSED_SOURCE") != "1" {
+		t.Skip("requires the dedicated closed-network source and two Worker sockets")
+	}
+	f := fetcher.New(fetcher.Config{})
+	const root = "http://192.0.2.114:8080/"
+	const cost = 44 // 3 raw + 3 decoded + 25 JSON/base64 + 13 IPC header
+	var callbacks atomic.Int32
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	s, err := NewRemote(Config{}, workerHTTPFunc(func(ctx context.Context, method, url string, body []byte) ([]byte, error) {
+		callbacks.Add(1)
+		if !strings.HasPrefix(url, root) {
+			return nil, errors.New("fixture origin mismatch")
+		}
+		response, err := f.Fetch(ctx, method, url, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		return response.Body, nil
+	}), []string{path, next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Probe(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.remote.responseBudgetBytes = 2 * cost
+	rule := func(paths ...string) string {
+		calls := []string{}
+		for _, p := range paths {
+			calls = append(calls, fmt.Sprintf("java.get(%q)", root+p))
+		}
+		return strings.Join(calls, "+")
+	}
+	out, err := s.Eval(t.Context(), rule("one", "two"), nil)
+	if err != nil || out != "abcabc" || callbacks.Load() != 2 {
+		t.Fatalf("exact result=%q cb=%d %v", out, callbacks.Load(), err)
+	}
+	out, err = s.Eval(t.Context(), rule("one", "two", "three"), nil)
+	if !errors.Is(err, ErrRuleExecution) || out != "" || callbacks.Load() != 5 {
+		t.Fatalf("bounded overflow result=%q cb=%d %v", out, callbacks.Load(), err)
+	}
+	short, cancel := context.WithTimeout(t.Context(), 350*time.Millisecond)
+	_, err = s.Eval(short, rule("slow"), nil)
+	cancel()
+	if !errors.Is(err, ErrSandboxTimeout) || callbacks.Load() != 6 {
+		t.Fatalf("cancel cb=%d %v", callbacks.Load(), err)
+	}
+	for i := 0; i < 2; i++ {
+		out, err = s.Eval(t.Context(), rule("next"), nil)
+		if err != nil || out != "abc" || callbacks.Load() != int32(7+i) {
+			t.Fatalf("next evaluation result=%q cb=%d %v", out, callbacks.Load(), err)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	t.Logf("bounded harness total allocated delta=%d bytes, applicable only to this fixture; callbacks=%d", after.TotalAlloc-before.TotalAlloc, callbacks.Load())
 }

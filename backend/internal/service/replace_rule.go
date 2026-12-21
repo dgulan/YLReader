@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,6 +21,8 @@ var ErrInvalidRegex = errors.New("invalid regex pattern")
 const (
 	maxReplacePatternBytes     = 1024
 	maxReplaceReplacementBytes = 1024
+	maxReplaceNameRunes        = 128
+	maxReplaceGroupRunes       = 64
 )
 
 // ReplaceRuleInput 是新建/更新替换规则的业务入参。
@@ -48,8 +52,21 @@ func NewReplaceRuleService(pool *pgxpool.Pool, log *slog.Logger) *ReplaceRuleSer
 }
 
 func validateReplaceRuleInput(in *ReplaceRuleInput) error {
+	for _, field := range []string{in.Name, in.GroupName, in.Pattern, in.Replacement} {
+		if strings.IndexByte(field, 0) >= 0 {
+			return fmt.Errorf("%w: replacement rule contains NUL", repository.ErrInvalidArgument)
+		}
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	in.GroupName = strings.TrimSpace(in.GroupName)
 	if in.Name == "" {
 		return fmt.Errorf("%w: name is required", repository.ErrInvalidArgument)
+	}
+	if utf8.RuneCountInString(in.Name) > maxReplaceNameRunes {
+		return fmt.Errorf("%w: name exceeds %d characters", repository.ErrInvalidArgument, maxReplaceNameRunes)
+	}
+	if utf8.RuneCountInString(in.GroupName) > maxReplaceGroupRunes {
+		return fmt.Errorf("%w: group_name exceeds %d characters", repository.ErrInvalidArgument, maxReplaceGroupRunes)
 	}
 	if in.Pattern == "" {
 		return fmt.Errorf("%w: pattern is required", repository.ErrInvalidArgument)
@@ -115,21 +132,17 @@ func (s *ReplaceRuleService) Update(ctx context.Context, userID, ruleID uuid.UUI
 	if err := validateReplaceRuleInput(&in); err != nil {
 		return nil, err
 	}
-	rule, err := s.repo.Get(ctx, s.pool, userID, ruleID)
-	if err != nil {
-		return nil, err
+	rule := &repository.ReplaceRule{
+		ID:          ruleID,
+		UserID:      userID,
+		Name:        in.Name,
+		GroupName:   in.GroupName,
+		Pattern:     in.Pattern,
+		Replacement: in.Replacement,
+		Scope:       in.Scope,
+		IsEnabled:   in.IsEnabled,
+		OrderIndex:  in.OrderIndex,
 	}
-	rule.Name = in.Name
-	rule.Pattern = in.Pattern
-	if in.GroupName != "" {
-		rule.GroupName = in.GroupName
-	}
-	rule.Replacement = in.Replacement
-	if in.Scope != "" {
-		rule.Scope = in.Scope
-	}
-	rule.IsEnabled = in.IsEnabled
-	rule.OrderIndex = in.OrderIndex
 	if err := s.repo.Update(ctx, s.pool, rule); err != nil {
 		return nil, err
 	}

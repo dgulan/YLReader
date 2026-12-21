@@ -25,6 +25,13 @@ function appShellServiceWorkerPlugin(): Plugin {
         .sort()
         .map(name => `/${name}`)
       const hash = createHash('sha256')
+      hash.update(swSource)
+      const index = await readFile(path.join(outDir, 'index.html'))
+      const indexHash = createHash('sha256').update(index).digest('hex')
+      hash.update(indexHash)
+      for (const name of ['manifest.webmanifest', 'icon.svg']) {
+        hash.update(await readFile(path.join(outDir, name)))
+      }
       hash.update(assets.join('\n'))
       for (const key of Object.keys(bundle).sort()) {
         const entry = bundle[key]
@@ -38,6 +45,7 @@ function appShellServiceWorkerPlugin(): Plugin {
       const updated = swSource
         .replace("'__YLREADER_SW_VERSION__'", JSON.stringify(version))
         .replace("'__YLREADER_PRECACHE_ASSETS__'", JSON.stringify(assets))
+        .replace("'__YLREADER_SW_INDEX_SHA256__'", JSON.stringify(indexHash))
       await writeFile(swPath, updated, 'utf8')
     },
   }

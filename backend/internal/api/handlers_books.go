@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,14 +28,21 @@ func (s *Server) ListBooks(w http.ResponseWriter, r *http.Request, params ListBo
 	}
 	f := repository.BookshelfFilter{
 		Limit:       pageSize,
-		Offset:      (page - 1) * pageSize,
+		Offset:      paginationOffset(page, pageSize),
 		NeedsSource: params.NeedsSource,
 	}
 	if params.Q != nil {
 		f.Query = strings.TrimSpace(*params.Q)
 	}
 	if params.Status != nil {
-		f.Status = string(*params.Status)
+		switch status := ListBooksParamsStatus(strings.TrimSpace(string(*params.Status))); status {
+		case "":
+		case Unknown, Serializing, Completed, Paused:
+			f.Status = string(status)
+		default:
+			writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+			return
+		}
 	}
 
 	entries, total, err := s.Books.ShelfList(r.Context(), uid, f)
@@ -58,6 +66,15 @@ func (s *Server) ListBooks(w http.ResponseWriter, r *http.Request, params ListBo
 		Total:      total,
 		TotalPages: &tp,
 	})
+}
+
+// paginationOffset keeps unrepresentable offsets beyond the final page.
+// The list handlers pass a positive page and page size.
+func paginationOffset(page, pageSize int) int {
+	if page-1 > math.MaxInt/pageSize {
+		return math.MaxInt
+	}
+	return (page - 1) * pageSize
 }
 
 // AddBook 处理 POST /books（201 新建 / 200 已存在并追加备用源）。

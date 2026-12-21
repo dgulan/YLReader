@@ -55,7 +55,7 @@ export interface paths {
         put?: never;
         /**
          * 吊销当前 refresh token
-         * @description 吊销提交的 refresh token；不延长或重新签发 access token。
+         * @description 需要有效 Bearer 认证。只撤销与提交的 refresh token 匹配且归属服务端已认证账号的目标会话。 未知、已撤销或不归属该账号的目标不会引起撤销，均返回 204，不区分目标是否存在。 省略请求体、空对象或未提供 refresh_token 时返回 204，会话状态不变；JSON 字面值 null 或非法 JSON 返回 400 validation_error。 此操作不撤销、延长或重新签发 access token，也不改变 refresh token 的轮换或有效期。
          */
         post: operations["logout"];
         delete?: never;
@@ -119,7 +119,7 @@ export interface paths {
         put?: never;
         /**
          * 导入 Legado 书源 JSON（不执行任何规则）
-         * @description 解析并导入 Legado 书源数组，按 dry_run 参数决定是否落库；不执行导入规则。
+         * @description 解析并导入 Legado 书源 JSON，按 dry_run 参数决定是否落库；不执行导入规则。 内层 data 为合法空数组 []（含 JSON 空白）时返回 200 且各计数为零、零书源写入； 内层 data 为 JSON null（含 JSON 空白）、空字符串或非法 JSON 时返回 400 validation_error。
          */
         post: operations["importSources"];
         delete?: never;
@@ -512,7 +512,7 @@ export interface paths {
         put?: never;
         /**
          * 新建书签
-         * @description 为当前用户书籍保存指定章节及字符位置的书签。
+         * @description 为当前用户书籍保存指定章节及字符位置的书签。 当目标书籍不存在或对当前调用者不可见时统一返回 400 validation_error（同类公开错误，不暴露他人书籍是否存在，零写入）。
          */
         post: operations["createBookmark"];
         delete?: never;
@@ -886,7 +886,7 @@ export interface components {
             /** @default 默认 */
             book_source_group: string;
             /**
-             * @description 0=HTML,1=JSON,2=CSS,3=本地书库（虚拟源）
+             * @description 0=HTML,1=JSON,2=CSS；省略或 null 时按 0 处理。
              * @default 0
              */
             book_source_type: number;
@@ -911,7 +911,7 @@ export interface components {
             book_source_url?: string;
             book_source_name?: string;
             book_source_group?: string;
-            /** @description 0=HTML,1=JSON,2=CSS,3=本地书库（虚拟源） */
+            /** @description 0=HTML,1=JSON,2=CSS；省略或 null 时保留现有类型。 */
             book_source_type?: number;
             enabled?: boolean;
             enabled_explore?: boolean;
@@ -929,9 +929,12 @@ export interface components {
             items: components["schemas"]["Source"][];
         };
         ImportRequest: {
-            /** @enum {string} */
+            /**
+             * @description legado_json 和兼容别名 yreader_export 使用相同的书源 JSON 输入与解析规则。
+             * @enum {string}
+             */
             format: "legado_json" | "yreader_export";
-            /** @description JSON 文本（对象数组或单对象）；上限 32 MiB / 5000 条 */
+            /** @description JSON 文本（对象数组或兼容单对象）；上限 32 MiB / 5000 条。 有效空数组 []（含 JSON 空白）作为 200 零写入空操作； 内层有效 JSON 值 null（含合法 JSON 首尾空白）、空字符串或非法 JSON 返回 400 validation_error。 */
             data: string;
             /** @default false */
             dry_run: boolean;
@@ -1084,12 +1087,13 @@ export interface components {
             latest_chapter_at?: string | null;
             /** Format: date-time */
             last_read_at?: string | null;
-            /** @description active_source_id 为空（书源被删）时为 true，前端提示换源 */
+            /** @description 书架列表派生字段。仅在线书的 active_source_id 为 null 时是 true；不表示书源被禁用或不可用。详情可省略。 */
             needs_source?: boolean;
-            /** @description 当前生效(status=active)的章节级源覆盖数量 */
+            /** @description 书架列表派生的当前生效章节覆盖数量，详情可省略。 */
             override_count?: number;
+            /** @description 无持久阅读进度时，书架列表返回 null，详情返回初始进度对象。 */
             progress?: components["schemas"]["Progress"] | null;
-            /** @description 本地书籍文件 SHA-256（十六进制，在线书为 null） */
+            /** @description 本地书详情返回持久文件的十六进制 SHA-256。本地书架项可为 null，在线书为 null。 */
             file_hash?: string | null;
             version: number;
             /** Format: date-time */
@@ -1348,8 +1352,12 @@ export interface components {
             name: string;
             /** @default 默认 */
             group_name: string;
+            /** @description 正则匹配表达式（不可为空）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。 */
             pattern: string;
-            /** @default  */
+            /**
+             * @description 替换文本（允许空字符串，表示删除匹配内容）。创建或更新时，省略或 null 都按空字符串处理。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
+             * @default
+             */
             replacement: string;
             /**
              * @default content
@@ -1584,19 +1592,20 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": components["schemas"]["RefreshRequest"];
             };
         };
         responses: {
-            /** @description 已吊销 */
+            /** @description 幂等处理成功，不披露目标会话是否存在。 */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
         };
     };
@@ -1626,7 +1635,7 @@ export interface operations {
             query?: {
                 page?: components["parameters"]["Page"];
                 page_size?: components["parameters"]["PageSize"];
-                /** @description 名称/URL 模糊搜索（走 trigram，禁止匹配 rules JSON 内部） */
+                /** @description 名称按不区分大小写的 SQL 模式做包含匹配。百分号和下划线为通配符，反斜杠参与模式转义，具体效果由后续字符和拼接后的模式决定。 以小写 http:// 或 https:// 开头的查询也执行区分大小写的 URL 前缀模式匹配。匹配限书源名称和 URL。 */
                 q?: string;
                 group?: string;
                 enabled?: boolean;
@@ -1696,7 +1705,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 导入结果（dry_run 时仅报告） */
+            /** @description 导入结果（dry_run 时仅报告；data 为有效空数组 [] 时返回各计数为零的成功响应且零书源写入） */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1876,7 +1885,7 @@ export interface operations {
                 keyword: string;
                 /** @description 为 NDJSON 增加逐源探测进度，普通 JSON 响应忽略此参数。 */
                 scan?: boolean;
-                /** @description 省略则使用用户全部启用且可搜索的书源；显式传入时最多 20 个 */
+                /** @description 省略则使用当前账号全部启用且可搜索的在线书源，不受显式选源上限限制；显式传入 UUID 列表，重复 UUID 忽略，去重后最多 200 个（超出返回 400，不截断）。无效 UUID 或空的 source_ids= 返回 400。 */
                 source_ids?: string[];
                 page?: components["parameters"]["Page"];
                 page_size?: components["parameters"]["PageSize"];
@@ -2443,6 +2452,7 @@ export interface operations {
                     "application/json": components["schemas"]["Bookmark"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             409: components["responses"]["Conflict"];
         };
     };
@@ -2511,6 +2521,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReplaceRule"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             422: components["responses"]["UnprocessableEntity"];
         };
     };

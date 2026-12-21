@@ -2,11 +2,13 @@ package parser
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"regexp"
 	"strings"
 	"time"
+	"yreader/backend/internal/engine/replacebudget"
 
 	"yreader/backend/internal/engine/sandbox"
 )
@@ -75,6 +77,7 @@ var (
 	getPattern    = regexp.MustCompile(`(?i)@get:\{([^}]+?)\}`)
 	tmplPattern   = regexp.MustCompile(`\{\{([\s\S]*?)\}\}`)
 	dollarPattern = regexp.MustCompile(`\$\d{1,2}`)
+	makeUpPattern = regexp.MustCompile(dollarPattern.String() + "|" + getPattern.String() + "|" + tmplPattern.String())
 )
 
 // Eval 求值规则，返回字符串结果（列表用 "\n" 连接，对齐 Legado getString）。
@@ -99,18 +102,18 @@ func (e *Engine) EvalWithTrace(ctx context.Context, phase, rule, source string, 
 
 // EvalList 求值规则，返回列表结果（对齐 Legado getStringList）。
 func (e *Engine) EvalList(ctx context.Context, rule, source string) ([]string, error) {
-	return e.evalList(ctx, rule, source, nil)
+	return e.evalList(ctx, rule, source, nil, false, nil)
 }
 
 // EvalListWithTrace 同 EvalList，但额外返回逐级 StepTrace。
 func (e *Engine) EvalListWithTrace(ctx context.Context, phase, rule, source string, maxPreviewBytes int) ([]string, []StepTrace, error) {
 	rec := newTraceRecorder(phase, maxPreviewBytes)
-	list, err := e.evalList(ctx, rule, source, rec)
+	list, err := e.evalList(ctx, rule, source, rec, false, nil)
 	return list, rec.steps, err
 }
 
 // evalList 是 EvalList / EvalListWithTrace 的公共实现。rec 为 nil 时不追踪。
-func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRecorder) ([]string, error) {
+func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRecorder, htmlContent bool, initialJSResult *any) ([]string, error) {
 	rules := splitSourceRule(rule)
 	if len(rules) == 0 {
 		return []string{}, nil
@@ -125,31 +128,44 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 	for i := range rules {
 		sr := &rules[i]
 		for k, v := range sr.put {
-			values, err := e.evalList(ctx, v, source, rec)
+			values, err := e.evalList(ctx, v, source, rec, false, nil)
 			if err != nil {
 				return nil, err
 			}
 			e.SetVariable(k, html.UnescapeString(strings.Join(values, "\n")))
 		}
-		made, err := e.makeUp(ctx, sr.rule, result)
-		if err != nil {
-			return nil, err
-		}
-		body, repl, replacement, first := splitReplace(made)
-
 		input := ""
 		if len(result) > 0 {
 			input = result[0]
 		}
 
 		start := time.Now()
+		body, repl, replacement, first := splitReplace(sr.rule)
+		// JavaScript uses fixed author code and bound values, not rule makeup.
+		if sr.mode != ModeJS {
+			var err error
+			body, err = e.makeUp(ctx, body, result)
+			if err != nil {
+				rec.record(sr.traceMode, sr.rule, input, start, nil, err)
+				return nil, err
+			}
+		}
 		var next []string
 		var evalErr error
 		if body != "" {
 			if sr.mode == ModeRegex && sr.literal {
 				next = []string{body}
 			} else {
-				next, evalErr = e.evalMode(ctx, sr.mode, body, result)
+				modeInput := result
+				// Only a JS step consuming HTML chapter paragraphs gets the joined text.
+				if htmlContent && sr.mode == ModeJS && i > 0 && rules[i-1].mode == ModeDefault && len(result) > 1 {
+					modeInput = []string{joinContent(result)}
+				}
+				var nodeResult *any
+				if i == 0 {
+					nodeResult = initialJSResult
+				}
+				next, evalErr = e.evalMode(ctx, sr.mode, body, modeInput, nodeResult, input)
 			}
 		} else {
 			next = result
@@ -169,15 +185,17 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 // initRule 解析模式、@put 与 `$n` 引发的 Regex 模式。
 func (e *Engine) initRule(sr *sourceRule) error {
 	explicitCSS := false
+	main := sr.raw
+	sr.put = map[string]string{}
 	if sr.mode == ModeJS {
 		// splitSourceRule 已把 <js>...</js> / @js:... 段落标记为 ModeJS，
 		// 这里保留，避免 detectMode 把它们误判为 CSS。
 		sr.rule = sr.raw
 	} else {
-		explicitCSS = hasCSSPrefix(sr.raw)
-		sr.mode, sr.rule = detectMode(sr.raw)
+		main = takeLeadingPuts(main, sr.put)
+		explicitCSS = hasCSSPrefix(main)
+		sr.mode, sr.rule = detectMode(main)
 	}
-	sr.put = map[string]string{}
 	for _, m := range putPattern.FindAllStringSubmatch(sr.rule, -1) {
 		sr.rule = strings.Replace(sr.rule, m[0], "", 1)
 		for _, kv := range strings.Split(m[1], ",") {
@@ -189,15 +207,20 @@ func (e *Engine) initRule(sr *sourceRule) error {
 	}
 	sr.rule = strings.TrimSpace(sr.rule)
 	if sr.mode != ModeJS && sr.mode != ModeRegex {
-		// {{...}} / @get:{...} 命中且无 ## → 字面量（对齐 Legado evalPattern：
-		// start==0 或 !contains("##") 时 mode=Regex 直接返回）。
-		if (tmplPattern.MatchString(sr.rule) || getPattern.MatchString(sr.rule)) && !strings.Contains(sr.rule, "##") {
+		// Classify only the body. Replacement captures belong to RE2 and
+		// cannot turn a selector into a literal value.
+		body, _, _, _ := splitReplace(sr.rule)
+		template := tmplPattern.FindStringIndex(body)
+		variable := getPattern.FindStringIndex(body)
+		expansion := template
+		if variable != nil && (expansion == nil || variable[0] < expansion[0]) {
+			expansion = variable
+		}
+		if expansion != nil && (!strings.Contains(sr.rule, "##") || literalExpansionPrefix(main, body[:expansion[0]])) {
 			sr.mode = ModeRegex
 			sr.literal = true
-			if tmplPattern.MatchString(sr.rule) {
-				sr.fromTemplate = true
-			}
-		} else if dollarPattern.MatchString(sr.rule) {
+			sr.fromTemplate = template != nil
+		} else if dollarPattern.MatchString(body) {
 			// $n 回填 → 字面量（结果已回填，不再做正则匹配）。
 			sr.mode = ModeRegex
 			sr.literal = true
@@ -207,10 +230,111 @@ func (e *Engine) initRule(sr *sourceRule) error {
 	return nil
 }
 
+// An unquoted top-level comma starts another assignment only when a key
+// follows. Selector lists otherwise belong to the existing value.
+var putAssignment = regexp.MustCompile("^[[:space:]]*(\"(?:[^\"\\\\]|\\\\.)*\"|[\\p{L}\\p{N}_$.-]+)[[:space:]]*:")
+
+func takeLeadingPuts(rule string, vars map[string]string) string {
+	const prefix = "@put:{"
+	for len(rule) >= len(prefix) && strings.EqualFold(rule[:len(prefix)], prefix) {
+		body := rule[len(prefix):]
+		end, commas := putBlockEnd(body)
+		if end <= 0 {
+			// Leave empty or malformed blocks to the existing rule handling.
+			break
+		}
+		body = body[:end]
+		start := 0
+		for _, next := range append(commas, end) {
+			if next < end && !putAssignment.MatchString(body[next+1:]) {
+				continue
+			}
+			entry := body[start:next]
+			if key := putAssignment.FindStringSubmatchIndex(entry); key != nil {
+				vars[putValue(entry[key[2]:key[3]])] = putValue(entry[key[1]:])
+			} else if key, value, ok := strings.Cut(entry, ":"); ok && strings.TrimSpace(key) != "" {
+				vars[putValue(key)] = putValue(value)
+			}
+			start = next + 1
+		}
+		rule = strings.TrimSpace(rule[len(prefix)+end+1:])
+	}
+	return rule
+}
+
+// putBlockEnd scans once. Brackets, quotes and escapes keep delimiters
+// inside the child rule from ending the variable block or its assignment.
+func putBlockEnd(body string) (int, []int) {
+	var closing []byte
+	var quote byte
+	var commas []int
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '{':
+			closing = append(closing, '}')
+		case '[':
+			closing = append(closing, ']')
+		case '(':
+			closing = append(closing, ')')
+		case '}', ']', ')':
+			if c == '}' && len(closing) == 0 {
+				return i, commas
+			}
+			if len(closing) == 0 || closing[len(closing)-1] != c {
+				return -1, nil
+			}
+			closing = closing[:len(closing)-1]
+		case ',':
+			if len(closing) == 0 {
+				commas = append(commas, i)
+			}
+		}
+	}
+	return -1, nil
+}
+
+func putValue(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, "\"") {
+		var decoded string
+		if json.Unmarshal([]byte(value), &decoded) == nil {
+			return decoded
+		}
+	}
+	return strings.Trim(value, "\"")
+}
+
+// A standalone expansion or a relative URL prefix can produce a value before
+// replacement. Interpolated selectors retain their existing selector mode.
+func literalExpansionPrefix(raw, prefix string) bool {
+	if prefix == "" {
+		return strings.HasPrefix(raw, "{{") || strings.HasPrefix(asciiLower(raw), "@get:")
+	}
+	return strings.HasPrefix(raw, "/") && strings.HasSuffix(prefix, "/") &&
+		!strings.HasPrefix(prefix, "//") && !strings.ContainsAny(prefix, "[]()")
+}
+
 // hasCSSPrefix 判断规则是否为显式 CSS 前缀（@css: / @@）。
 func hasCSSPrefix(rule string) bool {
-	return strings.HasPrefix(rule, "@css:") || strings.HasPrefix(rule, "@CSS:") ||
+	return hasNamedCSSPrefix(rule) ||
 		strings.HasPrefix(rule, "@@")
+}
+
+func hasNamedCSSPrefix(rule string) bool {
+	return len(rule) >= len("@css:") && strings.EqualFold(rule[:len("@css:")], "@css:")
 }
 
 // traceModeString 把内部 Mode 映射为 DebugStep.mode 枚举。
@@ -238,7 +362,7 @@ func traceModeString(m Mode, explicitCSS, fromTemplate bool) string {
 // detectMode 识别规则模式并剥离模式前缀。
 func detectMode(rule string) (Mode, string) {
 	switch {
-	case strings.HasPrefix(rule, "@css:") || strings.HasPrefix(rule, "@CSS:"):
+	case hasNamedCSSPrefix(rule):
 		return ModeDefault, rule[5:]
 	case strings.HasPrefix(rule, "@@"):
 		return ModeDefault, rule[2:]
@@ -259,71 +383,58 @@ func detectMode(rule string) (Mode, string) {
 
 const maxMakeUpOutputBytes = 16 << 20
 
-// makeUp 单遍替换 `$n` 回填、@get:{key} 变量与 {{...}} 模板，避免替换结果被重复扫描引发无限展开。
+// makeUp expands only slots in the original author rule. A returned value
+// never participates in recognition of a later template or variable slot.
 func (e *Engine) makeUp(ctx context.Context, rule string, result []string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	out := dollarPattern.ReplaceAllStringFunc(rule, func(m string) string {
-		var n int
-		for _, c := range m[1:] {
-			n = n*10 + int(c-'0')
-		}
-		if n < len(result) {
-			return result[n]
-		}
-		return m
-	})
-
-	var err error
-	out, err = replaceSubmatchOnce(ctx, out, getPattern, maxMakeUpOutputBytes, func(key string) (string, error) {
-		return e.GetVariable(key), nil
-	})
-	if err != nil {
-		return "", err
-	}
-
 	content := ""
 	if len(result) > 0 {
 		content = result[0]
 	}
-	out, err = replaceSubmatchOnce(ctx, out, tmplPattern, maxMakeUpOutputBytes, func(expr string) (string, error) {
-		return e.evalTemplate(ctx, expr, content)
-	})
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(out), nil
-}
-
-func replaceSubmatchOnce(ctx context.Context, input string, pat *regexp.Regexp, maxBytes int, eval func(sub string) (string, error)) (string, error) {
-	matches := pat.FindAllStringSubmatchIndex(input, -1)
-	if len(matches) == 0 {
-		return input, nil
-	}
-	var b strings.Builder
-	b.Grow(len(input))
+	var out strings.Builder
 	last := 0
-	for _, m := range matches {
+	write := func(value string) bool {
+		if len(value) > maxMakeUpOutputBytes-out.Len() {
+			return false
+		}
+		out.WriteString(value)
+		return true
+	}
+	overflow := fmt.Errorf("%w: template expansion exceeds %d bytes", sandbox.ErrRuleExecution, maxMakeUpOutputBytes)
+	for _, m := range makeUpPattern.FindAllStringSubmatchIndex(rule, -1) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		b.WriteString(input[last:m[0]])
-		val, err := eval(input[m[2]:m[3]])
-		if err != nil {
-			return "", err
+		value := rule[m[0]:m[1]]
+		switch {
+		case m[2] >= 0:
+			value = e.GetVariable(rule[m[2]:m[3]])
+		case m[4] >= 0:
+			var err error
+			value, err = e.evalTemplate(ctx, rule[m[4]:m[5]], content)
+			if err != nil {
+				return "", err
+			}
+		default:
+			n := 0
+			for _, c := range value[1:] {
+				n = n*10 + int(c-'0')
+			}
+			if n < len(result) {
+				value = result[n]
+			}
 		}
-		if b.Len()+len(val) > maxBytes {
-			return "", fmt.Errorf("%w: template expansion exceeds %d bytes", sandbox.ErrRuleExecution, maxBytes)
+		if !write(rule[last:m[0]]) || !write(value) {
+			return "", overflow
 		}
-		b.WriteString(val)
 		last = m[1]
 	}
-	if b.Len()+(len(input)-last) > maxBytes {
-		return "", fmt.Errorf("%w: template expansion exceeds %d bytes", sandbox.ErrRuleExecution, maxBytes)
+	if !write(rule[last:]) {
+		return "", overflow
 	}
-	b.WriteString(input[last:])
-	return b.String(), nil
+	return strings.TrimSpace(out.String()), nil
 }
 
 // evalTemplate 求值 {{...}} 内容：优先 Fast-Path，否则回落 sandbox。
@@ -332,10 +443,7 @@ func (e *Engine) evalTemplate(ctx context.Context, expr, content string) (string
 	if isRule(expr) {
 		return e.Eval(ctx, expr, content)
 	}
-	vars := map[string]any{"result": content}
-	for k, v := range e.vars {
-		vars[k] = v
-	}
+	vars := e.stepVariables(content)
 	if s, ok := fastPath(expr, vars); ok {
 		return s, nil
 	}
@@ -345,22 +453,36 @@ func (e *Engine) evalTemplate(ctx context.Context, expr, content string) (string
 	return e.sb.Eval(ctx, expr, vars)
 }
 
+// stepVariables keeps rule variables available while binding result to this step.
+func (e *Engine) stepVariables(input any) map[string]any {
+	vars := make(map[string]any, len(e.vars)+1)
+	for k, v := range e.vars {
+		vars[k] = v
+	}
+	vars["result"] = input
+	return vars
+}
+
 // evalMode 按模式求值规则体，返回列表结果。
-func (e *Engine) evalMode(ctx context.Context, mode Mode, rule string, result []string) ([]string, error) {
+func (e *Engine) evalMode(ctx context.Context, mode Mode, rule string, result []string, nodeResult *any, slotContent string) ([]string, error) {
 	content := ""
 	if len(result) > 0 {
 		content = result[0]
 	}
 	switch mode {
 	case ModeJS:
-		vars := map[string]any{"result": content}
-		for k, v := range e.vars {
-			vars[k] = v
+		var stepInput any = content
+		if nodeResult != nil {
+			stepInput = *nodeResult
 		}
 		if e.sb == nil {
 			return nil, sandbox.ErrRuleExecution
 		}
-		out, err := e.sb.Eval(ctx, rule, vars)
+		program, vars, err := e.bindJSDataSlots(ctx, rule, slotContent, stepInput)
+		if err != nil {
+			return nil, err
+		}
+		out, err := e.sb.Eval(ctx, program, vars)
 		if err != nil {
 			return nil, err
 		}
@@ -370,7 +492,7 @@ func (e *Engine) evalMode(ctx context.Context, mode Mode, rule string, result []
 	case ModeJSON:
 		return evalJSON(rule, content)
 	case ModeRegex:
-		return evalRegex(rule, content), nil
+		return evalRegex(rule, content)
 	default:
 		return evalCSS(rule, content)
 	}
@@ -386,16 +508,14 @@ func isRule(expr string) bool {
 
 // splitReplace 按 ## 切分规则体：body##replaceRegex##replacement##first。
 func splitReplace(rule string) (body, repl, replacement string, first bool) {
-	parts := strings.Split(rule, "##")
-	body = strings.TrimSpace(parts[0])
-	if len(parts) > 1 {
-		repl = parts[1]
+	rawBody, rest, ok := strings.Cut(rule, "##")
+	body = strings.TrimSpace(rawBody)
+	if !ok {
+		return
 	}
-	if len(parts) > 2 {
-		replacement = parts[2]
-	}
-	if len(parts) > 3 {
-		first = true
+	repl, rest, ok = strings.Cut(rest, "##")
+	if ok {
+		replacement, _, first = strings.Cut(rest, "##")
 	}
 	return
 }
@@ -407,18 +527,15 @@ func applyReplace(list []string, re, replacement string, first bool) []string {
 	if err != nil {
 		return list
 	}
-	out := make([]string, 0, len(list))
+	remaining := maxMakeUpOutputBytes
+	out := make([]string, 0, min(len(list), 4096))
 	for _, s := range list {
-		if first {
-			loc := rege.FindStringIndex(s)
-			if loc == nil {
-				out = append(out, s)
-				continue
-			}
-			out = append(out, s[:loc[0]]+rege.ReplaceAllString(s[loc[0]:loc[1]], replacement)+s[loc[1]:])
-		} else {
-			out = append(out, rege.ReplaceAllString(s, replacement))
+		next, _, capped := replacebudget.Apply(rege, s, replacement, remaining, first)
+		if capped || len(next) > remaining {
+			return list // never publish a partially replaced result
 		}
+		out = append(out, next)
+		remaining -= len(next)
 	}
 	return out
 }

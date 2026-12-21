@@ -126,7 +126,16 @@ func DiagnoseRestoreStatus(ctx context.Context, r RestoreRecordReader, id string
 		return out
 	}
 	second, e := readStatusSnapshot(ctx, r, id)
-	if e != nil || s.tokens != second.tokens || s.bound.present != second.bound.present {
+	if e != nil {
+		out.Status, out.Reason = diagnosticComparisonFailure(ctx, e)
+		boundReason := "records_unavailable"
+		if out.Status == "changed" {
+			boundReason = "snapshot_changed"
+		}
+		out.BoundReview = defaultBoundReviewDiagnostic(out.Status, boundReason)
+		return out
+	}
+	if s.tokens != second.tokens || s.bound.present != second.bound.present {
 		out.Status, out.Reason = "changed", "snapshot_changed"
 		out.BoundReview = defaultBoundReviewDiagnostic("changed", "snapshot_changed")
 		return out
@@ -136,6 +145,7 @@ func DiagnoseRestoreStatus(ctx context.Context, r RestoreRecordReader, id string
 	if !statusControlBound(c) {
 		out.Status, out.Reason = "inconsistent", "control_binding_mismatch"
 		out.BoundReview = defaultBoundReviewDiagnostic("inconsistent", "control_binding_mismatch")
+		out.BoundReview.PresenceObservation = observedBoundReviewPresence(s.bound.present)
 		if s.bound.present {
 			out.BoundReview.Present = true
 		}

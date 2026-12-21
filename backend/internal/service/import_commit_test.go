@@ -136,7 +136,7 @@ type errRow struct{ err error }
 
 func (r errRow) Scan(dest ...any) error { return r.err }
 
-// failingProbePool 实现 importPool：所有查询/事务均返回同一错误，
+// failingProbePool 实现 transactionPool：所有查询/事务均返回同一错误，
 // 用于覆盖 handleCommitError 状态 ③（探查本身失败）。
 type failingProbePool struct{ err error }
 
@@ -157,7 +157,7 @@ func (p *failingProbePool) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 // 状态 ③：探查失败（DB 报错，非 ErrNotFound）→ 保守保留文件并记录 probe_err。
-// pool 已抽象为窄接口 importPool，这里注入始终失败的 fake（DEF-CODE-04 闭环）。
+// 注入始终失败的事务和查询替身（DEF-CODE-04）。
 func TestHandleCommitError_ProbeFails(t *testing.T) {
 	logBuf, logger := newCommitTestLogger()
 	st := &countingStorage{}

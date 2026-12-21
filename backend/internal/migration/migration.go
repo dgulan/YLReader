@@ -39,6 +39,9 @@ func Status(ctx context.Context, db Database) ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
 	if !exists {
 		return []Entry{}, nil
 	}
@@ -55,7 +58,11 @@ func Status(ctx context.Context, db Database) ([]Entry, error) {
 		}
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 func validate(entries []Entry) error {
 	expected := Expected()
@@ -63,6 +70,9 @@ func validate(entries []Entry) error {
 		if e != expected {
 			return fmt.Errorf("unknown migration or checksum mismatch at version %d", e.Version)
 		}
+	}
+	if len(entries) > 1 {
+		return fmt.Errorf("duplicate migration ledger entries: expected at most 1 entry, got %d", len(entries))
 	}
 	return nil
 }

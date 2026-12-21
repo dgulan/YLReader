@@ -49,20 +49,22 @@ func (a behaviorLedgerSnapshot) equal(b behaviorLedgerSnapshot) bool {
 }
 
 type BehaviorLedgerDiagnostic struct {
-	Format       string                `json:"diagnostic_format"`
-	Version      int                   `json:"diagnostic_version"`
-	Scope        string                `json:"scope"`
-	OperationID  string                `json:"operation_id"`
-	Status       string                `json:"status"`
-	Reason       string                `json:"reason"`
-	Dispatches   int                   `json:"dispatch_records"`
-	Known        int                   `json:"known_session_records"`
-	LogoutClaims int                   `json:"logout_response_claims"`
-	Persistence  string                `json:"persistence_confirmation"`
-	BoundReview  BoundReviewDiagnostic `json:"bound_behavior_review"`
-	Dispatch     bool                  `json:"dispatch_authorized"`
-	Retry        bool                  `json:"retry_authorized"`
-	Deployment   bool                  `json:"deployment_authorized"`
+	Format          string                `json:"diagnostic_format"`
+	Version         int                   `json:"diagnostic_version"`
+	Scope           string                `json:"scope"`
+	OperationID     string                `json:"operation_id"`
+	Status          string                `json:"status"`
+	Reason          string                `json:"reason"`
+	CountsObserved  bool                  `json:"counts_observed"`
+	Dispatches      int                   `json:"dispatch_records"`
+	Known           int                   `json:"known_session_records"`
+	LogoutClaims    int                   `json:"logout_response_claims"`
+	RecordFreshness string                `json:"record_freshness"`
+	Persistence     string                `json:"persistence_confirmation"`
+	BoundReview     BoundReviewDiagnostic `json:"bound_behavior_review"`
+	Dispatch        bool                  `json:"dispatch_authorized"`
+	Retry           bool                  `json:"retry_authorized"`
+	Deployment      bool                  `json:"deployment_authorized"`
 }
 type behaviorLedgerAssessment struct {
 	intent     behaviorIntent
@@ -71,7 +73,7 @@ type behaviorLedgerAssessment struct {
 }
 
 func ledgerDiagnostic(id string) BehaviorLedgerDiagnostic {
-	return BehaviorLedgerDiagnostic{Format: "ylreader-behavior-ledger-diagnostic", Version: 1, Scope: "control-records-only", OperationID: id, Status: "unavailable", Reason: "records_unavailable", Persistence: "not_inferred", BoundReview: defaultBoundReviewDiagnostic("unavailable", "records_unavailable")}
+	return BehaviorLedgerDiagnostic{Format: "ylreader-behavior-ledger-diagnostic", Version: 1, Scope: "control-records-only", OperationID: id, Status: "unavailable", Reason: "records_unavailable", Persistence: "not_inferred", RecordFreshness: "not_observed", BoundReview: defaultBoundReviewDiagnostic("unavailable", "records_unavailable")}
 }
 
 func inspectBehaviorLedger(s behaviorLedgerSnapshot, id string, now time.Time) (result behaviorLedgerAssessment, err error) {
@@ -229,5 +231,40 @@ func DiagnoseBehaviorLedger(ctx context.Context, r RestoreRecordReader, id strin
 	defer cancel()
 	snap, a, e := stableBehaviorLedger(ctx, r, id, now)
 	attachBoundReviewToBehaviorDiagnostic(ctx, r, id, now, snap, a, e, &a.diagnostic)
+	presentBehaviorRecordFreshness(snap, a.intent, e, now, &a.diagnostic)
 	return a.diagnostic
+}
+
+// This presentation step runs only after the shared ledger evaluation and
+// all bound-review checks. It cannot change what those checks consume.
+func presentBehaviorRecordFreshness(snap behaviorLedgerSnapshot, intent behaviorIntent, assessmentErr error, now time.Time, out *BehaviorLedgerDiagnostic) {
+	if assessmentErr != nil || !snap.base.present || out.Status == "changed" {
+		return
+	}
+	if now.Before(intent.Expires) {
+		out.RecordFreshness = "fresh"
+		return
+	}
+	out.RecordFreshness = "expired"
+	if out.Status != "stale" || out.Known == len(intent.Users) && out.LogoutClaims == len(intent.Users) {
+		return
+	}
+
+	// Only isolate expiry when all other freshness conditions still hold.
+	// In particular, legitimate registration advancement remains stale.
+	c := snap.base.control
+	if intent.Generation != c.op.Generation ||
+		[3]string{intent.OperationSHA, intent.AttemptSHA, intent.PublicationSHA} != c.tokens ||
+		c.op.CancelRequested || c.op.Phase != "validating" ||
+		c.attempt.DatabaseOutcome != "committed" || c.pub.State != "verified" {
+		return
+	}
+
+	out.Status, out.Reason = "outcome_unknown", "partial_or_unknown_responses"
+	for _, present := range snap.present {
+		if present[0] && !present[1] && present[2] {
+			out.Reason = "response_parent_unconfirmed"
+			break
+		}
+	}
 }

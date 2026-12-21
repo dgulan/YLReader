@@ -1,23 +1,16 @@
 import { computed, ref, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
-import { getSession, setSession, sessionEvents, request, jsonBody } from '@/api/client'
 import { api } from '@/api/reader'
-import { clearUserCache } from '@/db/chapters'
+import { getSession, sessionEvents, logoutSession, sessionSnapshot } from '@/api/client'
 export const useUser = defineStore('user', () => {
   const user = ref(getSession()?.user ?? null)
-  function syncSession() { user.value = getSession()?.user ?? null }
+  const state = ref(sessionSnapshot().state)
+  const generation=ref(sessionSnapshot().generation)
+  function syncSession() { user.value = getSession()?.user ?? null; state.value=sessionSnapshot().state;generation.value=sessionSnapshot().generation }
   sessionEvents.addEventListener('change', syncSession)
   onScopeDispose(() => sessionEvents.removeEventListener('change', syncSession))
-  const signedIn = computed(() => user.value !== null)
-  async function login(username: string, password: string) { setSession(await api.login(username, password)) }
-  async function logout() {
-    const prior = getSession()
-    // Remove credentials immediately even if the logout endpoint is unavailable.
-    setSession(null)
-    if (prior) {
-      try { await request('/auth/logout', { method: 'POST', ...jsonBody({ refresh_token: prior.refresh_token }), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${prior.access_token}` } }) } catch { /* Local sign-out still succeeds. */ }
-    }
-    if (prior) await clearUserCache(prior.user.id).catch(() => undefined)
-  }
-  return { user, signedIn, login, logout }
+  const signedIn = computed(() => state.value === 'signed-in' && user.value !== null)
+  async function login(username: string, password: string, remember=false) { try { await api.login(username,password,remember); return signedIn.value } catch(e) { if(e instanceof Error && e.message==='stale_session_projection')return false; throw e } }
+  async function logout() { await logoutSession() }
+  return { user, state, generation, signedIn, login, logout }
 })

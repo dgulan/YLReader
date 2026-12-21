@@ -1,0 +1,4 @@
+FROM scratch
+COPY --chmod=0555 sandboxworker /sandboxworker
+USER 10001:10001
+ENTRYPOINT ["/sandboxworker","--socket","/ipc/worker.sock"]

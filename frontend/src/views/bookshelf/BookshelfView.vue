@@ -1,30 +1,52 @@
 <script setup lang="ts">
+import { searchCompletionMessage, searchErrorMessage, searchFailureSummary } from './searchFeedback'
 import 'element-plus/dist/index.css'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElInput, ElAlert, ElEmpty, ElPagination, ElTabs, ElTabPane, ElSkeleton, ElMessageBox, ElDialog } from 'element-plus'
 import { api } from '@/api/reader'
-import { errorText, getSession, type Model } from '@/api/client'
+import { errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import BookCover from './BookCover.vue'
 import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
-import { bookKey, clearBookCache, db } from '@/db/chapters'
-import { groupSearchResults } from './searchResults'
+import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
+import { isCacheJobId } from '@/views/admin/cacheTask'
+import { groupSearchResults, searchBookIdentity } from './searchResults'
 import { detectHorizontalSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
+const searchState = ref<'idle' | 'running' | 'stopped' | 'done' | 'failed'>('idle')
+const resultSource = ref('')
+const searched = ref<number>()
+const searchProblem = ref('')
+const failureSummary = computed(() => searchFailureSummary(search.value?.failures ?? []))
 const addedUrls = ref<Record<string, boolean>>({})
 const partialGroups = ref<Model<'SearchGroup'>[]>([])
 const selectedVariants = ref<Record<string, string>>({})
-const results = computed(() => groupSearchResults(search.value?.groups ?? partialGroups.value).map(result => ({
+const allResults = computed(() => groupSearchResults(search.value?.groups ?? partialGroups.value))
+const resultSources = computed(() => [...new Map(allResults.value.flatMap(result => result.variants.map(v => [v.book.source_id, v.source] as const)))])
+const results = computed(() => allResults.value.flatMap(result => {
+  const variants = resultSource.value ? result.variants.filter(v => v.book.source_id === resultSource.value) : result.variants
+  if (!variants.length) return []
+  return [{
   ...result,
-  current: result.variants.find(variant => variant.key === selectedVariants.value[result.key]) ?? result.variants[0]!,
-})))
+  variants,
+  current: variants.find(variant => variant.key === selectedVariants.value[result.key]) ?? variants[0]!,
+  }]
+}))
 const removing = ref(false)
 const bookGrid = ref<HTMLElement>(), editingBook = ref<Model<'Book'>>()
 const editor = ref<InstanceType<typeof BookEditorView>>(), editorOpen = ref(false)
 function readingChapter(book: Model<'Book'>) {
   return book.progress ? Math.min(book.progress.chapter_index + 1, book.total_chapters || Infinity) : 0
+}
+function readChapters(book: Model<'Book'>) {
+  if (!book.progress) return 0
+  const { chapter_index, chapter_ratio } = book.progress
+  // A count cannot rank a sparse or stale index; don't represent it as a finished book.
+  if (chapter_index >= book.total_chapters) return undefined
+  const fraction = Number.isFinite(chapter_ratio) ? Math.max(0, Math.min(1, chapter_ratio)) : 0
+  return Math.max(0, Math.min(book.total_chapters, chapter_index + fraction))
 }
 async function remove(book: Model<'Book'>) {
   if (removing.value) return
@@ -40,12 +62,13 @@ async function remove(book: Model<'Book'>) {
     await api.deleteBook(book.id)
     invalidateBookCover(owner, book.id)
     let cacheFailed = false
-    try { await clearBookCache(owner, book.id); await db.jobs.delete(bookKey(owner, book.id)) }
+    try { await clearBookCache(owner, book.id, { deletedBook: true }) }
     catch { cacheFailed = true }
     if (disposed || getSession()?.user.id !== owner) return
     if (books.value?.items.length === 1 && page.value > 1) page.value--
-    if (book.active_book_url) delete addedUrls.value[book.active_book_url]
+    if (book.active_source_id && book.active_book_url) delete addedUrls.value[searchBookIdentity(book.active_source_id, book.active_book_url)]
     notice.value = cacheFailed ? '书籍已删除，本机缓存清理失败' : '书籍已删除'
+    if (recoveryOpen.value) void loadRecovery()
     await load()
   } catch (e) { if (!disposed && getSession()?.user.id === owner) error.value = errorText(e) }
   finally { removing.value = false }
@@ -69,7 +92,8 @@ async function closeEditor(done: () => void) {
 }
 function editorClosed() {
   editingBook.value = undefined
-  void load()
+  if (getSession()?.user.id) void load()
+  if (recoveryOpen.value) void loadRecovery()
 }
 let touchStart: TouchPoint | null = null
 function onTouchStart(event: TouchEvent) {
@@ -93,10 +117,11 @@ watch(query, (next, prev) => {
   }
 })
 function isBookInShelf(item: Model<'SearchBook'>): boolean {
-  if (addedUrls.value[item.book_url]) return true
+  if (addedUrls.value[searchBookIdentity(item.source_id, item.book_url)]) return true
   const list = books.value?.items ?? []
-  return list.some(b => b.active_book_url === item.book_url || (b.name.trim() === item.name.trim() && (b.author || '').trim() === (item.author || '').trim()))
+  return list.some(b => (b.active_source_id === item.source_id && b.active_book_url === item.book_url) || (b.name.trim() === item.name.trim() && (b.author || '').trim() === (item.author || '').trim()))
 }
+let listOwner = getSession()?.user.id
 let loadSerial = 0
 let loadController: AbortController | undefined
 let disposed = false, pageHidden = false
@@ -106,14 +131,89 @@ async function load() {
   cancelLoad()
   const serial = ++loadSerial, controller = new AbortController()
   loadController = controller; busy.value = true; error.value = ''
+  const owner = listOwner, filter = query.value, initialPage = page.value
+  const current = () => serial === loadSerial && !controller.signal.aborted &&
+    getSession()?.user.id === owner && query.value === filter && page.value === initialPage
   // Only pending GETs need this early teardown hook; never prompt or block leaving.
   window.addEventListener('beforeunload', cancelLoad)
-  try { const result = await api.books(page.value, query.value, controller.signal); if (serial === loadSerial && !controller.signal.aborted) books.value = result }
-  catch (e) { if (serial === loadSerial && !controller.signal.aborted) error.value = errorText(e) }
+  try {
+    let requested = initialPage
+    while (current()) {
+      const result = await api.books(requested, filter, controller.signal)
+      if (!current()) return
+      const lastPage = Math.max(1, Math.ceil(result.total / result.page_size))
+      if (result.total > 0 && requested > lastPage) {
+        requested = lastPage
+        continue
+      }
+      page.value = result.total ? requested : 1
+      books.value = result
+      return
+    }
+  } catch (e) { if (current()) error.value = errorText(e) }
   finally { if (serial === loadSerial) { busy.value = false; loadController = undefined; window.removeEventListener('beforeunload', cancelLoad) } }
 }
-function hidePage() { pageHidden = true; cancelLoad(); cancelSearch() }
-function showPage(event: PageTransitionEvent) { pageHidden = false; if (event.persisted) void load() }
+const recoveryOpen = ref(false), recoveryRows = ref<CachedJob[]>([])
+const recoveryOwner = ref(getSession()?.user.id)
+const recoveryState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+let recoverySession = getSessionGeneration(), recoverySerial = 0
+function resetRecovery() {
+  ++recoverySerial
+  recoveryRows.value = []
+  recoveryState.value = 'idle'
+}
+async function loadRecovery() {
+  const owner = getSession()?.user.id, session = getSessionGeneration()
+  resetRecovery()
+  if (!owner || !recoveryOpen.value || disposed || pageHidden) return
+  const serial = recoverySerial
+  const current = () => !disposed && !pageHidden && recoveryOpen.value &&
+    recoverySerial === serial && getSession()?.user.id === owner && getSessionGeneration() === session
+  recoveryState.value = 'loading'
+  try {
+    const rows = await db.jobs.where('owner').equals(owner).toArray()
+    if (!current()) return
+    recoveryRows.value = rows.filter(row => row.owner === owner && row.bookId &&
+      row.key === bookKey(owner, row.bookId) && isCacheJobId(row.job?.id))
+    recoveryState.value = 'ready'
+  } catch {
+    if (current()) recoveryState.value = 'error'
+  }
+}
+function toggleRecovery() {
+  recoveryOpen.value = !recoveryOpen.value
+  if (recoveryOpen.value) void loadRecovery()
+  else resetRecovery()
+}
+function shelfSessionChanged() {
+  const session = getSessionGeneration()
+  if (session !== recoverySession) {
+    recoverySession = session
+    clearSearch()
+    recoveryOwner.value = getSession()?.user.id
+    resetRecovery()
+    if (recoveryOpen.value && recoveryOwner.value) void loadRecovery()
+  }
+  const owner = getSession()?.user.id
+  if (owner === listOwner) return
+  listOwner = owner
+  clearSearch()
+  cancelLoad()
+  books.value = undefined
+  editingBook.value = undefined
+  editorOpen.value = false
+  page.value = 1
+  error.value = ''
+  notice.value = ''
+  if (owner) void load()
+}
+function hidePage() { pageHidden = true; cancelLoad(); stopSearch(); resetRecovery() }
+function showPage(event: PageTransitionEvent) {
+  pageHidden = false
+  if (!event.persisted) return
+  void load()
+  if (recoveryOpen.value) void loadRecovery()
+}
 async function importLocal(event: Event) {
   const input = event.target as HTMLInputElement, file = input.files?.[0]; input.value = ''; if (!file) return
   if (file.size > 100 * 1024 * 1024) { error.value = '文件不能超过 100 MiB'; return }
@@ -126,42 +226,99 @@ function cancelSearch() {
   searchController = undefined
   searching.value = false
 }
+function stopSearch() {
+  if (searching.value) searchState.value = 'stopped'
+  cancelSearch()
+}
+function resetSearchResults() {
+  cancelSearch()
+  searchState.value = 'idle'; search.value = undefined; partialGroups.value = []
+  searched.value = undefined; searchProblem.value = ''
+  selectedVariants.value = {}; resultSource.value = ''
+}
+function clearSearch() {
+  resetSearchResults()
+  keyword.value = ''; addedUrls.value = {}; adding.value = ''
+}
 async function findBooks() {
   const term = keyword.value.trim()
-  if (!term || disposed || pageHidden) return
-  cancelSearch()
+  if (!term || disposed || pageHidden || searching.value) return
+  resetSearchResults()
+  const session = getSessionGeneration()
   const controller = new AbortController()
   searchController = controller
-  searching.value = true; error.value = ''; search.value = undefined
-  partialGroups.value = []; selectedVariants.value = {}
+  searching.value = true; searchState.value = 'running'; error.value = ''; notice.value = ''
+  const current = () => searchController === controller && session === getSessionGeneration()
   try {
     const result = await api.search(term, controller.signal, group => {
-      if (searchController === controller) partialGroups.value.push(group)
+      if (current()) partialGroups.value.push(group)
+    }, count => {
+      if (current() && count > (searched.value ?? -1)) searched.value = count
     })
-    if (searchController === controller) search.value = result
-  } catch (e) {
-    if (searchController === controller) error.value = errorText(e)
+    if (current()) {
+      search.value = result; searchState.value = 'done'
+      if (resultSource.value && !resultSources.value.some(([id]) => id === resultSource.value)) resultSource.value = ''
+    }
+  } catch (cause) {
+    if (current()) {
+      searchProblem.value = searchErrorMessage(cause)
+      searchState.value = 'failed'
+    }
   } finally {
     if (searchController === controller) cancelSearch()
   }
 }
 
-async function add(book: Model<'SearchBook'>) { adding.value = book.book_url; error.value = ''; try { const added = await api.addBook(book); addedUrls.value[book.book_url] = true; notice.value = `《${added.name}》已加入书架`; await load() } catch (e) { error.value = errorText(e) } finally { adding.value = '' } }
+async function add(book: Model<'SearchBook'>) {
+  if (adding.value || isBookInShelf(book)) return
+  const session = getSessionGeneration()
+  const identity = searchBookIdentity(book.source_id, book.book_url)
+  adding.value = identity; error.value = ''
+  try {
+    const added = await api.addBook(book)
+    if (session !== getSessionGeneration()) return
+    addedUrls.value[identity] = true; notice.value = `《${added.name}》已加入书架`
+    await load()
+  } catch (e) {
+    if (session === getSessionGeneration()) error.value = errorText(e)
+  } finally {
+    if (session === getSessionGeneration()) adding.value = ''
+  }
+}
 function read(book: Model<'Book'>) { void router.push(`/reader/${book.id}`) }
-onMounted(() => { document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
-onBeforeUnmount(() => { disposed = true; cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
+onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
+onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
   <main class="library page-width" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房<span class="heading-dot">.</span></h1><p class="muted">把想读的故事放在这里，随时继续。</p></div><label class="file-button" :class="{ disabled: importing }">{{ importing ? '正在导入…' : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" :disabled="importing" @change="importLocal"></label></div>
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon /><ElAlert v-if="notice" :title="notice" type="success" closable @close="notice = ''" />
-    <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row" @submit.prevent="page = 1; load()"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable @clear="page = 1; load()" /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books?.total ?? 0 }} 本藏书</span></form>
+    <ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton>
+    <section v-if="recoveryOpen" id="local-cache-tasks" class="surface" aria-label="本机缓存任务">
+      <p v-if="!recoveryOwner" role="status">登录后可查看本机缓存任务。</p>
+      <template v-else>
+        <p class="muted">本机最近登记，任务状态待核实。</p>
+        <ElButton :disabled="recoveryState === 'loading'" @click="loadRecovery">刷新本机缓存任务</ElButton>
+        <p v-if="recoveryState === 'loading'" role="status">正在读取本机缓存任务…</p>
+        <p v-else-if="recoveryState === 'error'" role="alert">无法读取本机缓存任务，请重试。</p>
+        <p v-else-if="recoveryState === 'ready' && !recoveryRows.length" role="status">本机没有缓存任务登记。</p>
+        <ul v-else-if="recoveryRows.length">
+          <li v-for="row in recoveryRows" :key="row.key">
+            <RouterLink :to="{ name: 'cache-task', params: { bookId: row.bookId }, query: { jobId: row.job.id } }">
+              书籍 {{ row.bookId }} · 任务 {{ row.job.id }}
+            </RouterLink>
+            <span v-if="row.job.target_source_id"> · 书源 {{ row.job.target_source_id }}</span>
+          </li>
+        </ul>
+      </template>
+    </section>
+    <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row" @submit.prevent="page = 1; load()"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable @clear="page = 1; load()" /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books ? `${books.total} 本藏书` : busy ? '正在读取藏书…' : '藏书数量暂不可用' }}</span></form>
       <ElSkeleton v-if="busy && !books" :rows="6" animated />
-      <ElEmpty v-else-if="!books?.items.length" description="书架还很安静。导入一本书，或去找书吧。" />
-      <section v-else ref="bookGrid" class="book-grid" aria-label="书架">
+      <ElEmpty v-else-if="books && !books.items.length" description="书架还很安静。导入一本书，或去找书吧。" />
+      <section v-else-if="books" ref="bookGrid" class="book-grid" aria-label="书架">
         <article v-for="book in books.items" :key="book.id" class="book-card">
           <div class="cover-frame">
             <button type="button" class="book-open" :aria-label="book.progress ? '继续阅读' : '开始阅读'" :aria-description="book.name" @click="read(book)">
-              <BookCover :title="book.name" :book-id="book.id" :base="book.active_book_url" :url="book.custom_cover_url || book.cover_url" :local="book.book_type === 'local'" />
+              <BookCover :title="book.name" :book-id="book.id" :revision="book.version" :shelf-owner="listOwner" :base="book.active_book_url" :url="book.custom_cover_url || book.cover_url" :local="book.book_type === 'local'" />
             </button>
             <details name="shelf-book-actions" class="book-menu" @click.stop @keydown.esc.stop.prevent="($event.currentTarget as HTMLDetailsElement).querySelector('summary')?.focus(); ($event.currentTarget as HTMLDetailsElement).open = false">
               <summary :aria-label="'书籍操作 ' + book.name">⋯</summary>
@@ -179,22 +336,39 @@ onBeforeUnmount(() => { disposed = true; cancelLoad(); cancelSearch(); document.
             <span v-else-if="book.progress">第 {{ readingChapter(book) }} 章 / 共 {{ book.total_chapters }} 章</span>
             <span v-else>共 {{ book.total_chapters }} 章</span>
           </div>
-          <progress v-if="book.total_chapters" class="shelf-progress" :max="book.total_chapters" :value="readingChapter(book)" :aria-label="book.name + ' 的阅读进度'" />
+          <progress v-if="book.total_chapters" class="shelf-progress" :max="book.total_chapters" :value="readChapters(book)" :aria-label="book.name + ' 的阅读进度'" />
         </article>
       </section>
       <ElPagination v-if="books && books.total > 20" v-model:current-page="page" :page-size="20" :total="books.total" layout="prev, pager, next" @current-change="load" />
     </ElTabPane>
     <ElTabPane label="发现新书" name="search">
-      <form class="search-row" @submit.prevent="findBooks">
+      <form class="search-row discovery-search-row" @submit.prevent="findBooks">
         <ElInput v-model="keyword" aria-label="搜索书籍" placeholder="输入书名或作者" clearable />
-        <ElButton type="primary" native-type="submit" :loading="searching">搜索</ElButton>
+        <ElButton class="discovery-submit" type="primary" native-type="submit" :disabled="searching || !keyword.trim()">搜索</ElButton>
+        <ElButton v-if="searching" native-type="button" @click="stopSearch">停止</ElButton>
+        <ElButton v-else-if="keyword || searchState !== 'idle'" native-type="button" @click="clearSearch">清空</ElButton>
       </form>
-      <p v-if="searching" class="muted" role="status">{{ results.length ? '已找到 ' + results.length + ' 本，继续搜索其他书源…' : '正在搜索书源…' }}</p>
+      <p v-if="searching" class="muted" role="status">正在搜索书源…</p>
+      <p v-else-if="searchState === 'stopped'" role="status">已停止搜索。{{ allResults.length ? '已收到的结果仍可查看。' : '停止前尚未收到匹配。' }}</p>
+      <p v-else-if="searchState === 'failed'" role="alert">{{ searchProblem }}{{ allResults.length ? '已收到的结果仍可查看。' : '' }}</p>
+      <p v-else-if="searchState === 'done' && search" role="status">{{ searchCompletionMessage(search, allResults.length) }}</p>
+      <p v-if="searched !== undefined || (searching && allResults.length)" class="muted search-progress">
+        <span v-if="searched !== undefined">已完成探测 {{ searched }} 个书源</span>
+        <span v-if="searching && allResults.length">{{ searched !== undefined ? ' · ' : '' }}已收到 {{ allResults.length }} 本</span>
+      </p>
+      <label v-if="resultSources.length > 1" class="result-filter">仅筛选已返回结果
+        <select v-model="resultSource" aria-label="按来源筛选已返回结果">
+          <option value="">全部 {{ resultSources.length }} 个已返回来源</option>
+          <option v-for="[id,title] in resultSources" :key="id" :value="id">{{ title }}</option>
+        </select>
+        <span class="muted search-filter-count">显示 {{ results.length }} / {{ allResults.length }} 本</span>
+      </label>
       <details v-if="search?.failures?.length" class="failure-details" :open="search.failures.length <= 2">
-        <summary class="error-note">{{ search.failures.length }} 个书源未返回结果（点击展开详情）</summary>
-        <p v-for="failure in search.failures" :key="failure.source_id" class="error-note">部分书源搜索失败：{{ failure.message }}</p>
+        <summary class="error-note">{{ search.failures.length }} 个书源未成功（查看原因）</summary>
+        <ul class="search-failure-list">
+          <li v-for="{ label, count } in failureSummary" :key="label">{{ label }}：{{ count }} 个</li>
+        </ul>
       </details>
-      <ElEmpty v-if="search && !search.total" description="没有找到结果，试试其他关键词或书源" />
       <section v-if="results.length" class="search-group" aria-label="搜书结果">
         <article v-for="result in results" :key="result.key" class="search-result">
           <BookCover class="search-cover" :title="result.current.book.name" :base="result.current.book.book_url" :url="result.current.book.cover_url" />
@@ -207,7 +381,7 @@ onBeforeUnmount(() => { disposed = true; cancelLoad(); cancelSearch(); document.
             </select>
             <small v-else class="muted">{{ result.current.source }}</small>
           </div>
-          <ElButton :loading="adding === result.current.book.book_url" :disabled="!!adding || isBookInShelf(result.current.book)" @click="add(result.current.book)">{{ isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
+          <ElButton class="discovery-add" :loading="adding === result.current.key" :disabled="!!adding || isBookInShelf(result.current.book)" @click="add(result.current.book)">{{ isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
         </article>
       </section>
     </ElTabPane></ElTabs>
@@ -227,6 +401,41 @@ onBeforeUnmount(() => { disposed = true; cancelLoad(); cancelSearch(); document.
 </template>
 <style scoped>
 .library { padding-top: 18px; }
+.search-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.search-row :deep(.el-input) { flex: 1 1 14rem; min-width: 0; }
+.search-row :deep(.el-button), .result-filter select { min-height: 44px; }
+.discovery-search-row :deep(.el-input__inner) { min-height: 44px; }
+.discovery-search-row :deep(.el-input) { min-width: 72px; }
+.discovery-search-row :deep(.el-button), .discovery-add,
+.result-filter select, .variant-picker, .failure-details summary {
+  min-inline-size: 44px;
+  min-block-size: 44px;
+}
+.discovery-submit {
+  --el-button-bg-color: #315d4d;
+  --el-button-border-color: #315d4d;
+  --el-button-hover-bg-color: #3a6b59;
+  --el-button-hover-border-color: #3a6b59;
+  --el-button-active-bg-color: #234838;
+  --el-button-active-border-color: #234838;
+}
+.discovery-search-row :deep(button:focus-visible), .discovery-add:focus-visible,
+.result-filter select:focus-visible, .variant-picker:focus-visible, .failure-details summary:focus-visible {
+  outline: 2px solid #315d4d;
+  outline-offset: 2px;
+}
+.discovery-search-row :deep(.el-input__wrapper:focus-within) {
+  outline: 2px solid #315d4d;
+  outline-offset: -2px;
+}
+.search-progress, .search-filter-count, .search-copy .muted { color: #596960; }
+.result-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.result-filter select { max-width: 100%; min-width: 0; }
+.search-progress { overflow-wrap: anywhere; }
+.search-failure-list { margin: 0 0 8px; padding-inline-start: 1.5em; }
+.failure-details summary { min-height: 44px; align-content: center; }
+@media (max-width: 390px) { .search-row :deep(.el-input) { flex-basis: 100%; } }
+
 .page-heading { align-items: center; flex-wrap: nowrap; margin: 0 0 8px; gap: 10px; }
 .page-heading h1 { font-size: clamp(24px, 4vw, 32px); line-height: 1.15; margin: 0 0 3px; }
 .page-heading p { margin: 0; line-height: 1.35; }
@@ -251,7 +460,7 @@ onBeforeUnmount(() => { disposed = true; cancelLoad(); cancelSearch(); document.
 .search-cover :deep(span) { font-size: 12px; text-align: center; }
 .search-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .search-copy p { margin: 3px 0; }
-.variant-picker { max-width: 100%; font-size: 16px; }
+.variant-picker { max-width: 100%; min-height: 44px; font-size: 16px; }
 .search-row { margin: 8px 0 14px; }
 .search-row :deep(.el-input) { flex: 1 1 auto; min-width: 0; width: 100%; max-width: 430px; }
 .search-row :deep(.el-input__wrapper) { border-radius: 999px; }

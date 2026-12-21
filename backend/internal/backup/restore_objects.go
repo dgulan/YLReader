@@ -93,9 +93,7 @@ func stageRegisteredObjects(ctx context.Context, pkg *VerifiedPackage, target st
 				err = errors.Join(err, &retainedGeneration{temp.Reference()})
 				return
 			}
-			if e := temp.Remove(); e != nil {
-				err = errors.Join(err, &CleanupFailure{temp.Reference()})
-			}
+			err = finishFailedTemp(err, temp)
 		}
 	}()
 	// The control receipt must durably identify the generation before the first

@@ -280,6 +280,9 @@ func (a *AuthService) Refresh(ctx context.Context, refreshToken string) (*TokenP
 		return nil, err
 	}
 	if u.IsDisabled {
+		if err = tx.Commit(ctx); err != nil {
+			return nil, err
+		}
 		return nil, ErrUnauthorized
 	}
 	pair, err := a.issueTokensOn(ctx, tx, u)
@@ -292,7 +295,21 @@ func (a *AuthService) Refresh(ctx context.Context, refreshToken string) (*TokenP
 	return pair, nil
 }
 
-// Logout 吊销当前 refresh token（幂等）。
+// LogoutForUser 仅撤销已认证账号自身的目标会话；没有匹配会话时保持幂等。
+func (a *AuthService) LogoutForUser(ctx context.Context, userID uuid.UUID, refreshToken string) error {
+	if userID == uuid.Nil {
+		return ErrUnauthorized
+	}
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
+		return nil
+	}
+	_, err := a.pool.Exec(ctx, `UPDATE auth_sessions SET revoked_at = now()
+		WHERE refresh_token_hash = $1 AND user_id = $2 AND revoked_at IS NULL`, hashToken(refreshToken), userID)
+	return err
+}
+
+// Logout 仅供受信清理调用方处理其持有的会话；HTTP 必须使用 LogoutForUser。
 func (a *AuthService) Logout(ctx context.Context, refreshToken string) error {
 	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
@@ -308,20 +325,21 @@ func (a *AuthService) Me(ctx context.Context, userID uuid.UUID) (*User, error) {
 	return a.loadByID(ctx, userID)
 }
 
-// Authenticate 校验 access token：验签 + exp + token_version 比对。
+// Authenticate 校验 access token、token_version 和账号启用状态。
 func (a *AuthService) Authenticate(ctx context.Context, accessToken string) (uuid.UUID, int, error) {
 	claims, err := a.parseAccess(accessToken)
 	if err != nil {
 		return uuid.Nil, 0, err
 	}
 	var tv int
-	if err := a.pool.QueryRow(ctx, `SELECT token_version FROM users WHERE id = $1`, claims.UserID).Scan(&tv); err != nil {
+	var disabled bool
+	if err := a.pool.QueryRow(ctx, `SELECT token_version, is_disabled FROM users WHERE id = $1`, claims.UserID).Scan(&tv, &disabled); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return uuid.Nil, 0, ErrUnauthorized
 		}
 		return uuid.Nil, 0, err
 	}
-	if tv != claims.TokenVersion {
+	if disabled || tv != claims.TokenVersion {
 		return uuid.Nil, 0, ErrUnauthorized
 	}
 	return claims.UserID, tv, nil

@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"yreader/backend/internal/engine/fetcher"
 	"yreader/backend/internal/engine/parser"
@@ -129,9 +133,29 @@ func messageForCode(code string) string {
 	return "internal error"
 }
 
-// writeError 用统一映射写出错误响应。
+// safeInternalErrorCause 返回可安全记入关联访问日志的内部错误类别或 Go 类型名，
+// 绝不输出 err.Error()、SQL、DSN、路径、URL、请求体、Header 或凭据原文。
+func safeInternalErrorCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return "postgres_error"
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return "filesystem_error"
+	}
+	return fmt.Sprintf("%T", err)
+}
+
+// writeError 用统一映射写出错误响应；对未映射的 500 internal_error 仅记录脱敏原因类别供访问日志关联。
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	status, code := mapErrorToCode(err)
+	if status == http.StatusInternalServerError && code == "internal_error" && err != nil && r != nil {
+		recordErrorCause(r.Context(), safeInternalErrorCause(err))
+	}
 	writeErrorCode(w, r, status, code)
 }
 

@@ -60,7 +60,7 @@ YLReader executes user-imported third-party Legado book source rules and serves 
 
 - **Strict CSP & Security Headers (`frontend/nginx.conf`)**: `default-src 'self'`, `script-src 'self'`, `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`. Deploy behind a TLS-terminating reverse proxy sending `Strict-Transport-Security`.
 - **Service Worker Scope (`frontend/public/sw.js`)**: Caches only build-time same-origin static shell assets (`/`, `/index.html`, `/manifest.webmanifest`, `/assets/*`). All `/api/*` endpoints, non-`GET` methods, cross-origin requests, `no-store` responses, and `Set-Cookie` responses are explicitly excluded from Cache Storage.
-- **Owner-Scoped Client Cache**: Offline chapters and reader preferences reside in IndexedDB scoped by authenticated user owner and are cleared on logout or account switch.
+- **Owner-Scoped Client Cache**: Ordinary logout clears local session credentials and retains saved chapters, books, reading positions (including unsynced progress), preferences, and job registrations in this browser profile's IndexedDB. The app reads these records for the same authenticated account. People with access to the browser profile may still inspect retained data. Use a separate browser profile on shared devices.
 
 ---
 

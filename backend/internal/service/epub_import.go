@@ -3,7 +3,9 @@ package service
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"context"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -11,6 +13,9 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -19,12 +24,55 @@ import (
 )
 
 const (
-	epubMaxEntryBytes = 8 << 20   // 单条目解压上限 8 MiB
-	epubMaxTotalBytes = 128 << 20 // 整本解压累计上限 128 MiB
-	epubMaxTOCEntries = 5000      // 最大目录条目数
+	epubMaxEntryBytes         = 8 << 20   // 单条目解压上限 8 MiB
+	epubMaxTotalBytes         = 128 << 20 // 整本解压累计上限 128 MiB
+	epubMaxChapterOutputBytes = 128 << 20 // 非卷名章节正文累计输出上限 128 MiB
+	epubMaxTOCEntries         = 5000      // 最大目录条目数
 )
 
 var errEPUBEntryNotFound = errors.New("epub entry not found")
+
+var epubXMLCharset = regexp.MustCompile(`encoding[ \t\r\n]*=[ \t\r\n]*['\"]([^'\"]+)['\"]`)
+
+// unmarshalEPUBXML recognizes an explicit UTF-16 byte-order mark in ordinary
+// EPUB metadata and navigation XML. It does not change XHTML or DRM parsing.
+func unmarshalEPUBXML(data []byte, dest any) error {
+	var order binary.ByteOrder
+	declaredOrder := ""
+	if len(data) >= 2 {
+		switch {
+		case data[0] == 0xFF && data[1] == 0xFE:
+			order, declaredOrder = binary.LittleEndian, "utf-16le"
+		case data[0] == 0xFE && data[1] == 0xFF:
+			order, declaredOrder = binary.BigEndian, "utf-16be"
+		}
+	}
+	if order == nil {
+		return xml.Unmarshal(data, dest)
+	}
+	value, err := decodeUTF16(data[2:], order)
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(value, "<?xml") && len(value) > 5 && strings.ContainsRune(" \t\r\n", rune(value[5])) {
+		declaration, _, _ := strings.Cut(value, "?>")
+		if match := epubXMLCharset.FindStringSubmatch(declaration); len(match) != 0 {
+			label := strings.ToLower(match[1])
+			if label != "utf-16" && label != declaredOrder {
+				return fmt.Errorf("epub XML encoding does not match UTF-16 byte order")
+			}
+		}
+	}
+	decoder := xml.NewDecoder(strings.NewReader(value))
+	decoder.CharsetReader = func(label string, reader io.Reader) (io.Reader, error) {
+		label = strings.ToLower(label)
+		if label == "utf-16" || label == declaredOrder {
+			return reader, nil // The BOM-directed conversion above already decoded the stream.
+		}
+		return nil, fmt.Errorf("unsupported EPUB XML encoding after UTF-16 conversion")
+	}
+	return decoder.Decode(dest)
+}
 
 type epubReadBudget struct {
 	remaining int64
@@ -47,26 +95,41 @@ type epubManifestItem struct {
 
 type epubPackage struct {
 	Metadata struct {
-		Title   string   `xml:"title"`
-		Creator []string `xml:"creator"`
-		Meta    []struct {
-			Name    string `xml:"name,attr"`
-			Content string `xml:"content,attr"`
+		Titles []struct {
+			ID    string `xml:"id,attr"`
+			Value string `xml:",chardata"`
+		} `xml:"title"`
+		Creator []struct {
+			ID    string `xml:"id,attr"`
+			Role  string `xml:"http://www.idpf.org/2007/opf role,attr"`
+			Value string `xml:",chardata"`
+		} `xml:"creator"`
+		Meta []struct {
+			Name     string `xml:"name,attr"`
+			Content  string `xml:"content,attr"`
+			Property string `xml:"property,attr"`
+			Scheme   string `xml:"scheme,attr"`
+			Refines  string `xml:"refines,attr"`
+			Value    string `xml:",chardata"`
 		} `xml:"meta"`
 	} `xml:"metadata"`
 	Manifest struct {
 		Items []epubManifestItem `xml:"item"`
 	} `xml:"manifest"`
 	Spine struct {
+		TOC      string `xml:"toc,attr"`
 		ItemRefs []struct {
-			IDRef string `xml:"idref,attr"`
+			IDRef  string `xml:"idref,attr"`
+			Linear string `xml:"linear,attr"`
 		} `xml:"itemref"`
 	} `xml:"spine"`
 }
 
 type ncxPoint struct {
-	Label  string     `xml:"navLabel>text"`
-	Src    string     `xml:"content>src,attr"`
+	Label   string `xml:"navLabel>text"`
+	Content struct {
+		Src string `xml:"src,attr"`
+	} `xml:"content"`
 	Points []ncxPoint `xml:"navPoint"`
 }
 
@@ -88,6 +151,12 @@ func readZipByName(ctx context.Context, zr *zip.Reader, name string, budget *epu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Honor the resolved archive name before trying the legacy case-insensitive fallback.
+	for _, f := range zr.File {
+		if f.Name == name {
+			return readZipFileBounded(ctx, f, budget)
+		}
+	}
 	candidates := []string{name, strings.ToLower(name)}
 	if unesc, err := url.PathUnescape(name); err == nil {
 		candidates = append(candidates, unesc, strings.ToLower(unesc))
@@ -108,7 +177,7 @@ func readZipFileBounded(ctx context.Context, f *zip.File, budget *epubReadBudget
 	}
 	rc, err := f.Open()
 	if err != nil {
-		return nil, err
+		return nil, classifyEPUBReadError(err)
 	}
 	defer rc.Close()
 
@@ -121,7 +190,7 @@ func readZipFileBounded(ctx context.Context, f *zip.File, budget *epubReadBudget
 	}
 	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, classifyEPUBReadError(err)
 	}
 	if int64(len(data)) > int64(epubMaxEntryBytes) {
 		return nil, fmt.Errorf("%w: epub entry %q exceeds %d bytes limit", repository.ErrInvalidArgument, f.Name, epubMaxEntryBytes)
@@ -135,6 +204,18 @@ func readZipFileBounded(ctx context.Context, f *zip.File, budget *epubReadBudget
 	return data, nil
 }
 
+// classifyEPUBReadError 保留取消和真实 I/O 错误，只将无法读取的 EPUB 格式归作无效输入。
+func classifyEPUBReadError(err error) error {
+	var corruptDeflate flate.CorruptInputError
+	if errors.Is(err, errEPUBEntryNotFound) || errors.Is(err, zip.ErrFormat) ||
+		errors.Is(err, zip.ErrAlgorithm) || errors.Is(err, zip.ErrChecksum) ||
+		errors.Is(err, zip.ErrInsecurePath) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &corruptDeflate) {
+		return fmt.Errorf("%w: %w", repository.ErrInvalidArgument, err)
+	}
+	return err
+}
+
 // resolveHref 把 OPF/NCX 内相对路径解析为 zip 内绝对路径。
 func resolveHref(baseDir, href string) string {
 	href = strings.SplitN(href, "#", 2)[0]
@@ -145,7 +226,7 @@ func resolveHref(baseDir, href string) string {
 		href = decoded
 	}
 	if strings.HasPrefix(href, "/") {
-		return path.Clean(href)
+		return strings.TrimPrefix(path.Clean(href), "/")
 	}
 	return path.Clean(path.Join(baseDir, href))
 }
@@ -199,14 +280,54 @@ func checkEPUBDRM(ctx context.Context, zr *zip.Reader, budget *epubReadBudget) e
 }
 
 // extractEPUBText 把 XHTML 正文按块级元素切分成纯文本。
-func extractEPUBText(data []byte) (string, error) {
+func extractEPUBText(data []byte) (string, string, error) {
 	doc, err := html.Parse(bytes.NewReader(data))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var b strings.Builder
 	walkEPUBText(doc, &b)
-	return normalizeText(b.String()), nil
+	var title string
+	if h := firstVisibleEPUBH1(doc); h != nil {
+		value := strings.Join(strings.Fields(textOfNode(h)), " ")
+		if len(value) <= 2048 {
+			title = value
+		}
+	}
+	return normalizeImportedText(b.String(), true), title, nil
+}
+
+func epubHasHiddenAttribute(n *html.Node) bool {
+	if n.Type != html.ElementNode || n.Namespace != "" {
+		return false
+	}
+	for _, a := range n.Attr {
+		if a.Namespace == "" && a.Key == "hidden" {
+			return true
+		}
+	}
+	return false
+}
+
+func firstVisibleEPUBH1(n *html.Node) *html.Node {
+	if epubHasHiddenAttribute(n) {
+		return nil
+	}
+	if n.Type == html.ElementNode && n.Namespace == "" {
+		switch n.Data {
+		case "head", "template", "style", "script":
+			return nil
+		}
+		if n.Data == "h1" {
+			return n
+		}
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if h := firstVisibleEPUBH1(c); h != nil {
+			return h
+		}
+	}
+	return nil
 }
 
 func walkEPUBText(n *html.Node, b *strings.Builder) {
@@ -218,11 +339,63 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 		switch n.Data {
 		case "script", "style", "head", "title":
 			return
+		case "template":
+			// HTML template contents do not belong to the rendered chapter.
+			if n.Namespace == "" {
+				return
+			}
 		case "br":
 			b.WriteString("\n")
 			return
-		case "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr",
-			"section", "article", "blockquote", "pre":
+		case "hr":
+			b.WriteString("\n\n")
+			return
+		case "ol":
+			if writeEPUBDecimalList(n, b) {
+				return
+			}
+		case "sup", "sub":
+			if writeEPUBNumericScript(n, b) {
+				return
+			}
+		case "q":
+			if writeEPUBInlineQuote(n, b) {
+				return
+			}
+		case "ruby":
+			if writeEPUBRubyFallback(n, b) {
+				return
+			}
+		case "svg":
+			if value := epubSVGDescription(n); value != "" {
+				b.WriteString(value)
+				return
+			}
+		case "img":
+			// In plain text, retain the author's description without loading the image.
+			for _, attr := range n.Attr {
+				if attr.Namespace == "" && attr.Key == "alt" {
+					b.WriteString(strings.TrimSpace(attr.Val))
+					break
+				}
+			}
+			return
+		case "th", "td":
+			// A compact XHTML row may have no whitespace between cells.
+			// Preserve that boundary in the plain-text reading view.
+			if n.Parent != nil && n.Parent.Data == "tr" {
+				for prev := n.PrevSibling; prev != nil; prev = prev.PrevSibling {
+					if prev.Type == html.ElementNode && (prev.Data == "th" || prev.Data == "td") {
+						b.WriteByte('\n')
+						break
+					}
+				}
+			}
+		case "dt", "dd":
+			// Compact XHTML does not include separating text between glossary entries.
+			defer b.WriteByte('\n')
+		case "dl", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr", "caption",
+			"section", "article", "blockquote", "pre", "figure", "figcaption", "aside", "header", "footer", "address", "main", "details", "summary":
 			b.WriteString("\n\n")
 			defer b.WriteString("\n\n")
 		}
@@ -230,6 +403,221 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		walkEPUBText(c, b)
 	}
+}
+
+// epubSVGDescription uses an authored name only when no SVG text would survive
+// ordinary plain-text extraction. Never fetch or render the graphic itself.
+func epubSVGDescription(n *html.Node) string {
+	if n.Namespace != "svg" || epubSVGHasText(n) {
+		return ""
+	}
+	for _, a := range n.Attr {
+		if a.Namespace == "" && a.Key == "aria-label" {
+			if aria := strings.TrimSpace(a.Val); aria != "" {
+				return aria
+			}
+		}
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Namespace == "svg" && c.Data == "title" {
+			return strings.TrimSpace(textOfNode(c))
+		}
+	}
+	return ""
+}
+
+func epubSVGHasText(n *html.Node) bool {
+	if n.Type == html.TextNode {
+		return strings.TrimSpace(n.Data) != ""
+	}
+	if n.Type == html.ElementNode {
+		switch n.Data {
+		case "title", "style", "script", "head":
+			return false
+		case "img", "foreignObject":
+			return true
+		}
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if epubSVGHasText(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// writeEPUBDecimalList retains semantically meaningful numeric list markers.
+func writeEPUBDecimalList(n *html.Node, b *strings.Builder) bool {
+	if n.Namespace != "" {
+		return false
+	}
+	isItem := func(c *html.Node) bool {
+		return c.Type == html.ElementNode && c.Namespace == "" && c.Data == "li"
+	}
+	step, next, hasStart := int64(1), int64(1), false
+	for _, a := range n.Attr {
+		if a.Namespace != "" {
+			continue
+		}
+		switch a.Key {
+		case "type":
+			if value := strings.TrimSpace(a.Val); value != "" && value != "1" {
+				return false
+			}
+		case "reversed":
+			step = -1
+		case "start":
+			if value, err := strconv.ParseInt(strings.TrimSpace(a.Val), 10, 32); err == nil {
+				next, hasStart = value, true
+			}
+		}
+	}
+	if step < 0 && !hasStart {
+		next = 0
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			if isItem(c) {
+				next++
+			}
+		}
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if !isItem(c) {
+			walkEPUBText(c, b)
+			continue
+		}
+		for _, a := range c.Attr {
+			if a.Namespace == "" && a.Key == "value" {
+				if value, err := strconv.ParseInt(strings.TrimSpace(a.Val), 10, 32); err == nil {
+					next = value
+				}
+				break
+			}
+		}
+		b.WriteString("\n\n")
+		b.WriteString(strconv.FormatInt(next, 10))
+		b.WriteString(". ")
+		next += step
+		for child := c.FirstChild; child != nil; child = child.NextSibling {
+			walkEPUBText(child, b)
+		}
+		b.WriteString("\n\n")
+	}
+	return true
+}
+
+// writeEPUBNumericScript keeps a plain numeric exponent or index distinct.
+func writeEPUBNumericScript(n *html.Node, b *strings.Builder) bool {
+	child := n.FirstChild
+	if n.Namespace != "" || child == nil || child.Type != html.TextNode || child.NextSibling != nil || child.Data == "" {
+		return false
+	}
+	for i := 0; i < len(child.Data); i++ {
+		if child.Data[i] < '0' || child.Data[i] > '9' {
+			return false
+		}
+	}
+	digits := [10]rune{'⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'}
+	if n.Data == "sub" {
+		digits = [10]rune{'₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'}
+	}
+	for i := 0; i < len(child.Data); i++ {
+		b.WriteRune(digits[child.Data[i]-'0'])
+	}
+	return true
+}
+
+// Preserve HTML's basic inline quotation meaning in the text-only reader.
+// Keep any authored quotation punctuation and leave complex quotations alone.
+func writeEPUBInlineQuote(n *html.Node, b *strings.Builder) bool {
+	c := n.FirstChild
+	if n.Namespace != "" || c == nil || c.NextSibling != nil || c.Type != html.TextNode {
+		return false
+	}
+	text := strings.TrimSpace(c.Data)
+	if text == "" {
+		return false
+	}
+	for _, pair := range [][2]string{{"“", "”"}, {"‘", "’"}, {"\"", "\""}, {"'", "'"}, {"「", "」"}, {"『", "』"}, {"«", "»"}, {"„", "“"}} {
+		if strings.HasPrefix(text, pair[0]) && strings.HasSuffix(text, pair[1]) {
+			return false
+		}
+	}
+	b.WriteRune('“')
+	b.WriteString(c.Data)
+	b.WriteRune('”')
+	return true
+}
+
+// writeEPUBRubyFallback keeps base text and reading distinct when the source
+// did not supply its own plain-text delimiters.
+func writeEPUBRubyFallback(n *html.Node, b *strings.Builder) bool {
+	for child := n.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && child.Data == "rp" {
+			return false
+		}
+	}
+	for child := n.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.ElementNode && child.Namespace == "" && child.Data == "rtc" && writeEPUBRubyContainer(child, b) {
+			continue
+		}
+		if child.Type != html.ElementNode || child.Data != "rt" {
+			walkEPUBText(child, b)
+			continue
+		}
+		writeEPUBReading(child, b)
+	}
+	return true
+}
+
+func writeEPUBRubyContainer(n *html.Node, b *strings.Builder) bool {
+	hasReading := false
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.TextNode && strings.TrimSpace(c.Data) == "" || c.Type == html.CommentNode {
+			continue
+		}
+		if c.Type != html.ElementNode || c.Namespace != "" || c.Data != "rt" {
+			return false
+		}
+		hasReading = true
+	}
+	if !hasReading {
+		return false
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode {
+			writeEPUBReading(c, b)
+		}
+	}
+	return true
+}
+
+func writeEPUBReading(n *html.Node, b *strings.Builder) {
+	var reading strings.Builder
+	walkEPUBText(n, &reading)
+	if label := strings.TrimSpace(reading.String()); label != "" {
+		b.WriteByte('(')
+		b.WriteString(label)
+		b.WriteByte(')')
+	}
+}
+
+// Line wrapping in EPUB navigation is layout, not part of a chapter title. Keep ordinary
+// internal spacing and non-breaking spaces on unwrapped text.
+func normalizeEPUBNavLineWrap(label string) string {
+	label = strings.TrimSpace(label)
+	if !strings.ContainsAny(label, "\r\n") {
+		return label
+	}
+	var b strings.Builder
+	for _, line := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(label, "\r\n", "\n"), "\r", "\n"), "\n") {
+		if line = strings.Trim(line, " \t"); line != "" {
+			if b.Len() != 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(line)
+		}
+	}
+	return b.String()
 }
 
 // flattenNCX 先序打平 NCX 目录。
@@ -242,8 +630,8 @@ func flattenNCX(ctx context.Context, points []ncxPoint, out *[]tocEntry) error {
 			return fmt.Errorf("%w: epub toc entries exceed %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 		}
 		*out = append(*out, tocEntry{
-			Title:    strings.TrimSpace(p.Label),
-			Href:     p.Src,
+			Title:    normalizeEPUBNavLineWrap(p.Label),
+			Href:     p.Content.Src,
 			HasChild: len(p.Points) > 0,
 		})
 		if err := flattenNCX(ctx, p.Points, out); err != nil {
@@ -251,6 +639,27 @@ func flattenNCX(ctx context.Context, points []ncxPoint, out *[]tocEntry) error {
 		}
 	}
 	return nil
+}
+
+// epubNavTypeAttribute accepts the usual spelling and other prefixes that
+// are explicitly bound to the EPUB structure vocabulary on this element.
+func epubNavTypeAttribute(element *html.Node, name string) bool {
+	if name == "epub:type" {
+		return true
+	}
+	prefix, ok := strings.CutSuffix(name, ":type")
+	if !ok || prefix == "" {
+		return false
+	}
+	declared := "xmlns:" + prefix
+	for n := element; n != nil; n = n.Parent {
+		for _, a := range n.Attr {
+			if a.Key == declared {
+				return a.Val == "http://www.idpf.org/2007/ops"
+			}
+		}
+	}
+	return false
 }
 
 // parseEPUBNav 解析 EPUB3 nav 文档中的目录列表。
@@ -265,10 +674,18 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 	var entries []tocEntry
 	var findNav func(n *html.Node) *html.Node
 	findNav = func(n *html.Node) *html.Node {
+		if n.Type == html.ElementNode && n.Namespace == "" && n.Data == "template" {
+			return nil
+		}
 		if n.Type == html.ElementNode && n.Data == "nav" {
 			for _, a := range n.Attr {
-				if a.Key == "epub:type" && strings.Contains(a.Val, "toc") {
-					return n
+				if !epubNavTypeAttribute(n, a.Key) {
+					continue
+				}
+				for term := range strings.FieldsSeq(a.Val) {
+					if term == "toc" {
+						return n
+					}
 				}
 			}
 		}
@@ -288,8 +705,36 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if n.Type == html.ElementNode && n.Namespace == "" && n.Data == "template" {
+			return nil
+		}
+		// EPUB 3 uses an unlinked span in a list item to label a
+		// nested division. Keep that heading as a non-readable volume.
+		if n.Type == html.ElementNode && n.Data == "li" {
+			var label *html.Node
+			hasChildren := false
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type != html.ElementNode {
+					continue
+				}
+				if c.Data == "span" && label == nil {
+					label = c
+				}
+				if c.Data == "ol" {
+					hasChildren = true
+				}
+			}
+			if hasChildren && label != nil {
+				if title := epubNavLabel(label); title != "" {
+					if len(entries) >= epubMaxTOCEntries {
+						return fmt.Errorf("%w: epub toc entries exceed %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
+					}
+					entries = append(entries, tocEntry{Title: title, HasChild: true})
+				}
+			}
+		}
 		if n.Type == html.ElementNode && n.Data == "a" {
-			title := strings.TrimSpace(textOfNode(n))
+			title := epubNavLabel(n)
 			href := ""
 			for _, a := range n.Attr {
 				if a.Key == "href" {
@@ -300,7 +745,16 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 				if len(entries) >= epubMaxTOCEntries {
 					return fmt.Errorf("%w: epub toc entries exceed %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 				}
-				entries = append(entries, tocEntry{Title: title, Href: href})
+				hasChildren := false
+				if p := n.Parent; p != nil && p.Type == html.ElementNode && p.Data == "li" {
+					for c := p.FirstChild; c != nil; c = c.NextSibling {
+						if c.Type == html.ElementNode && c.Data == "ol" {
+							hasChildren = true
+							break
+						}
+					}
+				}
+				entries = append(entries, tocEntry{Title: title, Href: href, HasChild: hasChildren})
 			}
 			return nil
 		}
@@ -317,10 +771,69 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 	return entries, nil
 }
 
+// epubNavLabel prefers the existing visible label. For image-only entries,
+// use authored alternative text without loading the image.
+func epubNavLabel(n *html.Node) string {
+	if text := normalizeEPUBNavLineWrap(textOfNode(n)); text != "" {
+		return text
+	}
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(x *html.Node) {
+		if epubHasHiddenAttribute(x) {
+			return
+		}
+		if x.Type == html.ElementNode && x.Namespace == "" && x.Data == "template" {
+			return
+		}
+		if x.Type == html.ElementNode && x.Data == "img" {
+			for _, a := range x.Attr {
+				if a.Key == "alt" {
+					if alt := strings.TrimSpace(a.Val); alt != "" {
+						if b.Len() > 0 {
+							b.WriteByte(' ')
+						}
+						b.WriteString(alt)
+					}
+					break
+				}
+			}
+		}
+		for c := x.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	if b.Len() != 0 {
+		return b.String()
+	}
+	if !epubHasHiddenAttribute(n) {
+		for _, a := range n.Attr {
+			if a.Namespace == "" && a.Key == "aria-label" {
+				return strings.TrimSpace(a.Val)
+			}
+		}
+	}
+	return ""
+}
+
 func textOfNode(n *html.Node) string {
 	var b strings.Builder
 	var walk func(*html.Node)
 	walk = func(x *html.Node) {
+		if x.Type == html.ElementNode && x.Namespace == "" {
+			if epubHasHiddenAttribute(x) {
+				return
+			}
+			switch x.Data {
+			case "template", "style":
+				// Template contents and stylesheets are not visible navigation labels.
+				return
+			case "br":
+				b.WriteByte(' ')
+				return
+			}
+		}
 		if x.Type == html.TextNode {
 			b.WriteString(x.Data)
 		}
@@ -332,14 +845,38 @@ func textOfNode(n *html.Node) string {
 	return b.String()
 }
 
+// EPUB2 优先采用 spine 指定的目录，保留旧书中省略 media-type 的 ncx 约定。
+func findEPUBNCX(pkg epubPackage, manifest map[string]epubManifestItem) (epubManifestItem, bool) {
+	if pkg.Spine.TOC != "" {
+		if item, ok := manifest[pkg.Spine.TOC]; ok {
+			return item, true
+		}
+	}
+	for _, item := range pkg.Manifest.Items {
+		if item.MediaType == "application/x-dtbncx+xml" {
+			return item, true
+		}
+	}
+	item, ok := manifest["ncx"]
+	return item, ok
+}
+
 // parseEPUB 解析 EPUB：元数据、封面、目录与正文。
 func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64, fallbackTitle string) (*parsedBook, []string, error) {
+	return s.parseEPUBWithOutputLimit(ctx, file, size, fallbackTitle, epubMaxChapterOutputBytes)
+}
+
+// parseEPUBWithOutputLimit uses the production parser with a limit that can only be lowered.
+func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.File, size int64, fallbackTitle string, outputLimit int64) (*parsedBook, []string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
+	if outputLimit < 0 || outputLimit > epubMaxChapterOutputBytes {
+		return nil, nil, fmt.Errorf("%w: invalid epub chapter output limit", repository.ErrInvalidArgument)
+	}
 	zr, err := zip.NewReader(file, size)
 	if err != nil {
-		return nil, nil, fmt.Errorf("epub: open zip: %w", err)
+		return nil, nil, fmt.Errorf("epub: open zip: %w", classifyEPUBReadError(err))
 	}
 	budget := &epubReadBudget{remaining: epubMaxTotalBytes}
 	if err := checkEPUBDRM(ctx, zr, budget); err != nil {
@@ -348,31 +885,90 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 
 	containerRaw, err := readZipByName(ctx, zr, "META-INF/container.xml", budget)
 	if err != nil {
-		return nil, nil, fmt.Errorf("epub: %w", err)
+		return nil, nil, fmt.Errorf("epub: %w", classifyEPUBReadError(err))
 	}
 	var ctr epubContainer
-	if err := xml.Unmarshal(containerRaw, &ctr); err != nil || len(ctr.Rootfiles) == 0 {
-		return nil, nil, fmt.Errorf("epub: invalid container.xml")
+	if err := unmarshalEPUBXML(containerRaw, &ctr); err != nil {
+		return nil, nil, fmt.Errorf("%w: epub: invalid container.xml: %w", repository.ErrInvalidArgument, err)
+	}
+	if len(ctr.Rootfiles) == 0 || strings.TrimSpace(ctr.Rootfiles[0].FullPath) == "" {
+		return nil, nil, fmt.Errorf("%w: epub: missing container rootfile", repository.ErrInvalidArgument)
 	}
 	opfPath := path.Clean(ctr.Rootfiles[0].FullPath)
 	opfDir := path.Dir(opfPath)
 
 	opfRaw, err := readZipByName(ctx, zr, opfPath, budget)
 	if err != nil {
-		return nil, nil, fmt.Errorf("epub: %w", err)
+		return nil, nil, fmt.Errorf("epub: %w", classifyEPUBReadError(err))
 	}
 	var pkg epubPackage
-	if err := xml.Unmarshal(opfRaw, &pkg); err != nil {
-		return nil, nil, fmt.Errorf("epub: invalid opf: %w", err)
+	if err := unmarshalEPUBXML(opfRaw, &pkg); err != nil {
+		return nil, nil, fmt.Errorf("%w: epub: invalid opf: %w", repository.ErrInvalidArgument, err)
 	}
 
 	pb := &parsedBook{}
-	pb.Title = strings.TrimSpace(pkg.Metadata.Title)
-	if pb.Title == "" {
-		pb.Title = fallbackTitle
+	pb.Title = fallbackTitle
+	// Preserve the previous last-title precedence when titles are present,
+	// but do not let an empty trailing placeholder erase a real title.
+	for i := len(pkg.Metadata.Titles) - 1; i >= 0; i-- {
+		if title := strings.TrimSpace(pkg.Metadata.Titles[i].Value); title != "" {
+			pb.Title = title
+			break
+		}
 	}
-	if len(pkg.Metadata.Creator) > 0 {
-		pb.Author = strings.TrimSpace(pkg.Metadata.Creator[0])
+	// Prefer an explicit, unambiguous main title over positional fallbacks.
+	mainRef := ""
+	for _, meta := range pkg.Metadata.Meta {
+		if meta.Property != "title-type" || strings.TrimSpace(meta.Value) != "main" {
+			continue
+		}
+		if id, ok := strings.CutPrefix(strings.TrimSpace(meta.Refines), "#"); ok && id != "" {
+			if mainRef != "" && mainRef != id {
+				mainRef = ""
+				break
+			}
+			mainRef = id
+		}
+	}
+	if mainRef != "" {
+		matches, value := 0, ""
+		for _, title := range pkg.Metadata.Titles {
+			if title.ID == mainRef {
+				matches++
+				value = strings.TrimSpace(title.Value)
+			}
+		}
+		if matches == 1 && value != "" {
+			pb.Title = value
+		}
+	}
+	// Keep the first named creator; some EPUBs lead with an empty placeholder.
+	for _, creator := range pkg.Metadata.Creator {
+		if author := strings.TrimSpace(creator.Value); author != "" {
+			pb.Author = author
+			break
+		}
+	}
+
+	// A unique explicitly credited author takes precedence over a translator
+	// or editor that happens to appear first in the creator list.
+	authorRefs := make(map[string]bool)
+	for _, meta := range pkg.Metadata.Meta {
+		if meta.Property == "role" && meta.Scheme == "marc:relators" && strings.TrimSpace(meta.Value) == "aut" {
+			if id, ok := strings.CutPrefix(strings.TrimSpace(meta.Refines), "#"); ok && id != "" {
+				authorRefs[id] = true
+			}
+		}
+	}
+	authorCount, explicitAuthor := 0, ""
+	for _, creator := range pkg.Metadata.Creator {
+		if creator.Role == "aut" || authorRefs[creator.ID] {
+			authorCount++
+			explicitAuthor = strings.TrimSpace(creator.Value)
+		}
+	}
+	if authorCount == 1 && explicitAuthor != "" {
+		pb.Author = explicitAuthor
 	}
 
 	manifest := make(map[string]epubManifestItem, len(pkg.Manifest.Items))
@@ -396,32 +992,43 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 			if cerr != nil && !errors.Is(cerr, errEPUBEntryNotFound) {
 				return nil, nil, cerr
 			}
-			if cerr == nil {
+			if cerr == nil && len(data) != 0 {
 				pb.Cover = data
 				pb.CoverExt = strings.TrimPrefix(path.Ext(it.Href), ".")
 			}
 			break
 		}
-		if pb.Cover == nil && strings.Contains(it.Properties, "cover-image") {
+	}
+	if pb.Cover == nil {
+		for _, it := range pkg.Manifest.Items {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			if !slices.Contains(strings.Fields(it.Properties), "cover-image") {
+				continue
+			}
 			data, cerr := readZipByName(ctx, zr, resolveHref(opfDir, it.Href), budget)
 			if cerr != nil && !errors.Is(cerr, errEPUBEntryNotFound) {
 				return nil, nil, cerr
 			}
-			if cerr == nil {
+			if cerr == nil && len(data) != 0 {
 				pb.Cover = data
 				pb.CoverExt = strings.TrimPrefix(path.Ext(it.Href), ".")
+				break
 			}
 		}
 	}
 
 	// 目录：EPUB3 nav 优先，回退 EPUB2 NCX。
 	var toc []tocEntry
+	tocDir := opfDir
 	for _, it := range pkg.Manifest.Items {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if strings.Contains(it.Properties, "nav") {
-			data, nerr := readZipByName(ctx, zr, resolveHref(opfDir, it.Href), budget)
+		if slices.Contains(strings.Fields(it.Properties), "nav") {
+			navPath := resolveHref(opfDir, it.Href)
+			data, nerr := readZipByName(ctx, zr, navPath, budget)
 			if nerr != nil && !errors.Is(nerr, errEPUBEntryNotFound) {
 				return nil, nil, nerr
 			}
@@ -430,20 +1037,25 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 				if terr != nil {
 					return nil, nil, terr
 				}
-				toc = parsedTOC
+				if len(parsedTOC) != 0 {
+					toc = parsedTOC
+					tocDir = path.Dir(navPath)
+					break
+				}
 			}
-			break
 		}
 	}
 	if len(toc) == 0 {
-		if ncxItem, ok := manifest["ncx"]; ok {
-			data, nerr := readZipByName(ctx, zr, resolveHref(opfDir, ncxItem.Href), budget)
+		if ncxItem, ok := findEPUBNCX(pkg, manifest); ok {
+			ncxPath := resolveHref(opfDir, ncxItem.Href)
+			data, nerr := readZipByName(ctx, zr, ncxPath, budget)
 			if nerr != nil && !errors.Is(nerr, errEPUBEntryNotFound) {
 				return nil, nil, nerr
 			}
 			if nerr == nil {
 				var ncx epubNCX
-				if xml.Unmarshal(data, &ncx) == nil {
+				if unmarshalEPUBXML(data, &ncx) == nil {
+					tocDir = path.Dir(ncxPath)
 					if ferr := flattenNCX(ctx, ncx.NavMap.Points, &toc); ferr != nil {
 						return nil, nil, ferr
 					}
@@ -454,90 +1066,140 @@ func (s *ImportService) parseEPUB(ctx context.Context, file *os.File, size int64
 
 	// 正文顺序：spine。
 	spineOrder := make([]string, 0, len(pkg.Spine.ItemRefs))
+	var auxiliary []string
 	for _, ref := range pkg.Spine.ItemRefs {
 		if it, ok := manifest[ref.IDRef]; ok {
-			spineOrder = append(spineOrder, resolveHref(opfDir, it.Href))
+			target := resolveHref(opfDir, it.Href)
+			if ref.Linear == "no" {
+				auxiliary = append(auxiliary, target)
+			} else {
+				spineOrder = append(spineOrder, target)
+			}
 		}
 	}
 
 	type cachedSpineText struct {
-		text string
-		ok   bool
+		text  string
+		title string
+		ok    bool
 	}
 	spineCache := make(map[string]cachedSpineText, len(spineOrder))
-	readSpineText := func(target string) (string, bool, error) {
+	readSpineText := func(target string) (cachedSpineText, error) {
 		if cached, hit := spineCache[target]; hit {
-			return cached.text, cached.ok, nil
+			return cached, nil
 		}
 		data, rerr := readZipByName(ctx, zr, target, budget)
 		if rerr != nil {
 			if errors.Is(rerr, errEPUBEntryNotFound) {
 				spineCache[target] = cachedSpineText{}
-				return "", false, nil
+				return cachedSpineText{}, nil
 			}
-			return "", false, rerr
+			return cachedSpineText{}, rerr
 		}
-		text, perr := extractEPUBText(data)
+		text, title, perr := extractEPUBText(data)
 		if perr != nil {
 			spineCache[target] = cachedSpineText{}
-			return "", false, nil
+			return cachedSpineText{}, nil
 		}
-		spineCache[target] = cachedSpineText{text: text, ok: true}
-		return text, true, nil
+		item := cachedSpineText{text: text, title: title, ok: true}
+		spineCache[target] = item
+		return item, nil
 	}
 
 	var chapters []parsedChapter
+	readableChapters := 0
+	outputRemaining := outputLimit
+	acceptChapter := func(title, text string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		bodyBytes := int64(len(text))
+		if bodyBytes > outputRemaining {
+			return fmt.Errorf("%w: epub chapter output exceeds limit", repository.ErrInvalidArgument)
+		}
+		outputRemaining -= bodyBytes
+		chapters = append(chapters, parsedChapter{Title: title, Content: text})
+		readableChapters++
+		return nil
+	}
 	used := make(map[string]bool)
 	for _, entry := range toc {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		target := resolveHref(opfDir, entry.Href)
-		text, ok := "", false
+		target := resolveHref(tocDir, entry.Href)
+		var item cachedSpineText
 		if target != "" {
 			var rerr error
-			text, ok, rerr = readSpineText(target)
+			item, rerr = readSpineText(target)
 			if rerr != nil {
 				return nil, nil, rerr
 			}
 		}
-		if !ok {
-			// 纯父级节点 → 卷名行；
+		if !item.ok || item.text == "" {
+			// As with spine fallback, an empty extracted page is not readable.
+			// Keep a parent node as a volume heading.
 			if entry.HasChild {
 				chapters = append(chapters, parsedChapter{Title: entry.Title, IsVolume: true})
 			}
 			continue
 		}
-		used[target] = true
-		chapters = append(chapters, parsedChapter{Title: entry.Title, Content: text})
-	}
-
-	// 目录未覆盖的 spine 文档追加为章节（以文档首个标题或序号命名）。
-	for _, target := range spineOrder {
-		if err := ctx.Err(); err != nil {
+		title := entry.Title
+		if title == "" {
+			// A blank NCX label must not hide the readable chapter in the TOC.
+			title = fmt.Sprintf("第 %d 节", readableChapters+1)
+		}
+		if err := acceptChapter(title, item.text); err != nil {
 			return nil, nil, err
 		}
-		if used[target] {
-			continue
+		used[target] = true
+	}
+
+	// Append readable, unlisted documents in the normal spine sequence.
+	appendSpine := func(order []string) error {
+		for _, target := range order {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if used[target] {
+				continue
+			}
+			item, rerr := readSpineText(target)
+			if rerr != nil {
+				return rerr
+			}
+			if !item.ok || strings.TrimSpace(item.text) == "" {
+				continue
+			}
+			if len(chapters) >= epubMaxTOCEntries {
+				return fmt.Errorf("%w: epub chapter count exceeds %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
+			}
+			title := item.title
+			if title == "" {
+				title = fmt.Sprintf("第 %d 节", readableChapters+1)
+			}
+			if err := acceptChapter(title, item.text); err != nil {
+				return err
+			}
 		}
-		text, ok, rerr := readSpineText(target)
-		if rerr != nil {
-			return nil, nil, rerr
+		return nil
+	}
+	if err := appendSpine(spineOrder); err != nil {
+		return nil, nil, err
+	}
+	// Explicit TOC links remain readable; if both primary paths yielded no
+	// readable entry, preserve the legacy fallback for damaged EPUBs.
+	if readableChapters == 0 {
+		if err := appendSpine(auxiliary); err != nil {
+			return nil, nil, err
 		}
-		if !ok || strings.TrimSpace(text) == "" {
-			continue
-		}
-		if len(chapters) >= epubMaxTOCEntries {
-			return nil, nil, fmt.Errorf("%w: epub chapter count exceeds %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
-		}
-		chapters = append(chapters, parsedChapter{
-			Title:   fmt.Sprintf("第 %d 节", len(chapters)+1),
-			Content: text,
-		})
 	}
 
 	if len(chapters) == 0 {
 		return nil, nil, fmt.Errorf("%w: no readable chapters in epub", repository.ErrInvalidArgument)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	pb.Chapters = chapters
 	return pb, nil, nil

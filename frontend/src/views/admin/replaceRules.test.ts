@@ -39,3 +39,19 @@ it('ignores a successful write returned after account logout', async () => {
   vi.spyOn(api, 'createReplaceRule').mockImplementation(() => new Promise(resolve => { finish = resolve }))
   const request = state.save(undefined, rule()); setSession(null); finish(rule()); expect(await request).toBe(false); expect(state.items.value).toHaveLength(0)
 })
+
+it('distinguishes pending, empty, stale-list and failed states', async () => {
+  const state = setup()
+  let resolve!: (items: Model<'ReplaceRule'>[]) => void
+  const read = vi.spyOn(api, 'replaceRules').mockImplementationOnce(() => new Promise(r => { resolve = r }))
+  const first = state.load()
+  expect(state.listState.value).toBe('loading')
+  resolve([]); await first
+  expect(state.listState.value).toBe('ready')
+  expect(state.items.value).toEqual([])
+  read.mockResolvedValueOnce([rule()]); await state.load()
+  expect(state.items.value).toHaveLength(1)
+  read.mockRejectedValueOnce(new TypeError('temporary offline')); await state.load()
+  expect(state.listState.value).toBe('failed')
+  expect(state.items.value).toHaveLength(1)
+})

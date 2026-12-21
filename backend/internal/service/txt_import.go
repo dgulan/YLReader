@@ -1,35 +1,43 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
-	"golang.org/x/text/encoding/unicode"
 
 	"yreader/backend/internal/repository"
 )
 
 // TXT 分章正则：允许行首缩进（含全角空格）。
 const (
-	txtLead = `[\s\x{3000}]*`
-	txtNum  = `[零一二三四五六七八九十百千万\d]+`
+	txtLead = `[\s\p{Zs}\x{FEFF}]*(?:#{1,6}[ \t\p{Zs}]+)?`
+	txtNum  = `[零〇一二两兩三四五六七八九十百千万\d０-９]+`
+	// Chapter and section headings accept fullwidth digits without rewriting the title.
+	txtChapterNum = `[零〇一二两兩三四五六七八九十百千万萬\d０-９]+`
+	// Keep the legacy I/V/X forms and require standard spelling for 40–3999.
+	txtLargeRoman = `(?i:(?:(?:m{1,3}(?:cm|cd|d?c{0,3})|cm|cd|dc{0,3}|c{1,3})(?:xc|xl|l?x{0,3})|xc|xl|lx{0,3})(?:ix|iv|v?i{0,3}))`
 )
 
 var (
-	reZhChapter = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtNum + `章[^\n]*$`)
-	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第` + txtNum + `节[^\n]*$`)
-	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第` + txtNum + `卷|卷[零一二三四五六七八九十百千\d]+)[^\n]*$`)
-	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?:Chapter|CHAPTER|Chap\.?)\s+[\dIVXivx]+[^\n]*$`)
-	reNumTitle  = regexp.MustCompile(`(?m)^` + txtLead + `\d+[\.、\s][^\n]{0,30}$`)
+	// A separated 回 is a chapter marker, but prose such as 第一回合 is not.
+	reZhChapter = regexp.MustCompile(`(?m)^` + txtLead + `第[ \t\p{Zs}]*` + txtChapterNum + `[ \t\p{Zs}]*(?:章[^\n]*|回(?:[ \t\p{Zs}\p{P}][^\n]*)?)$`)
+	reZhSection = regexp.MustCompile(`(?m)^` + txtLead + `第[ \t\p{Zs}]*` + txtChapterNum + `[ \t\p{Zs}]*(?:[节節][^\n]*|[话話](?:[ \t\p{Zs}:：][^\n]*|[・·—][ \t\p{Zs}]*[^ \t\p{Zs}\n][^\n]*)?)$`)
+	reVolume    = regexp.MustCompile(`(?m)^` + txtLead + `(?:第[ \t\p{Zs}]*` + txtNum + `[ \t\p{Zs}]*卷|卷[ \t\p{Zs}]*[零〇一二两兩三四五六七八九十百千\d０-９]+)[^\n]*$`)
+	reEnChapter = regexp.MustCompile(`(?m)^` + txtLead + `(?i:Chapter|Chap\.?)[ \t\p{Zs}]+(?:[\d０-９][^\n]*|(?:[IVXivx]+|[Ⅰ-Ⅻⅰ-ⅻ]|` + txtLargeRoman + `)(?:[^\p{L}\p{N}\p{M}\n][^\n]*)?)$`)
+	reNumTitle  = regexp.MustCompile(`(?m)^[ \t\p{Zs}]*[0-9０-９]+(?:[.．、][ \t\p{Zs}]*|[ \t\p{Zs}]+)[^ \t\p{Zs}\r\n][^\r\n]{0,29}\r?$`)
 )
 
 // txtSingleChapterMaxRunes 单章切块阈值；txtMaxFileBytes 与 txtMaxChapters 防止大文件/海量章节 OOM。
@@ -39,72 +47,124 @@ const (
 	txtMaxChapters           = 20000
 )
 
-// decodeTXT 按 BOM → UTF-16 → UTF-8 → GBK → Big5 → ISO-8859-1 顺序解码。
-func decodeTXT(raw []byte) string {
+// decodeTXT 按 BOM → UTF-16 → UTF-8 → GBK → Big5 → GB18030 → ISO-8859-1 顺序解码。
+func decodeTXT(raw []byte) (string, error) {
 	switch {
 	case len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF:
-		return string(raw[3:])
+		if !utf8.Valid(raw[3:]) {
+			return "", fmt.Errorf("%w: invalid UTF-8 after BOM", repository.ErrInvalidArgument)
+		}
+		return string(raw[3:]), nil
 	case len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE:
-		return decodeUTF16(raw[2:], unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM))
+		return decodeUTF16(raw[2:], binary.LittleEndian)
 	case len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF:
-		return decodeUTF16(raw[2:], unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM))
+		return decodeUTF16(raw[2:], binary.BigEndian)
 	}
 
 	// 直接对整个缓冲区做 UTF-8 判定：按字节切片抽样可能截断多字节序列，
 	// 导致合法 UTF-8 被误判并降级成 GBK（3000 章样本曾因此只切出 4 块）。
 	if utf8.Valid(raw) {
-		return string(raw)
+		return string(raw), nil
 	}
 	// GBK 与 Big5 的字节区间存在重叠：同一段字节往往能被两者「成功」解码，
 	// 但只有其中一种还原出真实文字。这里按「分章标题命中数」打分择优，
 	// 平票时保持规范顺序（GBK 优先）。
-	gbkText, gbkOK := decodeIfValid(raw, simplifiedchinese.GBK.NewDecoder())
-	big5Text, big5OK := decodeIfValid(raw, traditionalchinese.Big5.NewDecoder())
+	gbkText, gbkOK := decodeIfValid(raw, simplifiedchinese.GBK)
+	big5Text, big5OK := decodeIfValid(raw, traditionalchinese.Big5)
 	switch {
 	case gbkOK && big5OK:
 		if chapterScore(big5Text) > chapterScore(gbkText) {
-			return big5Text
+			return big5Text, nil
 		}
-		return gbkText
+		return gbkText, nil
 	case gbkOK:
-		return gbkText
+		return gbkText, nil
 	case big5OK:
-		return big5Text
+		return big5Text, nil
 	}
-	out, _ := charmap.ISO8859_1.NewDecoder().Bytes(raw)
-	return string(out)
+	if text, ok := decodeIfValid(raw, simplifiedchinese.GB18030); ok {
+		return text, nil
+	}
+	out, err := charmap.ISO8859_1.NewDecoder().Bytes(raw)
+	return string(out), err
 }
 
-// decodeIfValid 用指定解码器解码；解码失败或结果不是合法 UTF-8 时返回 false。
-func decodeIfValid(raw []byte, dec *encoding.Decoder) (string, bool) {
-	out, err := dec.Bytes(raw)
+// decodeIfValid 校验解码结果。GB18030 中可以直接编码 U+FFFD，必须与解码替代符区分。
+func decodeIfValid(raw []byte, enc encoding.Encoding) (string, bool) {
+	out, err := enc.NewDecoder().Bytes(raw)
 	if err != nil || !utf8.Valid(out) {
 		return "", false
+	}
+	if bytes.ContainsRune(out, utf8.RuneError) {
+		if enc != simplifiedchinese.GB18030 {
+			return "", false
+		}
+		roundTrip, err := enc.NewEncoder().Bytes(out)
+		if err != nil || !bytes.Equal(roundTrip, raw) {
+			return "", false
+		}
 	}
 	return string(out), true
 }
 
 // chapterScore 统计文本中分章标题的命中数，用于在 GBK/Big5 之间择优。
 func chapterScore(s string) int {
+	s = normalizeTXTLineEndings(normalizeTXTPageBreaks(s))
 	return len(reZhChapter.FindAllStringIndex(s, -1)) +
 		len(reZhSection.FindAllStringIndex(s, -1)) +
 		len(reVolume.FindAllStringIndex(s, -1))
 }
 
-func decodeUTF16(b []byte, enc encoding.Encoding) string {
-	out, err := enc.NewDecoder().Bytes(b)
-	if err != nil {
-		return string(b)
+func decodeUTF16(b []byte, order binary.ByteOrder) (string, error) {
+	if len(b)%2 != 0 {
+		return "", fmt.Errorf("%w: incomplete UTF-16 code unit", repository.ErrInvalidArgument)
 	}
-	return string(out)
+	var text strings.Builder
+	for i := 0; i < len(b); i += 2 {
+		r := rune(order.Uint16(b[i:]))
+		if utf16.IsSurrogate(r) {
+			if i+2 < len(b) {
+				r = utf16.DecodeRune(r, rune(order.Uint16(b[i+2:])))
+			} else {
+				r = utf8.RuneError
+			}
+			if r == utf8.RuneError {
+				return "", fmt.Errorf("%w: unpaired UTF-16 surrogate", repository.ErrInvalidArgument)
+			}
+			i += 2
+		}
+		text.WriteRune(r)
+	}
+	return text.String(), nil
+}
+
+// Unicode line and paragraph separators occur in copied and exported TXT.
+// Normalize before scoring headings as well as before splitting the text.
+var txtLineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n\n")
+
+func normalizeTXTLineEndings(s string) string {
+	return txtLineEndings.Replace(s)
+}
+
+// Form feeds are permitted by TXT validation and mark physical page breaks.
+// Project them before identifying headings, without changing EPUB normalization.
+func normalizeTXTPageBreaks(s string) string {
+	return strings.ReplaceAll(s, "\f", "\n\n")
 }
 
 // normalizeText 统一换行并压缩多余空行。
 func normalizeText(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
+	return normalizeImportedText(s, false)
+}
+
+func normalizeImportedText(s string, collapseLayoutSpace bool) string {
+	s = normalizeTXTLineEndings(s)
 	lines := strings.Split(s, "\n")
 	for i, line := range lines {
+		if collapseLayoutSpace && strings.TrimSpace(line) == "" {
+			lines[i] = ""
+			continue
+		}
 		lines[i] = strings.TrimRight(line, " \t\u3000")
 	}
 	s = strings.Join(lines, "\n")
@@ -127,6 +187,9 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 	var warnings []string
 	pb := &parsedBook{Title: bookTitle}
 
+	// 先统一换行，让各类输入使用同一套行首/行尾规则。
+	text = normalizeTXTLineEndings(normalizeTXTPageBreaks(text))
+
 	// 投票顺序即平票优先级：中文章节 > 卷章结构 > 中文小节 > 英文章节 > 数字标题。
 	patterns := []txtSplitPattern{
 		{"中文章节", reZhChapter},
@@ -140,7 +203,12 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		if n := len(p.re.FindAllStringIndex(text, -1)); n > bestCount {
+		if p.re == reNumTitle && bestCount > 1 && (patterns[bestIdx].re == reZhChapter || patterns[bestIdx].re == reVolume || patterns[bestIdx].re == reZhSection || patterns[bestIdx].re == reEnChapter) {
+			// 数字标题仅作回退，避免正文编号盖过明确的分章。
+			continue
+		}
+		n := len(p.re.FindAllStringIndex(text, -1))
+		if n > bestCount {
 			bestIdx, bestCount = i, n
 		}
 	}
@@ -181,30 +249,20 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 	if len(locs) > txtMaxChapters {
 		return nil, nil, fmt.Errorf("%w: txt chapter count %d exceeds %d limit", repository.ErrInvalidArgument, len(locs), txtMaxChapters)
 	}
+
 	splitWarned := false
-	for i, loc := range locs {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		title := strings.TrimSpace(text[loc[0]:loc[1]])
-		start := loc[1]
-		end := len(text)
-		if i+1 < len(locs) {
-			end = locs[i+1][0]
-		}
-		content := normalizeText(text[start:end])
-		isVol := re == reVolume
+	appendChapter := func(title, content string, isVol bool) error {
 		runes := []rune(content)
 		if len(runes) <= txtSingleChapterMaxRunes {
 			if len(pb.Chapters) >= txtMaxChapters {
-				return nil, nil, fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
+				return fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
 			}
 			pb.Chapters = append(pb.Chapters, parsedChapter{
 				Title:    title,
 				IsVolume: isVol,
 				Content:  content,
 			})
-			continue
+			return nil
 		}
 		if !splitWarned {
 			warnings = append(warnings, fmt.Sprintf("部分超长章节超过 %d 字符，已自动分段", txtSingleChapterMaxRunes))
@@ -212,7 +270,7 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 		}
 		for part, pos := 1, 0; pos < len(runes); part, pos = part+1, pos+txtSingleChapterMaxRunes {
 			if len(pb.Chapters) >= txtMaxChapters {
-				return nil, nil, fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
+				return fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
 			}
 			chunkEnd := pos + txtSingleChapterMaxRunes
 			if chunkEnd > len(runes) {
@@ -228,8 +286,63 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 				Content:  string(runes[pos:chunkEnd]),
 			})
 		}
+		return nil
+	}
+	if preface := txtPreface(text[:locs[0][0]]); preface != "" {
+		// The reader already renders the preface chapter's title separately.
+		// Only discard a duplicate standalone heading, never preface prose.
+		if title, body, ok := strings.Cut(preface, "\n"); ok && title == "序章" && strings.TrimSpace(body) != "" {
+			preface = strings.TrimLeft(body, "\n")
+		}
+		if err := appendChapter("序章", preface, false); err != nil {
+			return nil, nil, err
+		}
+	}
+	for i, loc := range locs {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		// A concatenated TXT may leave a file marker at the next heading.
+		title := strings.TrimSpace(strings.TrimLeftFunc(text[loc[0]:loc[1]], func(r rune) bool {
+			return r == '\uFEFF' || unicode.IsSpace(r)
+		}))
+		if remainder := strings.TrimLeft(title, "#"); len(title)-len(remainder) >= 1 && len(title)-len(remainder) <= 6 {
+			// The strong heading expressions admit Markdown structural markers
+			// only when a horizontally separated chapter label follows.
+			if stripped := strings.TrimLeftFunc(remainder, func(r rune) bool { return r == '\t' || unicode.Is(unicode.Zs, r) }); stripped != remainder {
+				title = stripped
+			}
+		}
+		start := loc[1]
+		end := len(text)
+		if i+1 < len(locs) {
+			end = locs[i+1][0]
+		}
+		content := normalizeText(text[start:end])
+		if err := appendChapter(title, content, re == reVolume && content == ""); err != nil {
+			return nil, nil, err
+		}
 	}
 	return pb, warnings, nil
+}
+
+// txtPreface 跳过开头连续的书名、作者和简介标签，保留后续实际正文。
+func txtPreface(prefix string) string {
+	prefix = normalizeText(prefix)
+	for prefix != "" {
+		line, rest, _ := strings.Cut(prefix, "\n")
+		label, _, found := strings.Cut(strings.Replace(line, "：", ":", 1), ":")
+		if !found {
+			break
+		}
+		switch strings.TrimSpace(label) {
+		case "书名", "書名", "作者", "简介", "簡介":
+			prefix = strings.TrimSpace(rest)
+		default:
+			return prefix
+		}
+	}
+	return prefix
 }
 
 // parseTXT 解码并分章。
@@ -254,5 +367,24 @@ func (s *ImportService) parseTXT(ctx context.Context, file *os.File, size int64,
 	if len(raw) == 0 {
 		return nil, nil, fmt.Errorf("%w: empty file", repository.ErrInvalidArgument)
 	}
-	return parseTXTRaw(ctx, decodeTXT(raw), bookTitle)
+	text, err := decodeTXT(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	text = strings.ReplaceAll(text, "\x00", "")
+	if strings.TrimSpace(text) == "" || strings.IndexFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) && !strings.ContainsRune("\t\r\n\f\v", r)
+	}) >= 0 {
+		return nil, nil, fmt.Errorf("%w: TXT is empty or contains binary control characters", repository.ErrInvalidArgument)
+	}
+	parsed, warnings, err := parseTXTRaw(ctx, text, bookTitle)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, chapter := range parsed.Chapters {
+		if !chapter.IsVolume && strings.TrimSpace(chapter.Content) != "" {
+			return parsed, warnings, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("%w: TXT contains no readable chapter body", repository.ErrInvalidArgument)
 }

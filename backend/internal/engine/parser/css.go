@@ -2,6 +2,7 @@ package parser
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,6 +33,20 @@ func evalCSS(rule, content string) ([]string, error) {
 			continue
 		}
 		temp := cssSegment(doc.Selection, seg)
+		// A text alternative succeeds as a group. Do not drop blank
+		// positions from a group that also has substantive text.
+		if op == "||" {
+			getter := "text"
+			if getterAt := lastTopLevelAt(seg); getterAt >= 0 {
+				getter = strings.TrimSpace(seg[getterAt+1:])
+			}
+			if (getter == "text" || getter == "ownText" || getter == "textNodes") &&
+				!slices.ContainsFunc(temp, func(value string) bool {
+					return strings.TrimSpace(value) != ""
+				}) {
+				continue
+			}
+		}
 		if len(temp) > 0 {
 			results = append(results, temp)
 			if op == "||" {
@@ -45,26 +60,21 @@ func evalCSS(rule, content string) ([]string, error) {
 // cssSegment 求值单个 CSS 段落：按 @ 链式选择器，末段为 getter。
 // 无 @ 时按 Legado 语义默认取文本。
 func cssSegment(root *goquery.Selection, seg string) []string {
-	parts := strings.Split(seg, "@")
-	if len(parts) == 1 {
+	getterAt := lastTopLevelAt(seg)
+	if getterAt < 0 {
 		return getResultLast(selectElements(root, strings.TrimSpace(seg)), "text")
 	}
 	sel := root
-	for _, p := range parts[:len(parts)-1] {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
+	for _, p := range splitSelectorChain(seg[:getterAt]) {
 		sel = selectElements(sel, p)
 	}
-	return getResultLast(sel, strings.TrimSpace(parts[len(parts)-1]))
+	return getResultLast(sel, strings.TrimSpace(seg[getterAt+1:]))
 }
 
 var (
 	trailingDotIndex     = regexp.MustCompile(`\.(-?\d+)$`)
 	trailingBracketIndex = regexp.MustCompile(`\[(-?\d+)\]$`)
 	exclusionSuffix      = regexp.MustCompile(`!(-?\d+)$`)
-	starSuffix           = regexp.MustCompile(`\[\*\]`)
 )
 
 // selectElements 应用 Legado 选择器简写与单索引，返回筛选后的 Selection。
@@ -77,7 +87,7 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 	base := selector
 	var excluded *int
 	stripExclusion := func() bool {
-		if m := exclusionSuffix.FindStringSubmatch(base); m != nil {
+		if m := exclusionSuffix.FindStringSubmatch(base); m != nil && !cssEscapedAt(base, len(base)-len(m[0])) {
 			n, err := strconv.Atoi(m[1])
 			if err != nil {
 				return false
@@ -92,9 +102,9 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 		return root.Slice(0, 0)
 	}
 	// `[*]` 在部分书源中表示「全部元素」，等价于无索引。
-	base = starSuffix.ReplaceAllString(base, "")
+	base = stripCSSWildcardSelectors(base)
 	var index *int
-	if m := trailingDotIndex.FindStringSubmatch(base); m != nil {
+	if m := trailingDotIndex.FindStringSubmatch(base); m != nil && !cssEscapedAt(base, len(base)-len(m[0])) {
 		n, err := strconv.Atoi(m[1])
 		if err != nil {
 			return root.Slice(0, 0)
@@ -125,7 +135,17 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 		if n < 0 {
 			n += len(sel.Nodes)
 		}
-		sel = sel.FilterFunction(func(i int, _ *goquery.Selection) bool { return i != n })
+		// Slice creates the same selection stack entry as FilterFunction.
+		// Copy only node pointers and leave the original selection unmodified.
+		filtered := sel.Slice(0, 0)
+		if n >= 0 && n < len(sel.Nodes) {
+			filtered.Nodes = make([]*html.Node, 0, len(sel.Nodes)-1)
+			filtered.Nodes = append(filtered.Nodes, sel.Nodes[:n]...)
+			filtered.Nodes = append(filtered.Nodes, sel.Nodes[n+1:]...)
+		} else {
+			filtered.Nodes = append(make([]*html.Node, 0, len(sel.Nodes)), sel.Nodes...)
+		}
+		sel = filtered
 	}
 	if index == nil {
 		return sel
@@ -138,6 +158,60 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 		return sel.Slice(0, 0)
 	}
 	return sel.Eq(idx)
+}
+
+// cssEscapedAt distinguishes literal CSS punctuation from Legado suffix markers.
+func cssEscapedAt(selector string, index int) bool {
+	backslashes := 0
+	for i := index - 1; i >= 0 && selector[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 != 0
+}
+
+// stripCSSWildcardSelectors removes the Legado all-elements marker without
+// rewriting CSS strings, attribute selectors or escaped literal brackets.
+func stripCSSWildcardSelectors(s string) string {
+	if !strings.Contains(s, "[*]") {
+		return s
+	}
+	var out strings.Builder
+	start, depth := 0, 0
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '[':
+			if depth == 0 && strings.HasPrefix(s[i:], "[*]") {
+				out.WriteString(s[start:i])
+				i += 2
+				start = i + 1
+				continue
+			}
+			depth++
+		case ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	if start == 0 {
+		return s
+	}
+	out.WriteString(s[start:])
+	return out.String()
 }
 
 // findBySelector 把 Legado 选择器简写转成标准 CSS 并查找后代。
@@ -155,7 +229,17 @@ func findBySelector(root *goquery.Selection, sel string) *goquery.Selection {
 		case "tag":
 			return root.Find(sel[i+1:])
 		case "id":
-			return root.Find("#" + sel[i+1:])
+			id := sel[i+1:]
+			found := root.Find("#" + id)
+			// A qualified element ID may contain literal colons. Retain
+			// successful legacy selectors before trying the literal form.
+			if found.Length() == 0 && qualifiedHTMLID.MatchString(id) {
+				return root.Find("#" + strings.ReplaceAll(id, ":", `\:`))
+			}
+			if found.Length() == 0 && dottedHTMLID.MatchString(id) {
+				return root.Find("#" + strings.ReplaceAll(id, ".", `\.`))
+			}
+			return found
 		case "text":
 			return root.Find(":contains(" + sel[i+1:] + ")")
 		}
@@ -170,18 +254,20 @@ func findBySelector(root *goquery.Selection, sel string) *goquery.Selection {
 }
 
 var (
-	bareIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
-	htmlTags  = map[string]bool{
+	bareIdent       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+	dottedHTMLID    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)+$`)
+	qualifiedHTMLID = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(?::[A-Za-z0-9_-]+)+$`)
+	htmlTags        = map[string]bool{
 		"a": true, "abbr": true, "article": true, "aside": true, "b": true, "big": true,
 		"blockquote": true, "body": true, "br": true, "button": true, "center": true,
 		"code": true, "dd": true, "div": true, "dl": true, "dt": true, "em": true,
 		"figure": true, "font": true, "footer": true, "form": true, "h1": true, "h2": true,
 		"h3": true, "h4": true, "h5": true, "h6": true, "head": true, "header": true,
 		"hr": true, "html": true, "i": true, "iframe": true, "img": true, "input": true,
-		"label": true, "li": true, "main": true, "nav": true, "ol": true, "option": true,
+		"label": true, "li": true, "main": true, "mark": true, "nav": true, "ol": true, "option": true,
 		"p": true, "pre": true, "s": true, "section": true, "select": true, "small": true,
-		"span": true, "strong": true, "sub": true, "sup": true, "table": true, "tbody": true,
-		"td": true, "textarea": true, "tfoot": true, "th": true, "thead": true, "title": true,
+		"span": true, "strong": true, "sub": true, "summary": true, "sup": true, "table": true, "tbody": true,
+		"td": true, "textarea": true, "tfoot": true, "th": true, "thead": true, "time": true, "title": true,
 		"tr": true, "u": true, "ul": true,
 	}
 )
@@ -191,35 +277,57 @@ func getResultLast(sel *goquery.Selection, getter string) []string {
 	switch getter {
 	case "text":
 		var out []string
-		sel.Each(func(_ int, s *goquery.Selection) {
-			if t := s.Text(); t != "" {
-				out = append(out, t)
+		for i, node := range sel.Nodes {
+			var text string
+			if child := node.FirstChild; node.Type == html.ElementNode &&
+				child != nil && child.Type == html.TextNode && child.NextSibling == nil && child.FirstChild == nil {
+				text = child.Data
+			} else {
+				one := goquery.Selection{Nodes: sel.Nodes[i : i+1]}
+				text = one.Text()
 			}
-		})
+			if text != "" {
+				out = append(out, text)
+			}
+		}
 		return out
 	case "textNodes":
 		var out []string
-		sel.Each(func(_ int, s *goquery.Selection) {
-			var parts []string
-			s.Contents().Each(func(_ int, n *goquery.Selection) {
-				if node := n.Get(0); node != nil && node.Type == html.TextNode {
-					if t := strings.TrimSpace(node.Data); t != "" {
-						parts = append(parts, t)
-					}
+		for _, parent := range sel.Nodes {
+			var first string
+			var b strings.Builder
+			for child := parent.FirstChild; child != nil; child = child.NextSibling {
+				if child.Type != html.TextNode {
+					continue
 				}
-			})
-			if len(parts) > 0 {
-				out = append(out, strings.Join(parts, "\n"))
+				text := strings.TrimSpace(child.Data)
+				if text == "" {
+					continue
+				}
+				if first == "" {
+					first = text
+					continue
+				}
+				if b.Len() == 0 {
+					b.WriteString(first)
+				}
+				b.WriteByte('\n')
+				b.WriteString(text)
 			}
-		})
+			if b.Len() > 0 {
+				out = append(out, b.String())
+			} else if first != "" {
+				out = append(out, first)
+			}
+		}
 		return out
 	case "ownText":
 		var out []string
-		sel.Each(func(_ int, s *goquery.Selection) {
-			if t := ownText(s); t != "" {
-				out = append(out, t)
+		for _, parent := range sel.Nodes {
+			if text := ownText(parent); text != "" {
+				out = append(out, text)
 			}
-		})
+		}
 		return out
 	case "html":
 		sel = sel.Clone()
@@ -243,7 +351,7 @@ func getResultLast(sel *goquery.Selection, getter string) []string {
 		var out []string
 		seen := map[string]bool{}
 		sel.Each(func(_ int, s *goquery.Selection) {
-			if v, ok := s.Attr(getter); ok && v != "" && !seen[v] {
+			if v, ok := cssHTMLAttribute(s, getter); ok && v != "" && !seen[v] {
 				seen[v] = true
 				out = append(out, v)
 			}
@@ -252,25 +360,65 @@ func getResultLast(sel *goquery.Selection, getter string) []string {
 	}
 }
 
-// ownText 返回元素的直接文本节点内容。
-func ownText(s *goquery.Selection) string {
-	var b strings.Builder
-	s.Contents().Each(func(_ int, n *goquery.Selection) {
-		if node := n.Get(0); node != nil && node.Type == html.TextNode {
-			b.WriteString(node.Data)
+// CSS field getters honor the same HTML case rules as direct node attributes.
+func cssHTMLAttribute(s *goquery.Selection, key string) (string, bool) {
+	if v, ok := s.Attr(key); ok {
+		return v, true
+	}
+	node := s.Get(0)
+	if node.Namespace != "" || node.Type != html.ElementNode {
+		return "", false
+	}
+	var hasUpper bool
+	for i := 0; i < len(key); i++ {
+		if key[i] > 127 {
+			return "", false
 		}
-	})
+		if key[i] >= 'A' && key[i] <= 'Z' {
+			hasUpper = true
+		}
+	}
+	if !hasUpper {
+		return "", false
+	}
+	lower := strings.ToLower(key)
+	for _, attr := range node.Attr {
+		if attr.Namespace == "" && attr.Key == lower {
+			return attr.Val, true
+		}
+	}
+	return "", false
+}
+
+// ownText 返回元素的直接文本节点内容。
+func ownText(parent *html.Node) string {
+	var b strings.Builder
+	for child := parent.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.TextNode {
+			b.WriteString(child.Data)
+		}
+	}
 	return strings.TrimSpace(b.String())
 }
 
 // combine 按操作符合并多段结果：|| 首个非空（已 break）、%% 交错、&& 顺序追加。
-func combine(results [][]string, op string) []string {
+func combine[T any](results [][]T, op string) []T {
 	if len(results) == 0 {
-		return []string{}
+		return []T{}
 	}
 	if op == "%%" {
-		out := make([]string, 0)
-		for i := 0; i < len(results[0]); i++ {
+		n := len(results[0])
+		capHint := 0
+		for _, r := range results {
+			m := min(n, len(r))
+			if m > int(^uint(0)>>1)-capHint {
+				capHint = 0 // Keep append growth if total capacity cannot be expressed.
+				break
+			}
+			capHint += m
+		}
+		out := make([]T, 0, capHint)
+		for i := 0; i < n; i++ {
 			for _, r := range results {
 				if i < len(r) {
 					out = append(out, r[i])
@@ -279,9 +427,9 @@ func combine(results [][]string, op string) []string {
 		}
 		return out
 	}
-	out := make([]string, 0)
-	for _, r := range results {
-		out = append(out, r...)
+	// Sequential combination can allocate once, including for many segments.
+	if out := slices.Concat(results...); out != nil {
+		return out
 	}
-	return out
+	return []T{}
 }

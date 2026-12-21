@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"sort"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,10 +22,7 @@ const chapterColumns = `c.id, c.book_id, c.source_id, c.chapter_index, c.sort_or
 
 func scanChapter(row pgx.Row) (*Chapter, error) {
 	var c Chapter
-	err := row.Scan(
-		&c.ID, &c.BookID, &c.SourceID, &c.ChapterIndex, &c.SortOrder, &c.Title, &c.NormalizedTitle,
-		&c.URL, &c.URLHash, &c.IsVolume, &c.IsVIP, &c.WordCount, &c.PublishedAt, &c.CreatedAt, &c.UpdatedAt,
-	)
+	err := row.Scan(chapterScanTargets(&c)...)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil, ErrNotFound
@@ -32,6 +30,13 @@ func scanChapter(row pgx.Row) (*Chapter, error) {
 		return nil, err
 	}
 	return &c, nil
+}
+
+func chapterScanTargets(c *Chapter) []any {
+	return []any{
+		&c.ID, &c.BookID, &c.SourceID, &c.ChapterIndex, &c.SortOrder, &c.Title, &c.NormalizedTitle,
+		&c.URL, &c.URLHash, &c.IsVolume, &c.IsVIP, &c.WordCount, &c.PublishedAt, &c.CreatedAt, &c.UpdatedAt,
+	}
 }
 
 // ReplaceTOC 在同一事务内先删后批量插入目录（每片 500 行），返回可读章节数
@@ -48,9 +53,15 @@ func (r *ChapterRepository) ReplaceTOC(ctx context.Context, q Querier, userID, b
 	ordered := make([]Chapter, len(chapters))
 	copy(ordered, chapters)
 	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].SortOrder < ordered[j].SortOrder })
+	// Each plain INSERT either writes its entire batch or returns an error.
+	// Count readable rows during preparation; the final result needs no rescan.
+	total := 0
 	for i := range ordered {
 		ordered[i].BookID = bookID
 		ordered[i].SourceID = sourceID
+		if ordered[i].ChapterIndex != nil {
+			total++
+		}
 	}
 
 	const batchSize = 500
@@ -64,13 +75,6 @@ func (r *ChapterRepository) ReplaceTOC(ctx context.Context, q Querier, userID, b
 		}
 	}
 
-	var total int
-	if err := q.QueryRow(ctx, `SELECT count(*) FROM chapters c
-		JOIN books b ON b.id = c.book_id AND b.user_id = $1
-		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL`,
-		userID, bookID, sourceID).Scan(&total); err != nil {
-		return 0, err
-	}
 	return total, nil
 }
 
@@ -157,6 +161,16 @@ func (r *ChapterRepository) CountReadable(ctx context.Context, q Querier, userID
 	return n, err
 }
 
+// HasReadable stops at the first readable row when the caller needs no count.
+func (r *ChapterRepository) HasReadable(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM chapters c
+  JOIN books b ON b.id = c.book_id AND b.user_id = $1
+  WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL)`,
+		userID, bookID, sourceID).Scan(&exists)
+	return exists, err
+}
+
 // TOCChapter 是目录行 + 单章覆盖关联（override 通过 chapter_index 关联）。
 type TOCChapter struct {
 	Chapter
@@ -169,9 +183,25 @@ type TOCChapter struct {
 
 // ListWithOverrides 读取某源完整目录（按 sort_order 升序）并 LEFT JOIN
 // chapter_source_overrides 与 book_sources，供 ChapterList 组装覆盖字段。
-// 覆盖按 (book_id, chapter_index) 关联；卷名行 chapter_index 为 NULL 不参与关联。
+// 仅活跃源目录按 (book_id, chapter_index) 关联覆盖；卷名行 chapter_index 为 NULL 不参与关联。
 func (r *ChapterRepository) ListWithOverrides(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) ([]*TOCChapter, error) {
-	rows, err := q.Query(ctx, `SELECT `+chapterColumns+`,
+	items, _, err := r.ListWithOverridesAndRefreshTime(ctx, q, userID, bookID, sourceID)
+	return items, err
+}
+
+// ListWithOverridesAndRefreshTime keeps the directory and its freshness marker
+// in one read snapshot. Match GetBySourceID's active-first mapping precedence.
+func (r *ChapterRepository) ListWithOverridesAndRefreshTime(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) ([]*TOCChapter, *time.Time, error) {
+	rows, err := q.Query(ctx, `SELECT stamp.last_synced_at, toc.*
+		FROM (SELECT (
+			SELECT m.last_synced_at FROM book_source_mappings m
+			JOIN books b ON b.id = m.book_id AND b.user_id = $1
+			WHERE m.book_id = $2 AND m.source_id = $3
+			ORDER BY (m.sync_status = 'active') DESC, m.updated_at DESC
+			LIMIT 1
+		) AS last_synced_at) stamp
+		LEFT JOIN LATERAL (
+		SELECT `+chapterColumns+`,
 			(o.id IS NOT NULL) AS is_overridden,
 			o.status,
 			o.source_id,
@@ -181,43 +211,52 @@ func (r *ChapterRepository) ListWithOverrides(ctx context.Context, q Querier, us
 		JOIN books b ON b.id = c.book_id AND b.user_id = $1
 		LEFT JOIN chapter_source_overrides o
 			ON o.book_id = c.book_id AND o.chapter_index = c.chapter_index AND o.user_id = $1
+			AND c.source_id = b.active_source_id
 		LEFT JOIN book_sources s ON s.id = o.source_id AND s.user_id = $1
 		WHERE c.book_id = $2 AND c.source_id = $3
-		ORDER BY c.sort_order`, userID, bookID, sourceID)
+		) toc ON TRUE
+		ORDER BY toc.sort_order`, userID, bookID, sourceID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 
 	out := make([]*TOCChapter, 0, 256)
+	var refreshedAt *time.Time
 	for rows.Next() {
 		var row TOCChapter
-		var overrideStatus *string
-		err := rows.Scan(
-			&row.ID, &row.BookID, &row.SourceID, &row.ChapterIndex, &row.SortOrder, &row.Title, &row.NormalizedTitle,
-			&row.URL, &row.URLHash, &row.IsVolume, &row.IsVIP, &row.WordCount, &row.PublishedAt, &row.CreatedAt, &row.UpdatedAt,
-			&row.IsOverridden, &overrideStatus, &row.OverrideSourceID, &row.OverrideURL, &row.OverrideSourceName,
-		)
-		if err != nil {
-			return nil, err
+		targets := append([]any{&refreshedAt}, chapterScanTargets(&row.Chapter)...)
+		targets = append(targets, &row.IsOverridden, &row.OverrideStatus,
+			&row.OverrideSourceID, &row.OverrideURL, &row.OverrideSourceName)
+		// A TOC with no rows still carries the possibly null mapping timestamp.
+		hasChapter := rows.RawValues()[1] != nil
+		if !hasChapter {
+			clear(targets[1:])
 		}
-		row.OverrideStatus = overrideStatus
-		out = append(out, &row)
+		if err := rows.Scan(targets...); err != nil {
+			return nil, nil, err
+		}
+		if hasChapter {
+			out = append(out, &row)
+		}
 	}
-	return out, rows.Err()
+	return out, refreshedAt, rows.Err()
 }
+
+const readableChapterScope = ` FROM chapters c
+		JOIN books b ON b.id = c.book_id AND b.user_id = $1
+		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL`
+
+const readableChapterRange = readableChapterScope + `
+		  AND ($4::int IS NULL OR c.chapter_index >= $4)
+		  AND ($5::int IS NULL OR c.chapter_index <= $5)`
 
 // ListByBookSourceRange 读取可读章节（chapter_index 非空），可选 [from, to] 区间过滤。
 // from/to 为 nil 时表示不限。结果按 chapter_index 升序。
 func (r *ChapterRepository) ListByBookSourceRange(
 	ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, from, to *int,
 ) ([]*Chapter, error) {
-	rows, err := q.Query(ctx, `SELECT `+chapterColumns+`
-		FROM chapters c
-		JOIN books b ON b.id = c.book_id AND b.user_id = $1
-		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL
-		  AND ($4::int IS NULL OR c.chapter_index >= $4)
-		  AND ($5::int IS NULL OR c.chapter_index <= $5)
+	rows, err := q.Query(ctx, `SELECT `+chapterColumns+readableChapterRange+`
 		ORDER BY c.chapter_index`, userID, bookID, sourceID, from, to)
 	if err != nil {
 		return nil, err
@@ -232,6 +271,42 @@ func (r *ChapterRepository) ListByBookSourceRange(
 		out = append(out, ch)
 	}
 	return out, rows.Err()
+}
+
+// ListByBookSourceRangeWithLastIndex reads the requested chapters and the
+// catalogue's last readable index in one statement snapshot. The left join
+// keeps the index available even when no chapter falls inside the range.
+func (r *ChapterRepository) ListByBookSourceRangeWithLastIndex(
+	ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, from *int, to int,
+) ([]*Chapter, int32, error) {
+	rows, err := q.Query(ctx, `SELECT last.index, requested.*
+		FROM (SELECT COALESCE((SELECT c.chapter_index`+readableChapterScope+`
+		ORDER BY c.chapter_index DESC LIMIT 1), -1) AS index) last
+		LEFT JOIN (SELECT `+chapterColumns+readableChapterRange+`) requested ON true
+		ORDER BY requested.chapter_index`, userID, bookID, sourceID, from, to)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	var last int32
+	chapters := make([]*Chapter, 0, 64)
+	for rows.Next() {
+		var chapter Chapter
+		targets := append([]any{&last}, chapterScanTargets(&chapter)...)
+		// The first chapter column is its non-null primary key.
+		hasChapter := rows.RawValues()[1] != nil
+		if !hasChapter {
+			clear(targets[1:])
+		}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, 0, err
+		}
+		if hasChapter {
+			chapters = append(chapters, &chapter)
+		}
+	}
+	return chapters, last, rows.Err()
 }
 
 // GetByID 按章节自增 ID 读取章节，且强制限定为 book 的活跃源。
@@ -261,6 +336,30 @@ func (r *ChapterRepository) NeighborIndexes(ctx context.Context, q Querier, user
 		return nil, nil, err
 	}
 	return p, n, nil
+}
+
+// NeighborIndexesAndNextReadableURL reads both existing navigation facts in
+// one statement for a paginated body cache hit on the active source.
+func (r *ChapterRepository) NeighborIndexesAndNextReadableURL(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, curIndex int32, currentURL string) (prev, next *int32, nextURL string, err error) {
+	err = q.QueryRow(ctx, `SELECT
+		(SELECT c.chapter_index FROM chapters c
+		 JOIN books b ON b.id = c.book_id AND b.user_id = $1
+		 WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index < $4
+		 ORDER BY c.chapter_index DESC LIMIT 1),
+		(SELECT c.chapter_index FROM chapters c
+		 JOIN books b ON b.id = c.book_id AND b.user_id = $1
+		 WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index > $4
+		 ORDER BY c.chapter_index ASC LIMIT 1),
+		COALESCE((SELECT c.url FROM chapters c
+		 JOIN books b ON b.id = c.book_id AND b.user_id = $1
+		 WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index > (
+			SELECT cur.chapter_index FROM chapters cur
+			WHERE cur.book_id = $2 AND cur.source_id = $3 AND cur.url = $5 AND cur.chapter_index IS NOT NULL
+			ORDER BY cur.chapter_index LIMIT 1
+		 )
+		 ORDER BY c.chapter_index ASC LIMIT 1), '')`,
+		userID, bookID, sourceID, curIndex, currentURL).Scan(&prev, &next, &nextURL)
+	return
 }
 
 // NextReadableURL 返回同一书源中下一可读章节的地址。

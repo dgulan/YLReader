@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yreader/backend/internal/repository"
@@ -61,7 +63,10 @@ func (s *MappingService) Switch(ctx context.Context, userID, bookID, sourceID uu
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	return s.switchInTx(ctx, tx, userID, bookID, sourceID, bookURL, dryRun)
+}
 
+func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, bookID, sourceID uuid.UUID, bookURL *string, dryRun bool) (*SwitchSourceResult, error) {
 	if err := s.books.Lock(ctx, tx, userID, bookID); err != nil {
 		return nil, err
 	}
@@ -83,11 +88,14 @@ func (s *MappingService) Switch(ctx context.Context, userID, bookID, sourceID uu
 	if !src.Enabled {
 		return nil, fmt.Errorf("%w: target source disabled", repository.ErrInvalidArgument)
 	}
+	if src.BookSourceType == 3 {
+		return nil, fmt.Errorf("%w: local source cannot be used for online books", repository.ErrInvalidArgument)
+	}
 
 	target := ""
 	if bookURL != nil && strings.TrimSpace(*bookURL) != "" {
 		target = strings.TrimSpace(*bookURL)
-		if verr := validateHTTPURL(target); verr != nil {
+		if verr := ValidateSourceURL(target); verr != nil {
 			return nil, verr
 		}
 	} else {
@@ -135,12 +143,26 @@ func (s *MappingService) Switch(ctx context.Context, userID, bookID, sourceID uu
 		if exists {
 			err = s.progress.Update(ctx, tx, prog, expected)
 		} else {
+			prog.ClientUpdatedAt = time.Now().UTC()
 			err = s.progress.InsertInitial(ctx, tx, prog)
 		}
 		if err != nil {
 			return nil, err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE books SET total_chapters=$3 WHERE user_id=$1 AND id=$2`, userID, bookID, total); err != nil {
+		if book.ActiveSourceID == nil || *book.ActiveSourceID != sourceID {
+			// Cross-source switch changes the directory behind the book summary.
+			// Use the last readable row from the new source, never the old date.
+			_, err = tx.Exec(ctx, `UPDATE books SET total_chapters=$3,
+				(latest_chapter_title, latest_chapter_at) = (
+					SELECT title, published_at FROM chapters
+					WHERE book_id=$2 AND source_id=$4 AND chapter_index IS NOT NULL
+					ORDER BY chapter_index DESC LIMIT 1
+				)
+				WHERE user_id=$1 AND id=$2`, userID, bookID, total, sourceID)
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE books SET total_chapters=$3 WHERE user_id=$1 AND id=$2`, userID, bookID, total)
+		}
+		if err != nil {
 			return nil, err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE book_source_mappings SET last_synced_at=now() WHERE book_id=$1 AND source_id=$2 AND book_url=$3`, bookID, sourceID, target); err != nil {
@@ -159,9 +181,6 @@ func (s *MappingService) Switch(ctx context.Context, userID, bookID, sourceID uu
 
 // List 返回某本书的全部多源绑定（按 created_at 升序；无绑定返回空切片）。
 func (s *MappingService) List(ctx context.Context, userID, bookID uuid.UUID) ([]*repository.BookSourceMapping, error) {
-	if _, err := s.books.Get(ctx, s.pool, userID, bookID); err != nil {
-		return nil, err
-	}
 	return s.mappings.ListByBook(ctx, s.pool, userID, bookID)
 }
 
@@ -171,6 +190,9 @@ func (s *MappingService) Add(ctx context.Context, userID, bookID, sourceID uuid.
 	book, err := s.books.Get(ctx, s.pool, userID, bookID)
 	if err != nil {
 		return nil, err
+	}
+	if book.BookType == repository.BookTypeLocal {
+		return nil, fmt.Errorf("%w: local books cannot use alternate source mappings", repository.ErrInvalidArgument)
 	}
 	src, err := s.sources.Get(ctx, s.pool, userID, sourceID)
 	if err != nil {
@@ -182,8 +204,11 @@ func (s *MappingService) Add(ctx context.Context, userID, bookID, sourceID uuid.
 	if !src.Enabled {
 		return nil, fmt.Errorf("%w: source disabled", ErrUnprocessable)
 	}
+	if src.BookSourceType == 3 {
+		return nil, fmt.Errorf("%w: local source cannot be used for online books", ErrUnprocessable)
+	}
 	u := strings.TrimSpace(bookURL)
-	if verr := validateHTTPURL(u); verr != nil {
+	if verr := ValidateSourceURL(u); verr != nil {
 		return nil, verr
 	}
 	if tocURL != nil {
@@ -207,21 +232,36 @@ func (s *MappingService) Add(ctx context.Context, userID, bookID, sourceID uuid.
 	if err := s.mappings.Insert(ctx, s.pool, userID, m); err != nil {
 		return nil, err
 	}
+	// The reader uses this newly created mapping before reloading the list.
+	m.SourceName = &src.BookSourceName
+	m.SourceURL = &src.BookSourceURL
 	return m, nil
 }
 
 // Delete 删除一条备用源绑定；删除当前活跃源绑定 → ErrMappingActive(409)。
 func (s *MappingService) Delete(ctx context.Context, userID, bookID, mappingID uuid.UUID) error {
-	book, err := s.books.Get(ctx, s.pool, userID, bookID)
-	if err != nil {
-		return err
-	}
-	m, err := s.mappings.GetByID(ctx, s.pool, userID, bookID, mappingID)
-	if err != nil {
-		return err
-	}
-	if book.ActiveSourceID != nil && m.SourceID == *book.ActiveSourceID {
-		return fmt.Errorf("%w: cannot delete active source mapping", ErrMappingActive)
-	}
-	return s.mappings.DeleteByID(ctx, s.pool, userID, bookID, mappingID)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.books.Lock(ctx, tx, userID, bookID); err != nil {
+			return err
+		}
+		book, err := s.books.Get(ctx, tx, userID, bookID)
+		if err != nil {
+			return err
+		}
+		m, err := s.mappings.GetByID(ctx, tx, userID, bookID, mappingID)
+		if err != nil {
+			return err
+		}
+		if book.ActiveSourceID != nil && m.SourceID == *book.ActiveSourceID {
+			return fmt.Errorf("%w: cannot delete active source mapping", ErrMappingActive)
+		}
+		if err := s.mappings.DeleteByID(ctx, tx, userID, bookID, mappingID); err != nil {
+			return err
+		}
+		// An inconsistent historical active mapping is not a standby directory.
+		if m.SyncStatus == repository.MappingStatusActive {
+			return nil
+		}
+		return s.mappings.DeleteUnmappedChapters(ctx, tx, userID, bookID, m.SourceID)
+	})
 }

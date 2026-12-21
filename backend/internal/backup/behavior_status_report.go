@@ -6,11 +6,12 @@ import (
 )
 
 type boundBehaviorStatusRead struct {
-	control diagnosticSnapshot
-	bound   optionalBoundReviewRead
-	reg     handoverRegistration
-	hasReg  bool
-	tokens  [3]string
+	control       diagnosticSnapshot
+	bound         optionalBoundReviewRead
+	reg           handoverRegistration
+	hasReg        bool
+	boundObserved bool
+	tokens        [3]string
 }
 
 func readBoundBehaviorStatusSnapshot(ctx context.Context, r RestoreRecordReader, id string) (boundBehaviorStatusRead, error) {
@@ -24,6 +25,7 @@ func readBoundBehaviorStatusSnapshot(ctx context.Context, r RestoreRecordReader,
 	if e != nil {
 		return out, e
 	}
+	out.boundObserved = true
 	out.bound = bound
 	out.tokens[0] = bound.sha
 	regKey, _ := registrationKey(id)
@@ -54,6 +56,12 @@ func attachBoundReviewToBehaviorDiagnostic(
 	if out == nil {
 		return
 	}
+	defer func() {
+		out.CountsObserved = ledgerErr == nil && out.Status != "changed"
+		if !out.CountsObserved {
+			out.Dispatches, out.Known, out.LogoutClaims = 0, 0, 0
+		}
+	}()
 	if out.Status == "changed" {
 		out.BoundReview = defaultBoundReviewDiagnostic("changed", "records_changed")
 		return
@@ -66,14 +74,21 @@ func attachBoundReviewToBehaviorDiagnostic(
 		out.BoundReview = defaultBoundReviewDiagnostic("unavailable", "records_unavailable")
 		return
 	}
-	first, e := readBoundBehaviorStatusSnapshot(ctx, r, id)
-	if e != nil {
+	first, firstErr := readBoundBehaviorStatusSnapshot(ctx, r, id)
+	if firstErr != nil && (!first.boundObserved || ctx.Err() != nil) {
 		out.BoundReview = defaultBoundReviewDiagnostic("unavailable", "bound_review_unavailable")
 		return
 	}
-	second, e := readBoundBehaviorStatusSnapshot(ctx, r, id)
-	if e != nil {
+	second, secondErr := readBoundBehaviorStatusSnapshot(ctx, r, id)
+	if firstErr != nil || secondErr != nil {
 		out.BoundReview = defaultBoundReviewDiagnostic("unavailable", "bound_review_unavailable")
+		// A registration failure still blocks the original decision. It does
+		// not erase a stable report observation made before registration.
+		if ctx.Err() == nil && first.boundObserved && second.boundObserved &&
+			first.control.tokens == second.control.tokens &&
+			first.bound.present == second.bound.present && first.bound.sha == second.bound.sha {
+			out.BoundReview.PresenceObservation = observedBoundReviewPresence(second.bound.present)
+		}
 		return
 	}
 	if first.control.tokens != second.control.tokens || first.tokens != second.tokens || first.bound.present != second.bound.present || first.hasReg != second.hasReg || (ledgerErr == nil && second.control.tokens != snap.base.control.tokens) {
@@ -84,6 +99,7 @@ func attachBoundReviewToBehaviorDiagnostic(
 	}
 	if !coherentBehaviorControl(second.control, id) {
 		out.BoundReview = defaultBoundReviewDiagnostic("inconsistent", "control_binding_mismatch")
+		out.BoundReview.PresenceObservation = observedBoundReviewPresence(second.bound.present)
 		if second.bound.present {
 			out.BoundReview.Present = true
 		}

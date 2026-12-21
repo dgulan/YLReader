@@ -270,7 +270,7 @@ type Book struct {
 	CreatedAt      time.Time           `json:"created_at"`
 	CustomCoverUrl *string             `json:"custom_cover_url"`
 
-	// FileHash 本地书籍文件 SHA-256（十六进制，在线书为 null）
+	// FileHash 本地书详情返回持久文件的十六进制 SHA-256。本地书架项可为 null，在线书为 null。
 	FileHash           *string            `json:"file_hash"`
 	Id                 openapi_types.UUID `json:"id"`
 	Intro              *string            `json:"intro"`
@@ -280,13 +280,15 @@ type Book struct {
 	LatestChapterTitle *string            `json:"latest_chapter_title"`
 	Name               string             `json:"name"`
 
-	// NeedsSource active_source_id 为空（书源被删）时为 true，前端提示换源
+	// NeedsSource 书架列表派生字段。仅在线书的 active_source_id 为 null 时是 true；不表示书源被禁用或不可用。详情可省略。
 	NeedsSource      *bool   `json:"needs_source,omitempty"`
 	NormalizedAuthor *string `json:"normalized_author,omitempty"`
 	NormalizedName   *string `json:"normalized_name,omitempty"`
 
-	// OverrideCount 当前生效(status=active)的章节级源覆盖数量
-	OverrideCount *int       `json:"override_count,omitempty"`
+	// OverrideCount 书架列表派生的当前生效章节覆盖数量，详情可省略。
+	OverrideCount *int `json:"override_count,omitempty"`
+
+	// Progress 无持久阅读进度时，书架列表返回 null，详情返回初始进度对象。
 	Progress      *Progress  `json:"progress"`
 	Status        BookStatus `json:"status"`
 	TotalChapters int        `json:"total_chapters"`
@@ -561,9 +563,11 @@ type ImportRequest struct {
 	// ConflictMode 默认 skip。显式指定时优先于旧 overwrite 字段。
 	ConflictMode *ImportRequestConflictMode `json:"conflict_mode,omitempty"`
 
-	// Data JSON 文本（对象数组或单对象）；上限 32 MiB / 5000 条
-	Data      string                  `json:"data"`
-	DryRun    *bool                   `json:"dry_run,omitempty"`
+	// Data JSON 文本（对象数组或兼容单对象）；上限 32 MiB / 5000 条。 有效空数组 []（含 JSON 空白）作为 200 零写入空操作； 内层有效 JSON 值 null（含合法 JSON 首尾空白）、空字符串或非法 JSON 返回 400 validation_error。
+	Data   string `json:"data"`
+	DryRun *bool  `json:"dry_run,omitempty"`
+
+	// Format legado_json 和兼容别名 yreader_export 使用相同的书源 JSON 输入与解析规则。
 	Format    ImportRequestFormat     `json:"format"`
 	Overwrite *ImportRequestOverwrite `json:"overwrite,omitempty"`
 }
@@ -571,7 +575,7 @@ type ImportRequest struct {
 // ImportRequestConflictMode 默认 skip。显式指定时优先于旧 overwrite 字段。
 type ImportRequestConflictMode string
 
-// ImportRequestFormat defines model for ImportRequest.Format.
+// ImportRequestFormat legado_json 和兼容别名 yreader_export 使用相同的书源 JSON 输入与解析规则。
 type ImportRequestFormat string
 
 // ImportRequestOverwrite defines model for ImportRequest.Overwrite.
@@ -722,11 +726,15 @@ type ReplaceRuleScope string
 
 // ReplaceRuleCreate defines model for ReplaceRuleCreate.
 type ReplaceRuleCreate struct {
-	GroupName   *string                 `json:"group_name,omitempty"`
-	IsEnabled   *bool                   `json:"is_enabled,omitempty"`
-	Name        string                  `json:"name"`
-	OrderIndex  *int                    `json:"order_index,omitempty"`
-	Pattern     string                  `json:"pattern"`
+	GroupName  *string `json:"group_name,omitempty"`
+	IsEnabled  *bool   `json:"is_enabled,omitempty"`
+	Name       string  `json:"name"`
+	OrderIndex *int    `json:"order_index,omitempty"`
+
+	// Pattern 正则匹配表达式（不可为空）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
+	Pattern string `json:"pattern"`
+
+	// Replacement 替换文本（允许空字符串，表示删除匹配内容）。创建或更新时，省略或 null 都按空字符串处理。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
 	Replacement *string                 `json:"replacement,omitempty"`
 	Scope       *ReplaceRuleCreateScope `json:"scope,omitempty"`
 }
@@ -736,11 +744,15 @@ type ReplaceRuleCreateScope string
 
 // ReplaceRuleUpdate defines model for ReplaceRuleUpdate.
 type ReplaceRuleUpdate struct {
-	GroupName   *string                 `json:"group_name,omitempty"`
-	IsEnabled   *bool                   `json:"is_enabled,omitempty"`
-	Name        string                  `json:"name"`
-	OrderIndex  *int                    `json:"order_index,omitempty"`
-	Pattern     string                  `json:"pattern"`
+	GroupName  *string `json:"group_name,omitempty"`
+	IsEnabled  *bool   `json:"is_enabled,omitempty"`
+	Name       string  `json:"name"`
+	OrderIndex *int    `json:"order_index,omitempty"`
+
+	// Pattern 正则匹配表达式（不可为空）。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
+	Pattern string `json:"pattern"`
+
+	// Replacement 替换文本（允许空字符串，表示删除匹配内容）。创建或更新时，省略或 null 都按空字符串处理。实际长度上限为 1024 UTF-8 bytes（独立计量，非字符或 UTF-16 长度）， 由服务端最终校验；maxLength 1024 仅为 OpenAPI 字符数必要上界，超限时返回 400 validation_error。
 	Replacement *string                 `json:"replacement,omitempty"`
 	Scope       *ReplaceRuleUpdateScope `json:"scope,omitempty"`
 }
@@ -894,7 +906,7 @@ type SourceCreate struct {
 	BookSourceGroup *string `json:"book_source_group,omitempty"`
 	BookSourceName  string  `json:"book_source_name"`
 
-	// BookSourceType 0=HTML,1=JSON,2=CSS,3=本地书库（虚拟源）
+	// BookSourceType 0=HTML,1=JSON,2=CSS；省略或 null 时按 0 处理。
 	BookSourceType *int                    `json:"book_source_type,omitempty"`
 	BookSourceUrl  string                  `json:"book_source_url"`
 	Charset        *string                 `json:"charset"`
@@ -936,7 +948,7 @@ type SourceUpdate struct {
 	BookSourceGroup *string `json:"book_source_group,omitempty"`
 	BookSourceName  *string `json:"book_source_name,omitempty"`
 
-	// BookSourceType 0=HTML,1=JSON,2=CSS,3=本地书库（虚拟源）
+	// BookSourceType 0=HTML,1=JSON,2=CSS；省略或 null 时保留现有类型。
 	BookSourceType *int                    `json:"book_source_type,omitempty"`
 	BookSourceUrl  *string                 `json:"book_source_url,omitempty"`
 	Charset        *string                 `json:"charset"`
@@ -1144,7 +1156,7 @@ type SearchBooksParams struct {
 	// Scan 为 NDJSON 增加逐源探测进度，普通 JSON 响应忽略此参数。
 	Scan *bool `form:"scan,omitempty" json:"scan,omitempty"`
 
-	// SourceIds 省略则使用用户全部启用且可搜索的书源；显式传入时最多 20 个
+	// SourceIds 省略则使用当前账号全部启用且可搜索的在线书源，不受显式选源上限限制；显式传入 UUID 列表，重复 UUID 忽略，去重后最多 200 个（超出返回 400，不截断）。无效 UUID 或空的 source_ids= 返回 400。
 	SourceIds *[]openapi_types.UUID `form:"source_ids,omitempty" json:"source_ids,omitempty"`
 	Page      *Page                 `form:"page,omitempty" json:"page,omitempty"`
 	PageSize  *PageSize             `form:"page_size,omitempty" json:"page_size,omitempty"`
@@ -1155,7 +1167,7 @@ type ListSourcesParams struct {
 	Page     *Page     `form:"page,omitempty" json:"page,omitempty"`
 	PageSize *PageSize `form:"page_size,omitempty" json:"page_size,omitempty"`
 
-	// Q 名称/URL 模糊搜索（走 trigram，禁止匹配 rules JSON 内部）
+	// Q 名称按不区分大小写的 SQL 模式做包含匹配。百分号和下划线为通配符，反斜杠参与模式转义，具体效果由后续字符和拼接后的模式决定。 以小写 http:// 或 https:// 开头的查询也执行区分大小写的 URL 前缀模式匹配。匹配限书源名称和 URL。
 	Q       *string                `form:"q,omitempty" json:"q,omitempty"`
 	Group   *string                `form:"group,omitempty" json:"group,omitempty"`
 	Enabled *bool                  `form:"enabled,omitempty" json:"enabled,omitempty"`

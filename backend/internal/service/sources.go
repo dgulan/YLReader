@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,7 +17,7 @@ import (
 
 const (
 	maxRemoteSourceURLBytes     = 2048
-	maxRemoteSourcePayloadBytes = 32 << 20
+	maxRemoteSourcePayloadBytes = fetcher.SourceImportMaxBodyBytes
 )
 
 // ErrImportPayloadTooLarge 表示远程书源响应体超出 32 MiB 上限。
@@ -65,6 +66,9 @@ func (s *SourceService) FetchSourcesFromURL(ctx context.Context, rawURL string) 
 		return "", fmt.Errorf("%w: remote fetcher unavailable", fetcher.ErrUpstreamError)
 	}
 	resp, err := s.ft.Get(ctx, trimmed, nil)
+	if errors.Is(err, fetcher.ErrSourceImportTooLarge) {
+		return "", ErrImportPayloadTooLarge
+	}
 	if err != nil {
 		return "", err
 	}
@@ -93,6 +97,9 @@ func (s *SourceService) Get(ctx context.Context, userID, id uuid.UUID) (*reposit
 
 // Create 新建书源（src.UserID 必须已设置）。
 func (s *SourceService) Create(ctx context.Context, userID uuid.UUID, src *repository.BookSource) error {
+	if err := validateSourceWrite(src); err != nil {
+		return err
+	}
 	src.UserID = userID
 	// v1.4（ADR-010）：AAD = user_id|source_id，因此 id 必须在加密前确定。
 	// Service 显式预生成，Repository.Create 会保留该 id（不再依赖 DB DEFAULT）。
@@ -104,13 +111,41 @@ func (s *SourceService) Create(ctx context.Context, userID uuid.UUID, src *repos
 
 // Update 乐观锁更新书源（src.UserID 必须已设置）。
 func (s *SourceService) Update(ctx context.Context, userID uuid.UUID, src *repository.BookSource, expectedVersion int64) error {
+	if err := validateSourceWrite(src); err != nil {
+		return err
+	}
 	src.UserID = userID
 	return s.sources.Update(ctx, s.pool, src, expectedVersion)
 }
 
+func validateSourceWrite(src *repository.BookSource) error {
+	for _, field := range []string{src.BookSourceURL, src.BookSourceName, src.BookSourceGroup} {
+		if strings.IndexByte(field, 0) >= 0 {
+			return fmt.Errorf("%w: source text contains NUL", repository.ErrInvalidArgument)
+		}
+	}
+	for _, field := range []*string{src.Charset, src.ConcurrentRate, src.LoginURL, src.LoginCheckJS} {
+		if field != nil && strings.IndexByte(*field, 0) >= 0 {
+			return fmt.Errorf("%w: source text contains NUL", repository.ErrInvalidArgument)
+		}
+	}
+	return ValidateJSONNoNUL(src.Rules)
+}
+
 // Delete 删除书源。
 func (s *SourceService) Delete(ctx context.Context, userID, id uuid.UUID) error {
-	return s.sources.Delete(ctx, s.pool, userID, id)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := s.sources.DetachOnlineBooksForDelete(ctx, tx, userID, id); err != nil {
+		return err
+	}
+	if err := s.sources.Delete(ctx, tx, userID, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // Import 导入书源。dry_run 时在 tx 内完整执行后回滚，保证报告统计真实。
@@ -122,8 +157,23 @@ func (s *SourceService) Import(ctx context.Context, userID uuid.UUID, sources []
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	return s.ie.Import(ctx, tx, userID, sources, opts)
+	rollback := func() error {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return tx.Rollback(cleanupCtx)
+	}
+	defer func() { _ = rollback() }()
+	report, err := s.ie.Import(ctx, tx, userID, sources, opts)
+	if rollbackErr := rollback(); rollbackErr != nil {
+		return nil, errors.Join(err, fmt.Errorf("roll back source import preview: %w", rollbackErr))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return report, nil
 }
 
 // Export 导出书源（关系列权威覆写 + 未知键保留）。

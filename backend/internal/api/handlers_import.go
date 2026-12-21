@@ -7,10 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"yreader/backend/internal/repository"
@@ -32,6 +35,42 @@ func (s *Server) ImportLocalBook(w http.ResponseWriter, r *http.Request, params 
 		return
 	}
 
+	const maxImportTitleRunes = 512
+	const maxImportAuthorRunes = 128
+	if (params.Title != nil && utf8.RuneCountInString(*params.Title) > maxImportTitleRunes) ||
+		(params.Author != nil && utf8.RuneCountInString(*params.Author) > maxImportAuthorRunes) {
+		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+		return
+	}
+
+	requestCtx := r.Context()
+	if err := requestCtx.Err(); err != nil {
+		writeLocalImportRequestError(w, r, err)
+		return
+	}
+	if r.ContentLength > maxLocalImportBytes {
+		writeErrorCode(w, r, http.StatusRequestEntityTooLarge, "payload_too_large")
+		return
+	}
+
+	if s.importStage != nil {
+		// A busy tmpfs is an exhausted processing budget, not a smaller file limit.
+		select {
+		case s.importStage <- struct{}{}:
+			defer func() { <-s.importStage }()
+		default:
+			writeImportBudgetExceeded(w, r)
+			return
+		}
+		c := http.NewResponseController(w)
+		if err := c.SetReadDeadline(time.Now().Add(5 * time.Minute)); err != nil {
+			// Do not enter the staging window on a transport without a bounded read.
+			writeImportBudgetExceeded(w, r)
+			return
+		}
+		defer c.SetReadDeadline(time.Time{})
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxLocalImportBytes)
 	tmp, err := os.CreateTemp("", "yreader_upload_*.tmp")
 	if err != nil {
@@ -43,14 +82,27 @@ func (s *Server) ImportLocalBook(w http.ResponseWriter, r *http.Request, params 
 	defer tmp.Close()
 
 	hasher := sha256.New()
-	size, err := io.Copy(io.MultiWriter(tmp, hasher), r.Body)
+	size, err := io.Copy(io.MultiWriter(tmp, hasher), localImportBody{ctx: requestCtx, body: r.Body})
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
 			writeErrorCode(w, r, http.StatusRequestEntityTooLarge, "payload_too_large")
 			return
 		}
+		if requestErr := requestCtx.Err(); requestErr != nil && errors.Is(err, requestErr) {
+			writeLocalImportRequestError(w, r, requestErr)
+			return
+		}
+		var netErr net.Error
+		if s.importStage != nil && errors.As(err, &netErr) && netErr.Timeout() {
+			writeImportBudgetExceeded(w, r)
+			return
+		}
 		writeError(w, r, err)
+		return
+	}
+	if err := requestCtx.Err(); err != nil {
+		writeLocalImportRequestError(w, r, err)
 		return
 	}
 	fileHash := hex.EncodeToString(hasher.Sum(nil))
@@ -69,15 +121,24 @@ func (s *Server) ImportLocalBook(w http.ResponseWriter, r *http.Request, params 
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.importTimeout)
+	ctx, cancel := context.WithTimeout(requestCtx, s.importTimeout)
 	defer cancel()
+	if err := requestCtx.Err(); err != nil {
+		writeLocalImportRequestError(w, r, err)
+		return
+	}
 
-	result, err := s.Import.ImportBook(ctx, userIDFrom(r.Context()), tmp, size,
+	result, err := s.Import.ImportBook(ctx, userIDFrom(requestCtx), tmp, size,
 		fileHash, filename, fileType, params.Title, params.Author)
 	if err != nil {
-		if r.Context().Err() == nil && (errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)) {
-			w.Header().Set("Retry-After", "10")
-			writeErrorCode(w, r, http.StatusGatewayTimeout, "import_timeout")
+		requestErr := requestCtx.Err()
+		// Commit failures retain their existing handling because the outcome may be unknown.
+		if requestErr != nil && errors.Is(err, requestErr) && !errors.Is(err, service.ErrCommitFailed) {
+			writeLocalImportRequestError(w, r, requestErr)
+			return
+		}
+		if requestErr == nil && (errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)) {
+			writeImportBudgetExceeded(w, r)
 			return
 		}
 		if errors.Is(err, service.ErrDRMProtected) {
@@ -99,6 +160,28 @@ func (s *Server) ImportLocalBook(w http.ResponseWriter, r *http.Request, params 
 		status = http.StatusOK
 	}
 	writeJSON(w, status, toAPIBookImportResult(result))
+}
+
+// localImportBody checks cancellation between reads. The request body is responsible for interrupting a read in progress.
+type localImportBody struct {
+	ctx  context.Context
+	body io.Reader
+}
+
+func (b localImportBody) Read(p []byte) (int, error) {
+	if err := b.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return b.body.Read(p)
+}
+
+func writeLocalImportRequestError(w http.ResponseWriter, r *http.Request, err error) {
+	cause := "request_canceled"
+	if errors.Is(err, context.DeadlineExceeded) {
+		cause = "request_deadline_exceeded"
+	}
+	recordErrorCause(r.Context(), cause)
+	writeErrorCode(w, r, http.StatusInternalServerError, "internal_error")
 }
 
 // sanitizeFilename 只保留基名并拒绝路径穿越与非法字符。
@@ -174,4 +257,9 @@ func toAPIBookForImport(b *repository.Book) Book {
 	apiBook := toAPIBook(b, nil)
 	apiBook.Progress = nil
 	return apiBook
+}
+
+func writeImportBudgetExceeded(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", "10")
+	writeErrorCode(w, r, http.StatusGatewayTimeout, "import_timeout")
 }
