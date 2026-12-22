@@ -1,0 +1,23 @@
+# App-only egress by default; Compose must support gw_priority.
+# Do not stack with another egress override or attach other services.
+services:
+  app:
+    networks:
+      private:
+        gw_priority: -1
+      loopback_edge:
+        gw_priority: 0
+      source_egress:
+        gw_priority: 100
+networks:
+  source_egress:
+    driver: bridge
+    internal: false
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: ${YLREADER_V2_EGRESS_SUBNET:?explicit unused source egress subnet required}
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "true"
+      com.docker.network.bridge.enable_icc: "false"
+      com.docker.network.bridge.gateway_mode_ipv4: "nat"

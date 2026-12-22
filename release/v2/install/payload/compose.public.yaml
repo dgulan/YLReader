@@ -1,0 +1,14 @@
+# Mode D: the fixed App has an independent public TLS listener.
+# Host publication is limited to the chosen LAN interface; the operator owns upstream NAT.
+services:
+  app:
+    environment:
+      YLREADER_V2_PUBLIC_ORIGIN: "${YLREADER_V2_PUBLIC_ORIGIN:?canonical external HTTPS IP origin required}"
+      YLREADER_V2_PUBLIC_PORT: "9443"
+      YLREADER_V2_PUBLIC_TLS_CERT: /public-tls/fullchain.pem
+      YLREADER_V2_PUBLIC_TLS_KEY: /public-tls/key.pem
+      YLREADER_V2_PUBLIC_TLS_CA: /public-tls/ca.pem
+    ports:
+      - "${YLREADER_V2_LAN_BIND_IP:?approved LAN IPv4 required}:${YLREADER_V2_PUBLIC_HOST_PORT:?NAT target host port required}:9443"
+    volumes:
+      - "${YLREADER_V2_PUBLIC_TLS_DIR:?trusted public TLS directory required}:/public-tls:ro"
