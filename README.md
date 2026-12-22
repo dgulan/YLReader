@@ -1,33 +1,28 @@
 # YLReader
 
-YLReader V2 是自托管的私人书房，支持本地 EPUB/TXT、受控书源搜索、多账号隔离、书架、阅读进度、书签和移动端阅读。服务由 Go App、Vue 3/TypeScript/PWA、PostgreSQL、Valkey 和两个无网络 Worker 组成。
+YLReader V2 是自托管的私人书房，支持本地 EPUB/TXT、受控在线书源搜索、多账号隔离、书架、阅读进度、书签和移动端阅读。服务由 Go App、Vue 3/TypeScript/PWA、PostgreSQL、Valkey 和两个无网络 Worker 组成。
 
-## 已发布版本：v2.0.0-rc.2
+## v2.0.0-rc.3 · 安装预发行版
 
-[到 GitHub Release 下载 RC.2](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.2)。下载 Linux/amd64 安装 ZIP，以及同页的镜像身份、发布说明和 SHA256 清单，按 ZIP 内的 `INSTALL.md` 校验文件和固定镜像后再安装。
+[下载 RC.3 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.3)。下载 `YLReader-v2.0.0-rc.3-linux-amd64-install.zip`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md` 和 `SHA256SUMS`；以对应 GitHub Release 的实际公开资产为准。RC.3 为非 latest 的 Pre-release，不是 GA，不新增镜像标签。
 
-RC.2 是非 latest 预发行版，不是 GA。这个公开安装包仅取得限定全新安装资格，默认仅在回环地址提供 HTTPS。**不要把下面开发候选的默认行为当作 RC.2 安装包已具备的功能。** 不要直接将它暴露到局域网或公网。
+统一安装工程基于已合并 main，继续使用 RC.2 的固定 App、Worker、PG、Valkey 镜像。RC.3 安装包默认局域网 HTTPS 和 App 专用书源出网；配置齐全时默认 dual 支持公网 IP+端口转发 HTTPS，可明确选择 LAN-only；安装器不自动配置路由器。五常驻容器保留 `unless-stopped`，保留账号、书架、进度、书签等数据持久化；PG、Valkey 仅私网，两个 Worker 无网络。
 
-## 开发中的安装工程（未随 RC.2 发布）
+正常安装：取得可信四件资产并校验 → 解压到新目录 → 按包内 `INSTALL.md` 配置独立 `.env`、证书和网络 → `preflight.py` → `install-fresh.sh` → `maintain.sh status`。导入合法书源后主动搜索阅读。默认出网可显式关闭；无公网需求明确设 LAN-only。安装、日常维护及保留数据卸载共用原项目、私有配置和有序 Compose 链；版本匹配的 Format 2 备份/恢复按同包 `BACKUP-RECOVERY.md`。旧实例不覆盖安装，须配对备份并在独立恢复目标验证后切换。没有通用自动原地升级资格。
 
-| 能力 | 本地候选范围 |
-| --- | --- |
-| 默认局域网 HTTPS | 要求显式填写可信 LAN 绑定地址、Origin 和证书。冻结 R1 已通过隔离 LAN 的实际新装、登录、阅读和维护验证；不等于任意局域网都已验收。 |
-| 默认书源搜索出网 | 仅 App 使用专用 NAT 出网网络，可明确关闭；PostgreSQL、Valkey 保持私网，双 Worker 无网络。已验证启动、停启及重建后的网关选择；原生 HTTPS 搜索和安全负例仍未验证。 |
-| 公网 HTTPS | 公网 IP、端口转发及独立可信证书必须正确配置；安装器不设置路由器、不自动开放公网。默认双入口和真实公网端到端仍未取得本候选的资格。 |
+R1 已通过独立隔离新装、LAN 阅读/账号、App 停启重建及出网路由持久性，单一真实 HTTPS 书源速读谷搜索、目录和非缓存正文通过限定外审；并非完整书源矩阵。真实公网入站、冷启动及通用原地升级仍未验证。RC.3 是独立安装发行资产，原 RC.2 下载资产不变。
 
-候选不属于公开 Release 资产。安装工程的唯一源码入口和离线复核命令见[安装工程维护说明](docs/v2/INSTALL-ENGINEERING-MAINTENANCE.md)。
+## 历史预发行版：v2.0.0-rc.2
 
-## 已有数据与旧版
-
-不要用 V1 的 `latest` 镜像、旧 JWT、三镜像 Compose 或旧脚本安装 V2。V1 用户请查看相应历史版本。已有 V2 数据先准备配对的应用备份与独立书库副本，再按相应版本的专项升级方案操作；全新安装包不是覆盖升级工具。
+[下载 RC.2](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.2)。下载 Linux/amd64 安装 ZIP 及同页镜像身份、发布说明和 SHA256 清单，按该 ZIP 内的 `INSTALL.md` 校验并安装。RC.2 是非 latest 预发行版，**不是 GA**；其原公开安装包默认仅回环 HTTPS，未随开发成果自动更新。
 
 ## 开发与维护
 
+- [统一安装工程维护说明](docs/v2/INSTALL-ENGINEERING-MAINTENANCE.md)
 - [V2 开发需求与技术契约](docs/v2/requirements.md)
 - [已知问题](docs/v2/known-issues.md)
 - [维护说明](docs/v2/maintenance.md)
 - [V2 OpenAPI 候选契约](docs/openapi-v2-candidate.yaml)
 - [安全策略](SECURITY.md) · [MIT License](LICENSE)
 
-历史架构、旧版 OpenAPI/DDL 和部署材料保留供追溯。运行与升级以固定版本及对应安装原件为准。
+历史 V1、旧版 API/DDL 和部署材料仅用于追溯。不要用 V1 latest、旧 JWT 或历史 Compose 安装 V2。固定镜像身份与对应已获准安装 ZIP 为实际安装依据。
