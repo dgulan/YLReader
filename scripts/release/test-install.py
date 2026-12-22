@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Offline maintenance regression for the frozen local V2 install package."""
+import argparse
+import base64
+import copy
+import hashlib
+import importlib.util
+import io
+import ipaddress
+import json
+import os
+import pathlib
+import runpy
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+import zipfile
+
+ZIP = "YLReader-v2-linux-amd64-INSTALL-LOCAL-CANDIDATE.zip"
+DIGEST = "dc934c87019d97bb8367c4bcec1939f5d82d740faa640e7e51fa1af12718a65f"
+REFS = {"IMAGE-IDENTITIES.json", "RELEASE-NOTES.md", "SHA256SUMS", ZIP}
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+HOST = "10.248.200.22"
+PROJECT = "ylr-install-offline-test"
+
+
+def execute(args, cwd, env=None):
+    safe = {"PATH": "/usr/bin:/bin", "HOME": str(cwd), "LC_ALL": "C",
+            "PYTHONDONTWRITEBYTECODE": "1", "COMPOSE_DISABLE_ENV_FILE": "1",
+            "GIT_ALLOW_PROTOCOL": "file"}
+    return subprocess.run(args, cwd=cwd, env=safe | (env or {}), timeout=30,
+                          capture_output=True, text=True)
+
+
+class InstallContract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix="ylr-install-offline-")
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.scratch = pathlib.Path(cls.temp.name)
+        cls.out = cls.scratch / "assembled"
+        cls.pkg = cls.scratch / "package"
+        cls.pkg.mkdir()
+        cls.cli = [sys.executable, str(ROOT / "scripts/release/package-install.py")]
+        cls.pins = ["--repo", str(ROOT), "--commit", ARGS.commit, "--tree", ARGS.tree]
+        cls.result = execute(cls.cli + ["build", *cls.pins, "--output", str(cls.out)], cls.scratch)
+        if cls.result.returncode:
+            raise AssertionError(cls.result.stderr)
+        print(cls.result.stdout.strip(), flush=True)
+        cls.raw = (cls.out / ZIP).read_bytes()
+        with zipfile.ZipFile(io.BytesIO(cls.raw)) as z:
+            for member in z.infolist():
+                assert pathlib.PurePosixPath(member.filename).name == member.filename
+                assert stat.S_ISREG(member.external_attr >> 16)
+                f = cls.pkg / member.filename
+                f.write_bytes(z.read(member))
+                f.chmod(stat.S_IMODE(member.external_attr >> 16))
+        cls.preflight = cls.pkg / "preflight.py"
+        cls.cfg = cls.scratch / "test.env"
+        spec = importlib.util.spec_from_file_location("ylr_package_install", cls.cli[-1])
+        cls.builder = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(cls.builder)
+
+    def fixture(self, **changes):
+        ids = json.loads((self.pkg / "IMAGE-IDENTITIES.json").read_text())["images"]
+        d = {"YLREADER_" + role.upper() + "_IMAGE": x["ref"] for role, x in ids.items()}
+        d.update(YLREADER_V2_ORIGIN=f"https://{HOST}:18443", YLREADER_V2_HTTPS_PORT="18443",
+                 YLREADER_V2_TLS_DIR=str(self.scratch / "unused-lan-tls"),
+                 YLREADER_V2_SUBNET="10.248.201.0/24", YLREADER_V2_PG_IP="10.248.201.10",
+                 YLREADER_V2_VALKEY_IP="10.248.201.11", YLREADER_SEED_USER="fixture",
+                 YLREADER_V2_LAN_BIND_IP=HOST, YLREADER_V2_LAN_BOUNDARY="confirmed",
+                 YLREADER_V2_EGRESS_SUBNET="10.248.202.0/24",
+                 YLREADER_V2_PUBLIC_ORIGIN="https://192.0.0.9:18513",
+                 YLREADER_V2_PUBLIC_HOST_PORT="19443",
+                 YLREADER_V2_PUBLIC_TLS_DIR=str(self.scratch / "unused-public-tls"),
+                 YLREADER_V2_PUBLIC_BOUNDARY="confirmed",
+                 YLREADER_HEADER_KEY=base64.b64encode(bytes(32)).decode())
+        for key in ("PG_BOOTSTRAP", "MIGRATOR", "APP", "VALKEY", "SEED"):
+            d[f"YLREADER_{key}_PASSWORD"] = "OnlySyntheticFixtureAa9_" + key
+        for k, v in changes.items():
+            if v is None:
+                del d[k]
+            else:
+                d[k] = v
+        self.cfg.write_text("".join(f"{k}={v}\n" for k, v in d.items()))
+        self.cfg.chmod(0o600)
+        return d
+
+    def preflight_args(self):
+        return ["--env-file", str(self.cfg), "--archive", str(self.out / ZIP),
+                "--sha256", DIGEST, "--project-name", PROJECT]
+
+    def refuse(self, result, reason):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(reason, result.stderr)
+        print("EXPECTED_REFUSAL", next(s for s in result.stderr.splitlines() if reason in s), flush=True)
+
+    def test_01_frozen_assembly_and_sidecars(self):
+        self.assertEqual(len(self.raw), 68335)
+        self.assertEqual(hashlib.sha256(self.raw).hexdigest(), DIGEST)
+        self.assertEqual({p.name for p in self.out.iterdir()}, REFS)
+        self.assertEqual({p.name for p in ARGS.frozen_dir.iterdir()}, REFS)
+        for n in sorted(REFS):
+            self.assertEqual((self.out / n).read_bytes(), (ARGS.frozen_dir / n).read_bytes(), n)
+        r = execute(self.cli + ["verify", *self.pins, "--output", str(self.out)], self.scratch)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, self.result.stdout)
+        print("BYTE_IDENTICAL", ",".join(sorted(REFS)), flush=True)
+
+    def test_02_candidate_identity_allowlist_and_payload_lock(self):
+        b = self.builder
+        commit, tree = ARGS.commit, ARGS.tree
+        with self.assertRaisesRegex(ValueError, "candidate tree mismatch"):
+            b.pinned_inputs(ROOT, commit, "0" * 40)
+        original = b.tree_rows
+        with patch.object(b, "tree_rows", side_effect=lambda *a: original(*a) |
+                         {"release/v2/install/payload/unexpected.txt": ("100644", "blob", "0" * 40)}):
+            with self.assertRaisesRegex(ValueError, "input allowlist"):
+                b.pinned_inputs(ROOT, commit, tree)
+        rows = original(ROOT, commit, "release/v2/install")
+        target = rows["release/v2/install/payload/INSTALL.md"]
+        blob = b.blob
+        with patch.object(b, "blob", side_effect=lambda repo, row, mode:
+                          b"unexpected bytes" if row == target else blob(repo, row, mode)):
+            with self.assertRaisesRegex(ValueError, "locked payload digest mismatch: INSTALL.md"):
+                b.pinned_inputs(ROOT, commit, tree)
+
+    def test_03_archive_mode_guard(self):
+        modified = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(self.raw)) as src, zipfile.ZipFile(modified, "w") as dst:
+            for i in src.infolist():
+                entry = copy.copy(i)
+                if i.filename == "bootstrap-postgres.sh":
+                    entry.external_attr = (stat.S_IFREG | 0o600) << 16
+                dst.writestr(entry, src.read(i))
+        b = self.builder
+        with self.assertRaisesRegex(ValueError, "wrong permissions"):
+            b.check_archive(modified.getvalue(), b.pinned_inputs(ROOT, ARGS.commit, ARGS.tree))
+
+    def test_04_origin_suffix_refusals(self):
+        for origin in ("https://fixture.123:18443", "https://fixture.0x12:18443"):
+            with self.subTest(origin=origin):
+                self.fixture(YLREADER_V2_ORIGIN=origin)
+                self.refuse(execute([sys.executable, str(self.preflight), *self.preflight_args()], self.pkg),
+                            "LAN Origin must use the selected IPv4 or a canonical DNS name")
+
+    def test_05_independent_public_and_disabled_config(self):
+        for edit in ({"YLREADER_V2_PUBLIC_TLS_DIR": None},
+                     {"YLREADER_V2_SOURCE_MODE": "disabled"},
+                     {"YLREADER_V2_ACCESS_MODE": "lan-only"}):
+            with self.subTest(edit=edit):
+                self.fixture(**edit)
+                self.refuse(execute([sys.executable, str(self.pkg / "install_plan.py"), str(self.cfg)], self.pkg),
+                            "missing required or conflicting settings")
+
+    def test_06_real_compose_default_and_explicit_lan_disabled(self):
+        for disabled in (False, True):
+            with self.subTest(disabled=disabled):
+                edit = {}
+                if disabled:
+                    edit = {k: None for k in self.fixture() if k.startswith("YLREADER_V2_PUBLIC_")}
+                    edit.update(YLREADER_V2_ACCESS_MODE="lan-only", YLREADER_V2_SOURCE_MODE="disabled",
+                                YLREADER_V2_EGRESS_SUBNET=None)
+                self.fixture(**edit)
+                plan = execute([sys.executable, str(self.pkg / "install_plan.py"), str(self.cfg)], self.pkg)
+                self.assertEqual(plan.returncode, 0, plan.stderr)
+                want = ["compose.yaml"] if disabled else [
+                    "compose.yaml", "compose.public.yaml", "compose.source-egress.yaml"]
+                self.assertEqual(plan.stdout.splitlines(), want)
+                args = [item for f in want for item in ("-f", str(self.pkg / f))]
+                r = execute(["/usr/bin/docker", "--host", f"unix://{self.scratch}/nonexistent.sock",
+                             "compose", "--project-name", PROJECT, "--env-file", str(self.cfg),
+                             *args, "config", "--format", "json"], self.pkg)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                doc = json.loads(r.stdout)
+                app = doc["services"]["app"]
+                pr = {k: (v or {}).get("gw_priority", 0) for k, v in app["networks"].items()}
+                self.assertEqual(pr, {"private": 0, "loopback_edge": 0} if disabled else
+                                 {"private": -1, "loopback_edge": 0, "source_egress": 100})
+                ports = {(p["host_ip"], int(p["published"]), p["target"]) for p in app["ports"]}
+                expected = {("127.0.0.1", 18443, 8443), (HOST, 18443, 8443)}
+                if not disabled:
+                    expected.add((HOST, 19443, 9443))
+                self.assertEqual(ports, expected)
+                self.assertTrue(doc["networks"]["private"]["internal"])
+                self.assertTrue(all(not s.get("ports") for n, s in doc["services"].items() if n != "app"))
+                self.assertTrue(all(doc["services"][w]["network_mode"] == "none" for w in ("worker1", "worker2")))
+                self.assertEqual({n for n, s in doc["services"].items()
+                                  if "source_egress" in s.get("networks", {})}, set() if disabled else {"app"})
+                print("REAL_COMPOSE_RENDER", want, pr, flush=True)
+
+    def test_07_ip_details_and_project_subnet_collision(self):
+        self.fixture()
+        with patch.object(sys, "argv", [str(self.preflight), *self.preflight_args()]), \
+                patch.object(sys, "path", [str(self.pkg), *sys.path]), \
+                patch.object(sys, "dont_write_bytecode", True):
+            obj = runpy.run_path(str(self.preflight), run_name="ylr_test_without_main")
+        fake_docker = ["fixture-docker"]
+        one = SimpleNamespace(stdout="", returncode=0)
+        inputs = obj["host_inputs"]
+        g = inputs.__globals__
+        with patch.object(g["subprocess"], "run", return_value=one), \
+                patch.dict(g, {"json_cmd": lambda cmd, *_: cmd}):
+            links, routes, nets = inputs(fake_docker, {})
+        self.assertEqual(links, ["/usr/sbin/ip", "-j", "-4", "-details", "address", "show"])
+        self.assertEqual(routes, ["/usr/sbin/ip", "-j", "-4", "route", "show", "table", "all"])
+        self.assertEqual(nets, [])
+        facts = [{"flags": ["UP"], "link_type": "ether",
+                  "addr_info": [{"local": HOST, "prefixlen": 24, "scope": "global"}]}]
+        clash = [{"dst": "10.248.201.0/24"}]
+        host = obj["check_host"]
+        with patch.dict(host.__globals__, {"host_inputs": lambda *_: (facts, clash, []),
+                                           "direct_routing_guard": lambda: None,
+                                           "socket": SimpleNamespace(socket=lambda: self.fail("bind after conflict"))}):
+            with self.assertRaisesRegex(SystemExit, "project subnet conflicts"):
+                host(ipaddress.ip_address(HOST), 18443, ipaddress.ip_network("10.248.201.0/24"),
+                     None, fake_docker, {}, None, HOST)
+
+    def test_08_real_shell_entrypoints_refuse_synthetic_docker_conflicts(self):
+        self.fixture()
+        shell = self.scratch / "docker-fixture.bash"
+        shell.write_text('''source() {
+  builtin source "$@" || return
+  [[ "$1" == ./compose-chain.sh ]] || return 91
+  d() {
+    case "$*" in
+      'container ls -q -a --filter label=com.docker.compose.project=ylr-install-offline-test') echo fixture-owned;;
+      'container inspect --format '*) echo /fixture/not-the-installed-chain/compose.yaml;;
+      *) echo "UNEXPECTED DOCKER ACTION" >&2; exit 91;;
+    esac
+  }
+  c() {
+    if [[ "$*" == 'ps --all --quiet app' ]]; then printf '%064d\\n' 1
+    else echo "UNEXPECTED COMPOSE ACTION" >&2; exit 91; fi
+  }
+}
+''')
+        for file, final, reason in (
+            ("install-fresh.sh", str(self.out / ZIP), "Project already owns container resources"),
+            ("maintain.sh", "status", "Refusing to alter the installed Compose chain"),
+        ):
+            result = execute(["/bin/bash", str(self.pkg / file), PROJECT, str(self.cfg), final], self.pkg,
+                             {"BASH_ENV": str(shell), "YLREADER_INSTALL_SHA256": DIGEST})
+            self.refuse(result, reason)
+            self.assertNotIn("UNEXPECTED", result.stderr)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
+    p.add_argument("--commit", required=True, help="externally reviewed full candidate commit")
+    p.add_argument("--tree", required=True, help="externally reviewed full candidate tree")
+    p.add_argument("--frozen-dir", required=True, type=pathlib.Path,
+                   help="private directory with the original R1 ZIP and three sidecars")
+    ARGS = p.parse_args()
+    if not ARGS.frozen_dir.is_absolute() or not ARGS.frozen_dir.is_dir():
+        p.error("--frozen-dir must be an existing absolute directory")
+    unittest.main(argv=[sys.argv[0], "-v"])
