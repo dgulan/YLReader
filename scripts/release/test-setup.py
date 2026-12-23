@@ -25,6 +25,40 @@ import install_plan
 
 
 class SetupTest(unittest.TestCase):
+    def test_daemon_healthcheck_api_qualified(self):
+        for version in ("1.44", "1.47", "2.0"):
+            with self.subTest(version=version), patch.object(setup.preflight, "json_cmd", return_value=version) as cmd:
+                setup.preflight.check_daemon_api(["docker"], {"PATH": "/usr/bin"})
+                self.assertEqual(cmd.call_args.args[0], ["docker", "version", "--format", "{{json .Server.APIVersion}}"])
+
+    def test_daemon_healthcheck_api_refuses_old_or_malformed(self):
+        for version in ("1.43", "1.4", "1.44-beta", "", None, 1.44, "secret-fixture-not-a-version"):
+            with self.subTest(version=version), patch.object(setup.preflight, "json_cmd", return_value=version):
+                with self.assertRaisesRegex(SystemExit, r"REFUSE: Docker Engine API >= 1\.44") as exc:
+                    setup.preflight.check_daemon_api(["docker"], {})
+                self.assertNotIn("secret-fixture", str(exc.exception))
+        with patch.object(setup.preflight, "json_cmd", side_effect=ValueError("private fixture")):
+            with self.assertRaisesRegex(SystemExit, "Docker Engine API >= 1.44"):
+                setup.preflight.check_daemon_api(["docker"], {})
+
+    def test_compose_healthcheck_render_qualified(self):
+        model = {"services": {role: {"healthcheck": {"interval": "15s", "start_interval": "2s",
+                  "start_period": period, "timeout": timeout, "retries": retries}}
+                 for role,period,timeout,retries in (("pg","30s","2s",4),("valkey","20s","2s",3),("app","30s","4s",3))}}
+        setup.preflight.check_healthcheck_render(model)
+        for role in ("pg","valkey","app"):
+            for key in ("start_interval", "interval", "start_period", "timeout", "retries"):
+                with self.subTest(role=role, key=key):
+                    bad=json.loads(json.dumps(model))
+                    del bad["services"][role]["healthcheck"][key]
+                    with self.assertRaisesRegex(SystemExit, "Compose must support and preserve healthcheck.start_interval"):
+                        setup.preflight.check_healthcheck_render(bad)
+        for override in ({"interval":"2s"}, {"start_interval":"1s"}, {"disable":True}, {"retries":30}):
+            bad=json.loads(json.dumps(model))
+            bad["services"]["pg"]["healthcheck"].update(override)
+            with self.assertRaisesRegex(SystemExit, "Compose must support and preserve healthcheck.start_interval"):
+                setup.preflight.check_healthcheck_render(bad)
+
     def test_lan_candidate_filter(self):
         links = [
             {"flags": ["UP"], "link_type": "ether", "addr_info": [{"local": "192.168.10.2", "prefixlen": 24, "scope": "global"}]},

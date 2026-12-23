@@ -35,6 +35,28 @@ def json_cmd(cmd,env,failure='local network inventory unavailable'):
  check(r.returncode==0,failure)
  return json.loads(r.stdout)
 
+def check_daemon_api(docker,env):
+ # The API must support healthcheck.start_interval (Engine 25.0+).
+ failure='Docker Engine API >= 1.44 required for healthcheck.start_interval'
+ try:
+  version=json_cmd(docker+['version','--format','{{json .Server.APIVersion}}'],env,failure)
+ except (ValueError,OSError,subprocess.SubprocessError):
+  raise SystemExit('REFUSE: '+failure) from None
+ check(isinstance(version,str) and re.fullmatch(r'[1-9][0-9]*\.(?:0|[1-9][0-9]*)',version) is not None,failure)
+ check(tuple(map(int,version.split('.')))>=(1,44),failure)
+
+def check_healthcheck_render(model):
+ # A parser which silently drops this field is not qualified.
+ services=model.get('services') if isinstance(model,dict) else None
+ check(isinstance(services,dict),'Compose healthcheck.start_interval render unavailable')
+ for role,period,timeout,retries in (('pg','30s','2s',4),('valkey','20s','2s',3),('app','30s','4s',3)):
+  service=services.get(role)
+  hc=service.get('healthcheck') if isinstance(service,dict) else None
+  check(isinstance(hc,dict) and not hc.get('disable') and
+        hc.get('start_interval')=='2s' and hc.get('interval')=='15s' and
+        hc.get('start_period')==period and hc.get('timeout')==timeout and hc.get('retries')==retries,
+        'Compose must support and preserve healthcheck.start_interval and approved healthcheck settings: '+role)
+
 def host_inputs(docker,env):
  r=subprocess.run(docker+['network','ls','-q','--no-trunc'],env=env,capture_output=True,text=True,timeout=20)
  check(r.returncode==0,'local Docker network inventory unavailable')
@@ -191,7 +213,9 @@ def config():
  env={'PATH':'/usr/bin:/bin','HOME':str(pathlib.Path.home()),'COMPOSE_DISABLE_ENV_FILE':'1','LC_ALL':'C.UTF-8'}
  chain=sum((['-f',str(root/f)] for f in plan),[])
  cmd=docker+['compose','--project-name',a.project_name,'--env-file',str(f)]+chain+['config','--format','json']
- cmp=json_cmd(cmd,env,'effective Compose render unavailable')
+ check_daemon_api(docker,env)
+ cmp=json_cmd(cmd,env,'effective Compose render unavailable (Compose must support healthcheck.start_interval)')
+ check_healthcheck_render(cmp)
  roles={'app':'app','migrate':'app','worker1':'worker','worker2':'worker','permissions':'pg','pg':'pg','valkey':'valkey'}
  check(set(cmp['services'])==set(roles),'service topology changed')
  nets=cmp['networks']
