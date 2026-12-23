@@ -9,7 +9,6 @@ GOFMT ?= gofmt
 # 静态数据库目标门禁（SAFE-01 / ADR-013 S3）：纯标准库 Python，不连库、不执行 SQL。
 PYTHON ?= python3
 DB_GUARD := $(PYTHON) scripts/check-db-target.py
-COMPOSE_ENV_FILE ?= .env
 
 .PHONY: build vet test lint migrate setup-test-db test-integration frontend-install frontend-type-check frontend-build frontend-test frontend-e2e frontend-api-generate compose-config security-go security-frontend
 
@@ -60,7 +59,7 @@ frontend-build:
 
 # 容器编排校验（仅语法，不启动）
 compose-config:
-	docker compose --env-file "$(COMPOSE_ENV_FILE)" config --quiet
+	bash scripts/release/ci-v2.sh compose
 
 frontend-test:
 	cd frontend && npm test
