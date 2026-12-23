@@ -15,6 +15,12 @@ import { groupSearchResults, searchBookIdentity } from './searchResults'
 import { detectHorizontalSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
+const importProgress = ref(''), importedBook = ref<Model<'Book'>>(), importNotice = ref(''), draggingFiles = ref(false)
+let importSerial = 0, dragDepth = 0
+function resetImport() {
+  ++importSerial; importing.value = false; importProgress.value = ''; importedBook.value = undefined; importNotice.value = ''
+  dragDepth = 0; draggingFiles.value = false
+}
 const searchState = ref<'idle' | 'running' | 'stopped' | 'done' | 'failed'>('idle')
 const resultSource = ref('')
 const searched = ref<number>()
@@ -111,7 +117,7 @@ function onTouchEnd(event: TouchEvent) {
   else if (dir === 'prev' && tab.value === 'search') tab.value = 'shelf'
 }
 watch(query, (next, prev) => {
-  if (prev.trim() !== '' && next.trim() === '') {
+  if (!importing.value && prev.trim() !== '' && next.trim() === '') {
     page.value = 1
     void load()
   }
@@ -189,6 +195,7 @@ function shelfSessionChanged() {
   const session = getSessionGeneration()
   if (session !== recoverySession) {
     recoverySession = session
+    resetImport(); notice.value = ''; error.value = ''
     clearSearch()
     recoveryOwner.value = getSession()?.user.id
     resetRecovery()
@@ -207,18 +214,91 @@ function shelfSessionChanged() {
   notice.value = ''
   if (owner) void load()
 }
-function hidePage() { pageHidden = true; cancelLoad(); stopSearch(); resetRecovery() }
+function hidePage() { pageHidden = true; resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
 function showPage(event: PageTransitionEvent) {
   pageHidden = false
   if (!event.persisted) return
   void load()
   if (recoveryOpen.value) void loadRecovery()
 }
-async function importLocal(event: Event) {
-  const input = event.target as HTMLInputElement, file = input.files?.[0]; input.value = ''; if (!file) return
-  if (file.size > 100 * 1024 * 1024) { error.value = '文件不能超过 100 MiB'; return }
-  importing.value = true; error.value = ''; notice.value = ''
-  try { const result = await api.importBook(file); notice.value = `《${result.book.name}》已加入书架${result.warnings?.length ? ' · ' + result.warnings.join('；') : ''}`; page.value = 1; query.value = ''; await load() } catch (e) { error.value = errorText(e) } finally { importing.value = false }
+function importLocal(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? []); input.value = ''
+  void importFiles(files)
+}
+function isFileDrag(event: DragEvent) { return Array.from(event.dataTransfer?.types ?? []).includes('Files') }
+function onDragEnter(event: DragEvent) {
+  if (!isFileDrag(event)) return
+  event.preventDefault()
+  if (!importing.value) { dragDepth++; draggingFiles.value = true }
+}
+function onDragOver(event: DragEvent) {
+  if (!isFileDrag(event)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = importing.value ? 'none' : 'copy'
+}
+function onDragLeave(event: DragEvent) {
+  if (!isFileDrag(event) && !draggingFiles.value) return
+  if (--dragDepth <= 0) { dragDepth = 0; draggingFiles.value = false }
+}
+function onDrop(event: DragEvent) {
+  dragDepth = 0; draggingFiles.value = false
+  const transfer = event.dataTransfer
+  if (!transfer || (!isFileDrag(event) && !transfer.files.length)) return
+  event.preventDefault()
+  if (importing.value) return
+  const files: File[] = [], unsupported: string[] = []
+  // File input and drop share exactly the same serial validation/upload path.
+  const items = Array.from(transfer.items ?? []).filter(item => item.kind === 'file')
+  if (items.length) {
+    for (const item of items) {
+      const entry = item.webkitGetAsEntry?.()
+      const file = item.getAsFile()
+      if (entry?.isDirectory || !file) unsupported.push((entry?.name || file?.name || '目录') + '：不支持的格式或目录')
+      else files.push(file)
+    }
+  } else files.push(...Array.from(transfer.files))
+  void importFiles(files, unsupported)
+}
+async function importFiles(files: File[], initialFailures: string[] = []) {
+  const owner = getSession()?.user.id, session = getSessionGeneration()
+  if (importing.value || disposed || pageHidden || !owner || !(files.length || initialFailures.length)) return
+  const serial = ++importSerial
+  const current = () => !disposed && !pageHidden && serial === importSerial &&
+    getSession()?.user.id === owner && getSessionGeneration() === session
+  importing.value = true; error.value = ''; notice.value = ''; importedBook.value = undefined; importNotice.value = ''
+  const failures = [...initialFailures], successes: Model<'Book'>[] = [], warnings: string[] = []
+  const total = files.length + initialFailures.length
+  try {
+    for (const [index, file] of files.entries()) {
+      if (!current()) return
+      importProgress.value = `正在导入 ${index + initialFailures.length + 1} / ${total}…`
+      if (!/\.(txt|epub)$/i.test(file.name)) { failures.push(file.name + '：不支持的格式'); continue }
+      if (file.size > 100 * 1024 * 1024) { failures.push(file.name + '：文件不能超过 100 MiB'); continue }
+      try {
+        const result = await api.importBook(file)
+        if (!current()) return
+        successes.push(result.book)
+        if (result.warnings?.length) warnings.push(`《${result.book.name}》：${result.warnings.join('；')}`)
+      } catch (e) {
+        if (!current()) return
+        failures.push(file.name + '：' + errorText(e))
+      }
+    }
+    if (!current()) return
+    if (successes.length) {
+      page.value = 1; query.value = ''; tab.value = 'shelf'
+      await load()
+      if (!current()) return
+      if (total === 1 && successes[0]?.id) importedBook.value = successes[0]
+      notice.value = total === 1 ? `《${successes[0]!.name}》已加入书架` : `已导入 ${successes.length} 本，失败 ${failures.length} 本`
+      if (warnings.length) notice.value += ' · ' + warnings.join('；')
+      importNotice.value = notice.value
+    }
+    if (failures.length) error.value = [error.value, `失败 ${failures.length} 本：${failures.join('；')}`].filter(Boolean).join('；')
+  } finally {
+    if (current()) { importing.value = false; importProgress.value = '' }
+  }
 }
 let searchController: AbortController | undefined
 function cancelSearch() {
@@ -287,12 +367,13 @@ async function add(book: Model<'SearchBook'>) {
 }
 function read(book: Model<'Book'>) { void router.push(`/reader/${book.id}`) }
 onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
-onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
+onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
-  <main class="library page-width" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房<span class="heading-dot">.</span></h1><p class="muted">把想读的故事放在这里，随时继续。</p></div><label class="file-button" :class="{ disabled: importing }">{{ importing ? '正在导入…' : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" :disabled="importing" @change="importLocal"></label></div>
+  <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房<span class="heading-dot">.</span></h1><p class="muted">把想读的故事放在这里，随时继续。</p></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon /><ElAlert v-if="notice" :title="notice" type="success" closable @close="notice = ''" />
-    <ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton>
+    <p v-if="importing" role="status" class="muted">{{ importProgress }}</p>
+    <button v-if="importedBook && notice && notice === importNotice" type="button" class="file-button import-read" @click="read(importedBook)">立即阅读</button>
     <section v-if="recoveryOpen" id="local-cache-tasks" class="surface" aria-label="本机缓存任务">
       <p v-if="!recoveryOwner" role="status">登录后可查看本机缓存任务。</p>
       <template v-else>
@@ -436,7 +517,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .failure-details summary { min-height: 44px; align-content: center; }
 @media (max-width: 390px) { .search-row :deep(.el-input) { flex-basis: 100%; } }
 
-.page-heading { align-items: center; flex-wrap: nowrap; margin: 0 0 8px; gap: 10px; }
+.page-heading { align-items: center; flex-wrap: wrap; margin: 0 0 8px; gap: 10px; }
 .page-heading h1 { font-size: clamp(24px, 4vw, 32px); line-height: 1.15; margin: 0 0 3px; }
 .page-heading p { margin: 0; line-height: 1.35; }
 .page-heading .file-button { margin-top: 0; }
@@ -475,4 +556,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
   .search-result { gap: 8px; }
   .search-row :deep(.el-input) { flex: 1 1 0%; max-width: 100%; }
 }
+.shelf-heading-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.library.dragging-files { outline: 2px dashed var(--accent, #315d4d); outline-offset: -2px; }
+.import-read { min-height: 44px; }
 </style>
