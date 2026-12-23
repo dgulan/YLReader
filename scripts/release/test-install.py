@@ -20,8 +20,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 
-ZIP = "YLReader-v2-linux-amd64-INSTALL-LOCAL-CANDIDATE.zip"
-DIGEST = "dc934c87019d97bb8367c4bcec1939f5d82d740faa640e7e51fa1af12718a65f"
+ZIP = "YLReader-v2.0.0-rc.4-linux-amd64-install.zip"
+DIGEST = None  # independently supplied candidate identity, not derived from the output under test
 REFS = {"IMAGE-IDENTITIES.json", "RELEASE-NOTES.md", "SHA256SUMS", ZIP}
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 HOST = "10.248.200.22"
@@ -101,7 +101,7 @@ class InstallContract(unittest.TestCase):
         print("EXPECTED_REFUSAL", next(s for s in result.stderr.splitlines() if reason in s), flush=True)
 
     def test_01_frozen_assembly_and_sidecars(self):
-        self.assertEqual(len(self.raw), 68335)
+        self.assertEqual(len(self.raw), ARGS.expected_size)
         self.assertEqual(hashlib.sha256(self.raw).hexdigest(), DIGEST)
         self.assertEqual({p.name for p in self.out.iterdir()}, REFS)
         self.assertEqual({p.name for p in ARGS.frozen_dir.iterdir()}, REFS)
@@ -249,14 +249,38 @@ class InstallContract(unittest.TestCase):
             self.refuse(result, reason)
             self.assertNotIn("UNEXPECTED", result.stderr)
 
+    def test_09_generated_configuration_full_static_preflight(self):
+        # Real archive bytes, config parser and Docker Compose rendering. Only
+        # physical host/TLS checks are mocked: no host binding or daemon operation.
+        with patch.object(sys, "path", [str(self.pkg), *sys.path]), patch.object(sys, "dont_write_bytecode", True):
+            spec = importlib.util.spec_from_file_location("installed_setup", self.pkg/"setup.py")
+            wizard = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(wizard)
+            for egress, public in ((None,None),("10.248.202.0/24",None),
+                                   (None,("https://192.0.0.9:18513","19443",str(self.scratch/"public-tls"))),
+                                   ("10.248.202.0/24",("https://192.0.0.9:18513","19443",str(self.scratch/"public-tls")))):
+                with self.subTest(egress=egress,dual=bool(public)):
+                    cfg = self.scratch / ("generated-"+str(egress is not None)+"-"+str(public is not None)+".env")
+                    values = wizard.make_config(self.pkg,HOST,"18443",f"https://{HOST}:18443",str(self.scratch/"lan-tls"),"10.248.201.0/24",egress,public)
+                    wizard.write_config(cfg,values)
+                    pre = wizard.preflight
+                    with patch.object(pre,"a",SimpleNamespace(project_name=PROJECT,sha256=DIGEST,archive=self.out/ZIP,env_file=cfg,check_loaded=False),create=True), patch.object(pre,"check_tls"), patch.object(pre,"check_host"):
+                        pre.config()
+                    print("GENERATED_CONFIG_STATIC_PREFLIGHT",bool(egress),bool(public),flush=True)
+
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
     p.add_argument("--commit", required=True, help="externally reviewed full candidate commit")
     p.add_argument("--tree", required=True, help="externally reviewed full candidate tree")
     p.add_argument("--frozen-dir", required=True, type=pathlib.Path,
-                   help="private directory with the original R1 ZIP and three sidecars")
+                   help="private directory with the reviewed candidate ZIP and three sidecars")
+    p.add_argument("--expected-sha256", required=True)
+    p.add_argument("--expected-size", required=True, type=int)
     ARGS = p.parse_args()
+    DIGEST = ARGS.expected_sha256
+    if len(DIGEST)!=64 or any(c not in "0123456789abcdef" for c in DIGEST) or ARGS.expected_size<=0:
+        p.error("independent candidate SHA256 and size required")
     if not ARGS.frozen_dir.is_absolute() or not ARGS.frozen_dir.is_dir():
         p.error("--frozen-dir must be an existing absolute directory")
     unittest.main(argv=[sys.argv[0], "-v"])

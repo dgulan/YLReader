@@ -11,17 +11,17 @@ import subprocess
 import sys
 import zipfile
 
-BASE = "4467cc81b5b72fdc8cf552cb5139469f5a7384e7"
+BASE = "66565e18cc17229532aff9f8184e2ab192d7f58f"
 IDENTITIES_HASH = "329fbc4497261a59ca4f1660bfe7a10bb659c93083326b67bf1541f40964d890"
 ROOT = "release/v2/install"
 IDENTITIES = "IMAGE-IDENTITIES.json"
 NOTES = "RELEASE-NOTES.md"
 SUMS = "SHA256SUMS"
-NAME = "YLReader-v2-linux-amd64-INSTALL-LOCAL-CANDIDATE.zip"
+NAME = "YLReader-v2.0.0-rc.4-linux-amd64-install.zip"
 FIXED_DATE = (2026, 12, 21, 0, 0, 0)
 PAYLOAD = frozenset("""
 AUTHOR-RULE-MIGRATION.md INSTALL.md RELEASE-NOTES.md compose-chain.sh compose.public.yaml
-compose.source-egress.yaml compose.yaml env.example install-fresh.sh install_plan.py maintain.sh preflight.py
+compose.source-egress.yaml compose.yaml env.example install-fresh.sh install_plan.py maintain.sh preflight.py setup.py
 """.split())
 SOURCES = {
     **{n: f"{ROOT}/payload/{n}" for n in PAYLOAD},
