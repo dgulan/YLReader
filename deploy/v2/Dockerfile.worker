@@ -1,5 +1,0 @@
-FROM scratch
-COPY --chmod=0555 worker /worker
-USER 10001:10001
-ENTRYPOINT ["/worker"]
-CMD ["-socket","/ipc/worker.sock"]

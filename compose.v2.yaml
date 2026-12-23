@@ -11,7 +11,7 @@ services:
       YLREADER_APP_PASSWORD: ${YLREADER_APP_PASSWORD:?app secret required}
     volumes:
       - pg:/var/lib/postgresql/data
-      - ./deploy/v2/bootstrap-postgres.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+      - ./release/v2/bootstrap-postgres.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
     networks:
       private:
         ipv4_address: ${YLREADER_V2_PG_IP:?private PostgreSQL IPv4 required}
