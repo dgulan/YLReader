@@ -53,6 +53,8 @@ async function open(conflicted: boolean) {
   app.use(createPinia()).use(router).mount(host)
   await vi.waitFor(() => expect(host?.querySelector('.reader-status')?.textContent).toContain(conflicted ? '进度有冲突' : '进度已同步'))
   await vi.waitFor(() => expect(host?.querySelector('.chapter-body')?.textContent).toBe('中段'))
+  // Content is populated before restorePosition, animation frame and boot checkpoint complete.
+  await vi.waitFor(() => expect(host?.querySelector<HTMLButtonElement>('.reader-settings-toggle')?.disabled).toBe(false))
   return { host, apiSave }
 }
 afterEach(() => {
