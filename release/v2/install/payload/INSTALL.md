@@ -4,7 +4,7 @@
 
 ## 1. 全新安装：三步
 
-准备 Linux/amd64、Docker Engine、支持 gw_priority 的 Compose、Python 3、Bash、OpenSSL、unzip；可信管理员终端有 Docker 管理权限。先核对主机资源、LAN 路由、防火墙和隔离边界。不要在现有实例目录运行。
+准备 Linux/amd64、Docker Engine >= 25.0（Daemon API >= 1.44）、支持 gw_priority 与 healthcheck.start_interval 的 Docker Compose v2、Python 3、Bash、OpenSSL、unzip；可信管理员终端有 Docker 管理权限。先核对主机资源、LAN 路由、防火墙和隔离边界。不要在现有实例目录运行。
 
 **1. 校验并解包。** 把 RC.4 ZIP 与三个配套文件放入新目录 `/opt/ylreader-v2-download`（下例固定路径）。先从可信渠道独立确认外层 SHA256SUMS 的来源与摘要。进入管理员 Bash 终端（root，普通用户先执行 `sudo -i`），在同一终端完成以下步骤，不使用已有实例目录：
 

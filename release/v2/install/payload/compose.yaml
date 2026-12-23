@@ -20,9 +20,11 @@ services:
     mem_limit: 768m
     healthcheck:
       test: ["CMD","pg_isready","-h","127.0.0.1","-U","bootstrap","-d","ylreader_v2"]
-      interval: 2s
+      interval: 15s
       timeout: 2s
-      retries: 30
+      retries: 4
+      start_period: 30s
+      start_interval: 2s
   valkey:
     restart: unless-stopped
     image: ${YLREADER_VALKEY_IMAGE:?Valkey immutable local digest required}
@@ -44,9 +46,11 @@ services:
     pids_limit: 64
     healthcheck:
       test: ["CMD-SHELL","REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping | grep -qx PONG"]
-      interval: 2s
+      interval: 15s
       timeout: 2s
-      retries: 20
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
   permissions:
     # Minimal transient container-only initialization. No host root or network.
     image: ${YLREADER_PG_IMAGE:?trusted local helper image required}
@@ -140,9 +144,11 @@ services:
       worker2: {condition: service_started}
     healthcheck:
       test: ["CMD","/yreader","--v2-ready-probe"]
-      interval: 3s
+      interval: 15s
       timeout: 4s
-      retries: 15
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
 networks:
   private:
     internal: true
