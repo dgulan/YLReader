@@ -25,6 +25,7 @@ const (
 	jobReadbackLimit = 2 * time.Second
 	jobRollbackLimit = 2 * time.Second
 	jobObserveLimit  = 2 * time.Second
+	jobRenewLimit    = 2 * time.Second
 )
 
 var errWorkerStopping = errors.New("job worker stopping")
@@ -64,6 +65,7 @@ type WorkerPool struct {
 	workerID       string
 	hostPrefix     string
 	reaperInterval time.Duration
+	leaseTTL       time.Duration
 
 	mu               sync.Mutex
 	execute          func(ctx context.Context, jobID uuid.UUID) error
@@ -88,7 +90,8 @@ func NewWorkerPool(pool *pgxpool.Pool, capacity int, log *slog.Logger) *WorkerPo
 		jobs:           repository.NewJobRepository(),
 		workerID:       uuid.NewString(),
 		hostPrefix:     host,
-		reaperInterval: 10 * time.Minute,
+		reaperInterval: time.Minute,
+		leaseTTL:       repository.DefaultJobLeaseTTL,
 	}
 }
 
@@ -97,6 +100,17 @@ func (wp *WorkerPool) WithReaperInterval(d time.Duration) *WorkerPool {
 	defer wp.mu.Unlock()
 	if !wp.started && d > 0 {
 		wp.reaperInterval = d
+	}
+	return wp
+}
+
+// WithLeaseTTL is a pre-start tuning seam; the minimum accommodates a
+// three-tick, 50ms heartbeat interval in short-lease test fixtures.
+func (wp *WorkerPool) WithLeaseTTL(d time.Duration) *WorkerPool {
+	wp.mu.Lock()
+	defer wp.mu.Unlock()
+	if !wp.started && d >= 150*time.Millisecond {
+		wp.leaseTTL = d
 	}
 	return wp
 }
@@ -157,6 +171,7 @@ func (wp *WorkerPool) Start(parent context.Context) {
 	interval := wp.reaperInterval
 	wp.mu.Unlock()
 
+	wp.reapOnce(ctx)
 	wp.observeOnce(ctx)
 	go wp.observer(ctx, interval)
 	for i := 0; i < wp.capacity; i++ {
@@ -177,8 +192,29 @@ func (wp *WorkerPool) observer(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-sweep.C:
+			wp.reapOnce(ctx)
 			wp.observeOnce(ctx)
 		}
+	}
+}
+
+func (wp *WorkerPool) reapOnce(parent context.Context) {
+	ctx, cancel := jobControlContext(parent, jobObserveLimit, wp.deadline(), false)
+	defer cancel()
+	var reclaimed int64
+	err := boundedJobWrite(ctx, wp.pool, func(writeCtx context.Context, q repository.Querier) error {
+		var err error
+		reclaimed, err = wp.jobs.ReclaimExpired(writeCtx, q, repository.DefaultLegacyJobMaxAge)
+		return err
+	})
+	if err != nil {
+		if parent.Err() == nil {
+			wp.log.Warn("job lease recovery not confirmed")
+		}
+		return
+	}
+	if reclaimed > 0 {
+		wp.log.Info("expired job leases reclaimed", "count", reclaimed)
 	}
 }
 
@@ -193,7 +229,7 @@ func (wp *WorkerPool) observeOnce(parent context.Context) {
 		return
 	}
 	if n > 0 {
-		wp.log.Info("running jobs observed without current evidence of recovery", "count", n, "host", wp.hostPrefix)
+		wp.log.Info("long-running or unowned jobs observed", "count", n, "host", wp.hostPrefix)
 	}
 	if exhausted {
 		wp.log.Warn("queued job generation exhausted; manual review required")
@@ -218,7 +254,7 @@ func (wp *WorkerPool) worker(ctx context.Context) {
 
 func (wp *WorkerPool) executeNext(ctx context.Context) bool {
 	wp.mu.Lock()
-	fn, svc, stopping := wp.execute, wp.service, wp.stopping
+	fn, svc, stopping, leaseTTL := wp.execute, wp.service, wp.stopping, wp.leaseTTL
 	wp.mu.Unlock()
 	if stopping || fn == nil || ctx.Err() != nil {
 		return false
@@ -232,7 +268,7 @@ func (wp *WorkerPool) executeNext(ctx context.Context) bool {
 		return false
 	}
 	claimCtx, release := jobControlContext(ctx, jobClaimLimit, wp.deadline(), false)
-	job, err := wp.jobs.ClaimNext(claimCtx, wp.pool, wp.workerID, kinds)
+	job, err := wp.jobs.ClaimNextWithLease(claimCtx, wp.pool, wp.workerID, kinds, leaseTTL)
 	release()
 	if err != nil {
 		if !errors.Is(err, repository.ErrNotFound) && ctx.Err() == nil {
@@ -254,6 +290,18 @@ func (wp *WorkerPool) executeNext(ctx context.Context) bool {
 		wp.log.Warn("job ownership could not be confirmed before execution", "job_id", job.ID)
 		return true
 	}
+	// A heartbeat belongs to this exact claim and is joined on every return,
+	// including a recovered executor panic. No detached lease survives a job.
+	hbCtx, stopHB := context.WithCancel(local)
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		wp.heartbeat(hbCtx, x.claim, leaseTTL, cancel)
+	}()
+	defer func() {
+		stopHB()
+		<-hbDone
+	}()
 	callCtx := context.WithValue(local, jobExecutionKey{}, x)
 	determined, err := wp.executeSafe(callCtx, fn, job.ID)
 	if svc != nil {
@@ -272,6 +320,34 @@ func (wp *WorkerPool) executeNext(ctx context.Context) bool {
 		wp.log.Warn("job execution did not confirm completion", "job_id", job.ID)
 	}
 	return true
+}
+
+func (wp *WorkerPool) heartbeat(ctx context.Context, claim repository.JobClaim, leaseTTL time.Duration, cancel context.CancelFunc) {
+	interval := max(leaseTTL/3, 50*time.Millisecond)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if ctx.Err() != nil {
+				return
+			}
+			renew, release := jobControlContext(ctx, min(jobRenewLimit, interval), wp.deadline(), false)
+			err := boundedJobWrite(renew, wp.pool, func(writeCtx context.Context, q repository.Querier) error {
+				return wp.jobs.RenewLease(writeCtx, q, claim, leaseTTL)
+			})
+			release()
+			if errors.Is(err, repository.ErrJobOwnership) {
+				cancel()
+				return
+			}
+			if err != nil && ctx.Err() == nil {
+				wp.log.Warn("job lease renewal not confirmed", "job_id", claim.ID)
+			}
+		}
+	}
 }
 
 func (wp *WorkerPool) executeSafe(ctx context.Context, fn func(context.Context, uuid.UUID) error, id uuid.UUID) (determined bool, err error) {

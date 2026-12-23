@@ -219,12 +219,22 @@ func TestWave13HistoricalJobState(t *testing.T) {
 	if _, err := repo.GetByID(ctx, tx, peer, job.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("peer sees owned job: %v", err)
 	}
-	if err := repo.MarkSucceeded(ctx, tx, job.ID, 100, map[string]any{"total": 3}); err != nil {
-		t.Fatal(err)
+	claim := claimTestJob(t, ctx, repo, tx, job, "historical-success-test")
+	if err := repo.MarkSucceeded(ctx, tx, job.ID, 100, map[string]any{"total": 3}, claim); err != nil {
+		t.Fatalf("real claimant could not complete the job: %v", err)
 	}
-	if err := repo.MarkFailed(ctx, tx, job.ID, "internal_error", "synthetic late failure"); err != nil {
-		t.Fatal(err)
+	succeeded := readJobTestRow(t, ctx, repo, tx, user, job.ID)
+	if succeeded.Status != "succeeded" || succeeded.Progress != 100 || succeeded.FinishedAt == nil ||
+		succeeded.Result == nil || succeeded.ErrorCode != nil || succeeded.ErrorMessage != nil {
+		t.Fatalf("successful write did not persist the expected terminal row: %+v", succeeded)
 	}
+	if err := repo.CheckClaim(ctx, tx, claim); !errors.Is(err, ErrJobOwnership) {
+		t.Fatalf("successful terminal row still grants execution: %v", err)
+	}
+	if err := repo.MarkFailed(ctx, tx, job.ID, "internal_error", "synthetic late failure", claim); !errors.Is(err, ErrJobOwnership) {
+		t.Fatalf("late failure with formerly valid claim: %v", err)
+	}
+	assertJobTestRowUnchanged(t, ctx, repo, tx, succeeded)
 	final, err := repo.GetByID(ctx, tx, user, job.ID)
 	if err != nil || final.Status != "succeeded" || final.Progress != 100 || final.FinishedAt == nil || final.Result == nil {
 		t.Fatalf("historical final state: %+v %v", final, err)

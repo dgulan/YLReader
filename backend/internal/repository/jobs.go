@@ -117,20 +117,70 @@ func (c JobClaim) valid(id uuid.UUID) bool {
 	return c.ID == id && id != uuid.Nil && c.WorkerID != "" && c.Attempts > 0
 }
 
+// DefaultJobLeaseTTL and DefaultLegacyJobMaxAge govern running-job ownership.
+const (
+	DefaultJobLeaseTTL     = 2 * time.Minute
+	DefaultLegacyJobMaxAge = 2 * time.Hour
+)
+
 // ClaimNext increments the generation while the queued row is locked. An
 // exhausted generation is left queued for operator inspection.
 func (r *JobRepository) ClaimNext(ctx context.Context, q Querier, worker string, kinds []string) (*Job, error) {
+	return r.ClaimNextWithLease(ctx, q, worker, kinds, DefaultJobLeaseTTL)
+}
+
+// ClaimNextWithLease issues a claim and its lease using the database clock.
+func (r *JobRepository) ClaimNextWithLease(ctx context.Context, q Querier, worker string, kinds []string, leaseTTL time.Duration) (*Job, error) {
+	if leaseTTL.Milliseconds() <= 0 {
+		return nil, errors.New("job lease TTL must be at least one millisecond")
+	}
 	if worker == "" || len(kinds) == 0 {
 		return nil, ErrJobOwnership
 	}
 	return scanJob(q.QueryRow(ctx, `UPDATE jobs
-		SET status = 'running', worker_id = $1, started_at = now(), attempts = attempts + 1
+		SET status = 'running', worker_id = $1, started_at = now(),
+		expires_at = now() + ($3::bigint * interval '1 millisecond'), attempts = attempts + 1
 		WHERE id = (
 			SELECT id FROM jobs
 			WHERE status = 'queued' AND attempts < 32767 AND type::text = ANY($2::text[])
 			ORDER BY created_at, id
 			FOR UPDATE SKIP LOCKED LIMIT 1
-		) RETURNING `+jobColumns, worker, kinds))
+		) RETURNING `+jobColumns, worker, kinds, leaseTTL.Milliseconds()))
+}
+
+// RenewLease extends only the same running claim; a terminal or replaced claim
+// cannot renew. The database clock, not an executor's wall clock, sets expiry.
+func (r *JobRepository) RenewLease(ctx context.Context, q Querier, claim JobClaim, leaseTTL time.Duration) error {
+	if !claim.valid(claim.ID) {
+		return ErrJobOwnership
+	}
+	if leaseTTL.Milliseconds() <= 0 {
+		return errors.New("job lease TTL must be at least one millisecond")
+	}
+	return checkJobWrite(q.Exec(ctx, `UPDATE jobs
+		SET expires_at = now() + ($4::bigint * interval '1 millisecond')
+		WHERE id = $1 AND status = 'running' AND worker_id = $2 AND attempts = $3`,
+		claim.ID, claim.WorkerID, claim.Attempts, leaseTTL.Milliseconds()))
+}
+
+// ReclaimExpired marks conclusively expired or abandoned legacy claims failed.
+// It never requeues work or infers an outcome from a worker's hostname.
+func (r *JobRepository) ReclaimExpired(ctx context.Context, q Querier, legacyMaxAge time.Duration) (int64, error) {
+	if legacyMaxAge.Milliseconds() <= 0 {
+		return 0, errors.New("legacy job maximum age must be positive")
+	}
+	tag, err := q.Exec(ctx, `UPDATE jobs
+		SET status = 'failed', error_code = 'worker_lease_expired',
+			error_message = 'worker lease expired before job completion', finished_at = now()
+		WHERE status = 'running'
+		AND ((expires_at IS NOT NULL AND expires_at < now())
+			OR worker_id IS NULL
+			OR (expires_at IS NULL AND started_at < now() - ($1::bigint * interval '1 millisecond')))`,
+		legacyMaxAge.Milliseconds())
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 // CheckClaim reads current ownership without acquiring or changing the row.
@@ -218,8 +268,7 @@ func (r *JobRepository) Cancel(ctx context.Context, q Querier, userID, jobID uui
 	return err == nil, err
 }
 
-// Observe returns counts for reporting only. Age and missing ownership are not
-// evidence that a running task can be reclaimed.
+// Observe reports counts only. ReclaimExpired separately applies the lease policy.
 func (r *JobRepository) Observe(ctx context.Context, q Querier) (longRunning int64, exhausted bool, err error) {
 	err = q.QueryRow(ctx, `SELECT
 		(SELECT count(*) FROM jobs WHERE status = 'running'
