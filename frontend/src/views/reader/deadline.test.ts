@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { RequestDeadlineError, withDeadline } from './deadline'
+import { RequestDeadlineError, withDeadline } from '@/api/deadline'
 
 afterEach(() => vi.useRealTimers())
 it('bounds waiting and aborts even when the underlying operation ignores cancellation', async () => {

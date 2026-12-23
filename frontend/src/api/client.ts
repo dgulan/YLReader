@@ -1,8 +1,22 @@
 import type { components } from './schemaV2'
-import type { components as Legacy } from './schema'
 import { BrowserSessionV2, BrowserSessionError, clearLegacyBrowserCredentialKeys, type BrowserAccountV2 } from './browserSessionV2'
-// Legacy TokensResponse is retained solely as a type for historical test fixtures. Never read it at runtime.
-export type Model<K extends keyof components['schemas'] | 'TokensResponse'> = K extends keyof components['schemas'] ? components['schemas'][K] : Legacy['schemas']['TokensResponse']
+// Legacy token shape is a compile-time fixture for historical tests only.
+interface LegacyTokensFixture {
+  access_token: string
+  refresh_token: string
+  token_type: 'Bearer'
+  expires_in: number
+  user: {
+    id: string
+    username: string
+    display_name?: string | null
+    role: 'admin' | 'user'
+    token_version: number
+    created_at: string
+    last_login_at?: string | null
+  }
+}
+export type Model<K extends keyof components['schemas'] | 'TokensResponse'> = K extends keyof components['schemas'] ? components['schemas'][K] : LegacyTokensFixture
 export const sessionEvents = new EventTarget()
 const changeKey = 'ylreader-v2-session-change'
 function browserStorage(): Storage | undefined { try { return typeof window==='undefined' ? undefined : window.sessionStorage } catch { return undefined } }

@@ -8,7 +8,7 @@
     "build": "vite build",
     "type-check": "vue-tsc --noEmit",
     "preview": "vite preview",
-    "generate:api": "openapi-typescript ../docs/openapi.yaml -o src/api/schema.d.ts",
+    "generate:api": "openapi-typescript ../docs/openapi-v2-candidate.yaml -o src/api/schemaV2.d.ts",
     "test": "vitest run",
     "test:e2e": "playwright test"
   },
