@@ -22,7 +22,6 @@ p=argparse.ArgumentParser(allow_abbrev=False,description='Check fixed YLReader R
 p.add_argument('--env-file',required=True,type=pathlib.Path);p.add_argument('--archive',required=True,type=pathlib.Path);p.add_argument('--sha256',required=True)
 p.add_argument('--check-loaded',action='store_true',help='Also check four pre-pulled linux/amd64 images')
 p.add_argument('--project-name',default='ylreader-v2-rc2')
-a=p.parse_args()
 root=pathlib.Path(__file__).resolve().parent
 def check(ok,why):
  if not ok: raise SystemExit('REFUSE: '+why)
@@ -128,10 +127,9 @@ def port_number(value):
  check(1<=port<=65535 and str(port)==value,'canonical HTTPS port required')
  return port
 
-def config():
- check(re.fullmatch(r"[a-z0-9][a-z0-9_-]*",a.project_name),"invalid project name")
- check(re.fullmatch('[0-9a-f]{64}',a.sha256) and h(a.archive.read_bytes())==a.sha256,'archive SHA256 mismatch')
- with zipfile.ZipFile(a.archive) as z:
+def verify_archive(root,archive,sha256):
+ check(re.fullmatch('[0-9a-f]{64}',sha256) and h(archive.read_bytes())==sha256,'archive SHA256 mismatch')
+ with zipfile.ZipFile(archive) as z:
   check(z.testzip() is None and len(z.namelist())==len(set(z.namelist())) and all(pathlib.PurePosixPath(n).name==n for n in z.namelist()),'archive members')
   sums=(root/'SHA256SUMS').read_text().splitlines()
   files={n for n in z.namelist() if n!='SHA256SUMS'}
@@ -143,6 +141,10 @@ def config():
    check(h(z.read(n))==digest and h((root/n).read_bytes())==digest,'content mismatch: '+n)
    files.remove(n)
   check(not files,'missing checksum entries')
+
+def config():
+ check(re.fullmatch(r"[a-z0-9][a-z0-9_-]*",a.project_name),"invalid project name")
+ verify_archive(root,a.archive,a.sha256)
  f=a.env_file.absolute()
  try:
   values,access,source,plan=read_config(root,f)
@@ -256,6 +258,7 @@ def config():
    verify_loaded(x,image,role)
  print('NET_DEFAULT_PREFLIGHT_PASS; no container started')
 if __name__=='__main__':
+ a=p.parse_args()
  try:config()
  except (OSError,ValueError,KeyError,zipfile.BadZipFile,subprocess.SubprocessError):raise SystemExit('REFUSE: invalid package or local config')
 
