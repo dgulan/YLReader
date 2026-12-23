@@ -12,7 +12,7 @@ import (
 )
 
 // TestWorkerPoolMultiInstanceIsolation 覆盖 v1.3 / DEF-CODE-07：
-// 启动自愈只能回收「本机旧实例 + 跨机超时 + 历史 NULL」三类，跨机且未超时的活跃任务必须保持 running。
+// 启动自愈只回收明确租约过期或历史无主/超限；同机和跨机未过期租约均保持 running。
 func TestWorkerPoolMultiInstanceIsolation(t *testing.T) {
 	pool := testutil.TestPool(t)
 	userID := seedUserForServiceTest(t, pool)
@@ -26,22 +26,22 @@ func TestWorkerPoolMultiInstanceIsolation(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. 远端健康实例：跨主机、10 分钟前开始 → 必须保持 running。
+	// 1. 远端健康实例：即使 started_at 超过 2h，明确有效的租约仍须保持 running。
 	remoteWorkerID := "remotehost-999-001"
 	var jobA uuid.UUID
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO jobs (user_id, type, status, worker_id, started_at)
-		VALUES ($1, 'full_cache', 'running', $2, now() - interval '10 minutes')
+		INSERT INTO jobs (user_id, type, status, worker_id, started_at, expires_at)
+		VALUES ($1, 'full_cache', 'running', $2, now() - interval '3 hours', now() + interval '1 minute')
 		RETURNING id`, userID, remoteWorkerID).Scan(&jobA); err != nil {
 		t.Fatalf("insert job A: %v", err)
 	}
 
-	// 2. 同机已崩溃实例：同主机前缀、1 分钟前开始 → 必须立即 failed。
+	// 2. 同机已崩溃实例：明确过期租约 → 必须立即 failed（不能仅靠前缀）。
 	staleLocalWorkerID := wp.hostPrefix + "oldpid-002"
 	var jobB uuid.UUID
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO jobs (user_id, type, status, worker_id, started_at)
-		VALUES ($1, 'full_cache', 'running', $2, now() - interval '1 minute')
+		INSERT INTO jobs (user_id, type, status, worker_id, started_at, expires_at)
+		VALUES ($1, 'full_cache', 'running', $2, now() - interval '1 minute', now() - interval '1 second')
 		RETURNING id`, userID, staleLocalWorkerID).Scan(&jobB); err != nil {
 		t.Fatalf("insert job B: %v", err)
 	}
@@ -53,6 +53,19 @@ func TestWorkerPoolMultiInstanceIsolation(t *testing.T) {
 		VALUES ($1, 'full_cache', 'running', NULL, now() - interval '1 minute')
 		RETURNING id`, userID).Scan(&jobC); err != nil {
 		t.Fatalf("insert job C: %v", err)
+	}
+
+	// Same hostname / different live instance is not proof of abandonment.
+	var jobD, jobE uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO jobs (user_id,type,status,worker_id,started_at,expires_at)
+		VALUES ($1,'full_cache','running',$2,now()-interval '3 hours',now()+interval '1 minute') RETURNING id`,
+		userID, wp.hostPrefix+"live-other").Scan(&jobD); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO jobs (user_id,type,status,worker_id,started_at)
+		VALUES ($1,'full_cache','running',$2,now()-interval '1 minute') RETURNING id`,
+		userID, wp.hostPrefix+"legacy-recent").Scan(&jobE); err != nil {
+		t.Fatal(err)
 	}
 
 	// 4. 触发启动自愈。
@@ -79,4 +92,17 @@ func TestWorkerPoolMultiInstanceIsolation(t *testing.T) {
 	if statusC != "failed" {
 		t.Fatalf("job C (legacy NULL worker_id) must be failed immediately, got %s", statusC)
 	}
+	for _, id := range []uuid.UUID{jobB, jobC} {
+		status, code := jobStatusAndCode(t, pool, id)
+		if status != "failed" || code != "worker_lease_expired" {
+			t.Fatalf("incorrect recovery %s %s", status, code)
+		}
+	}
+	for _, id := range []uuid.UUID{jobD, jobE} {
+		status, code := jobStatusAndCode(t, pool, id)
+		if status != "running" || code != "" {
+			t.Fatalf("same-node live/recent legacy job reclaimed: %s %s", status, code)
+		}
+	}
+
 }

@@ -25,10 +25,7 @@ func TestMain(m *testing.M) {
 	)
 }
 
-// isolateWorkerIdentity 给测试池分配独立的「主机前缀 + 实例标识」。
-// 目的：`go test ./...` 会并行启动多个包进程（api/service 等），它们共享同一台机器与
-// 同一个测试库；若沿用真实 hostname 前缀，任一池的启动巡检都会把另一进程的正常 running
-// 任务当作「同机旧实例」回收，造成跨包误杀。生产环境仍使用真实 hostname（本函数仅测试用）。
+// isolateWorkerIdentity 给测试实例分配独立身份。W1 仅凭明确租约及历史兼容条件回收，主机名前缀不授予回收权限。
 func isolateWorkerIdentity(wp *WorkerPool, tag string) {
 	suffix := fmt.Sprintf("%s-%d-%d", tag, os.Getpid(), time.Now().UnixNano())
 	wp.hostPrefix = "testhost-" + suffix + "-"

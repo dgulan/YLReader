@@ -99,7 +99,9 @@ func TestCacheJobCatalogueSnapshot(t *testing.T) {
 				return &fetcher.Response{StatusCode: 200, FinalURL: addr, Body: []byte("<p>fixture</p>")}, nil
 			})
 			execConsistencySQL(t, pool, `UPDATE book_sources SET rules='{"ruleContent":{"content":"p@text"}}' WHERE id=$1`, f.b)
-			jobs := NewJobService(pool, NewContentService(pool, fetch, nil, cache.NewMemory(), nil, nil), nil, nil)
+			wp := NewWorkerPool(pool, 1, nil)
+			jobs := NewJobService(pool, NewContentService(pool, fetch, nil, cache.NewMemory(), nil, nil), wp, nil)
+			wp.SetExecuteFunc(jobs.ExecuteJob)
 			bad := -1
 			if _, err := jobs.CacheBook(ctx, f.user, f.book, CacheBookInput{FromChapter: &bad}); !errors.Is(err, repository.ErrInvalidArgument) {
 				t.Fatalf("invalid range: %v", err)
@@ -157,9 +159,14 @@ func TestCacheJobCatalogueSnapshot(t *testing.T) {
 			case "maximum_index":
 				replace(makeChapter(math.MaxInt32))
 			}
-			execConsistencySQL(t, pool, `UPDATE jobs SET status='running' WHERE id=$1`, job.ID)
-			if err := jobs.ExecuteJob(ctx, job.ID); err != nil {
-				t.Fatal(err)
+			// Raw status writes or a job ID alone must not confer execution authority.
+			if err := jobs.ExecuteJob(ctx, job.ID); !errors.Is(err, repository.ErrJobOwnership) {
+				t.Fatalf("unclaimed execution: %v", err)
+			}
+			// A synchronous real WorkerPool claim exercises the normal execution
+			// entrypoint and waits for its heartbeat without racing the catalogue tracer.
+			if !wp.executeNext(ctx) {
+				t.Fatal("worker did not claim the queued catalogue job")
 			}
 			final, err := jobs.jobs.GetByID(ctx, pool, f.user, job.ID)
 			if err != nil || final.Result == nil || final.Status != "succeeded" {
