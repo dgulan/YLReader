@@ -1,12 +1,12 @@
-# YLReader v2.0.0-rc.4 · 安装向导（Linux/amd64）
+# YLReader v2.0.0-rc.5 · 安装向导（Linux/amd64）
 
-**非 latest Pre-release，真实 LAN 向导新装限定通过，不是 GA。** 沿用 RC.2 四个固定镜像和 RC.3 网络/安全契约，不是覆盖升级包。RC.3 原资产不变。
+**非 latest Pre-release，真实 LAN 向导新装限定通过，不是 GA。** 采用已验收新 App/Worker 镜像，固定 PG 16.16 与 Valkey 8.1.13，保留 RC.3/RC.4 网络与数据安全契约，不是覆盖升级包。RC.2–RC.4 原资产不变。
 
 ## 1. 全新安装：三步
 
 准备 Linux/amd64、Docker Engine >= 25.0（Daemon API >= 1.44）、支持 gw_priority 与 healthcheck.start_interval 的 Docker Compose v2、Python 3、Bash、OpenSSL、unzip；可信管理员终端有 Docker 管理权限。先核对主机资源、LAN 路由、防火墙和隔离边界。不要在现有实例目录运行。
 
-**1. 校验并解包。** 把 RC.4 ZIP 与三个配套文件放入新目录 `/opt/ylreader-v2-download`（下例固定路径）。先从可信渠道独立确认外层 SHA256SUMS 的来源与摘要。进入管理员 Bash 终端（root，普通用户先执行 `sudo -i`），在同一终端完成以下步骤，不使用已有实例目录：
+**1. 校验并解包。** 把 RC.5 ZIP 与三个配套文件放入新目录 `/opt/ylreader-v2-download`（下例固定路径）。先从可信渠道独立确认外层 SHA256SUMS 的来源与摘要。进入管理员 Bash 终端（root，普通用户先执行 `sudo -i`），在同一终端完成以下步骤，不使用已有实例目录：
 
 ```bash
 set -e
@@ -14,7 +14,7 @@ cd /opt/ylreader-v2-download
 sha256sum -c SHA256SUMS
 umask 077
 mkdir /opt/ylreader-v2-install
-unzip YLReader-v2.0.0-rc.4-linux-amd64-install.zip -d /opt/ylreader-v2-install
+unzip YLReader-v2.0.0-rc.5-linux-amd64-install.zip -d /opt/ylreader-v2-install
 cd /opt/ylreader-v2-install
 sha256sum -c SHA256SUMS
 ```
@@ -28,7 +28,7 @@ from pathlib import Path
 import stat, zipfile
 root = Path("/opt/ylreader-v2-install")
 assert root.is_dir() and not root.is_symlink() and not list(root.iterdir())
-with zipfile.ZipFile("YLReader-v2.0.0-rc.4-linux-amd64-install.zip") as z:
+with zipfile.ZipFile("YLReader-v2.0.0-rc.5-linux-amd64-install.zip") as z:
     assert len(z.infolist()) == 19 and len(set(z.namelist())) == 19 and z.testzip() is None
     for item in z.infolist():
         assert Path(item.filename).name == item.filename and stat.S_ISREG(item.external_attr >> 16)
@@ -43,7 +43,7 @@ sha256sum -c SHA256SUMS
 **2. 运行向导。** 无需手填 .env 或跨终端传变量。外层可信 SHA256SUMS 必须在解包目录之外：
 
 ```bash
-python3 -B setup.py --archive /opt/ylreader-v2-download/YLReader-v2.0.0-rc.4-linux-amd64-install.zip --checksums /opt/ylreader-v2-download/SHA256SUMS
+python3 -B setup.py --archive /opt/ylreader-v2-download/YLReader-v2.0.0-rc.5-linux-amd64-install.zip --checksums /opt/ylreader-v2-download/SHA256SUMS
 ```
 
 也可使用 `--sha256 <可信ZIP摘要>` 代替 `--checksums`；不提供两者时，需交互粘贴独立核验的摘要。不得使用包内 SHA256SUMS 给 ZIP 自证。
@@ -68,7 +68,7 @@ python3 -B setup.py --archive /opt/ylreader-v2-download/YLReader-v2.0.0-rc.4-lin
 PROJECT=ylreader-v2
 CONFIG=/opt/ylreader-v2-config/.env
 INSTALL_DIR=/opt/ylreader-v2-install
-ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-rc.4-linux-amd64-install.zip
+ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-rc.5-linux-amd64-install.zip
 SHA='替换为独立核验的64位ZIP摘要'
 python3 preflight.py --project-name "$PROJECT" --env-file "$CONFIG" --archive "$ZIP" --sha256 "$SHA" --check-loaded
 YLREADER_INSTALL_SHA256="$SHA" bash install-fresh.sh "$PROJECT" "$CONFIG" "$ZIP"
@@ -95,14 +95,14 @@ bash maintain.sh "$PROJECT" "$CONFIG" recreate-app
 
 ## 3. 已有实例的升级、备份和恢复
 
-**镜像运行时仍是 RC.2，RC.4仅改变首次安装入口。** 已验收 R1 实例无需重复部署或换镜像，也无需复制本 ZIP 覆盖现有程序目录。公开 RC.2、私有 fix、旧 F6/COVER 现场的实际配置链与 RC.4安装包可能不同，不能拿 `install-fresh.sh` 直接覆盖。没有经RC.4验收的一键原地升级；既有实例采用保留旧项目的配对备份及独立恢复路径：
+**RC.5 更新 App 与 Worker，未取得任意旧版通用原地升级资格。** 不要在已安装的实例直接覆盖本 ZIP、配置或镜像引用。公开 RC.2、私有 fix、旧 F6/COVER 现场的实际配置链与 RC.5 安装包可能不同，不能拿 `install-fresh.sh` 直接覆盖。没有经 RC.5 验收的一键原地升级；既有实例采用保留旧项目的配对备份及独立恢复路径：
 
 1. 从旧版安装目录确认实际固定镜像、项目名、全部有序 Compose 文件、卷和数据库实例身份、配置与证书；停止新写入，排空在途工作，并停止使用该数据库与书库卷的所有 App。
 2. **使用旧版匹配的维护/备份入口**，按 `BACKUP-RECOVERY.md` 中的实际 `/backup v2-id`、`v2-library-seal`、`v2-create`、`v2-inspect` 生成加密 Format 2 应用归档和同切面的独立书库副本/清单，保管32字节归档密钥与书源 keyring。默认4 GiB 明文/分段暂存预算，不是完整书库容量。未经认证读回或容量不足，停在旧版，恢复原服务。
 3. 按该文档的恢复步骤建立新项目、新配置、新网络、新目标 PG/Valkey/Worker 与独立书库，迁移目标但**不要启动 App 或执行 seed 初始化**。新配置可使用本包 `compose-chain.sh` 的持久模式选择；不能直接运行会启动 App 的 `install-fresh.sh` 作为恢复入口。从版本匹配的维护环境执行 `/backup v2-restore`，以明确目标 DB UUID、独立书库身份和 Valkey run_id 完成恢复；恢复环境的最小权限、密钥挂载、容量和依赖必须先核定。保持目标不对公网开放。
 4. 独立核验数据、对象摘要、用户名/密码、书架、进度、书签、合法搜索以及 HTTPS 就绪，确认目标非 pending 后才能切换入口。保持原项目/配置/卷及独立备份不动。若恢复、账号、数据或网络异常，保持目标隔离、继续原服务；回执不明不自动重试，不直接切换旧卷。新写入后旧切面不能视为无损回退。
 
-这是沿用已经存在的 Format 2 版本化备份/恢复和迁移原则，不是RC.4已取得所有旧版/现场原地升级资格；实际旧版切换仍须逐实例独立验证。历史 App-only 工具只针对其明确合格的版本及 Compose 链，不拿来改变安装网络。V1/Format 1 不直接兼容。
+这是沿用已经存在的 Format 2 版本化备份/恢复和迁移原则，不是 RC.5 已取得所有旧版/现场原地升级资格；实际旧版切换仍须逐实例独立验证。历史 App-only 工具只针对其明确合格的版本及 Compose 链，不拿来改变安装网络。V1/Format 1 不直接兼容。
 
 ## 4. 卸载：默认保留全部数据
 
@@ -123,4 +123,4 @@ bash maintain.sh "$PROJECT" "$CONFIG" status
 
 ## 5. 资格边界
 
-RC.4 为非 latest Pre-release；真实 LAN 向导新装和 Chrome 业务7/7、账号及阅读持久性、App 停启重建限定通过。四个固定镜像及 Compose 拓扑、配置模板、数据恢复合同不变。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。
+RC.5 为非 latest Pre-release；真实 LAN 向导新装12秒，真实 Chrome 桌面及模拟375px 八项 UX、账号隔离、阅读、App 停启重建的精确进度和书签限定通过。新 App 与 Worker 公开摘要等价验证通过，PG/Valkey 固定，既有网络隔离和数据恢复合同保留。稳态探活15s、启动期2s；同 VM 有界空闲采样 CPU 6.89%→1.30%（降约81.2%），平均内存136.88 MiB，OOM=0。真实手机/Safari、本轮真实书源和现场 Worker 崩溃/断电未测。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。
