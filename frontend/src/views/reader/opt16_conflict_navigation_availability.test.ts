@@ -53,6 +53,8 @@ async function open(conflicted: boolean) {
   app.use(createPinia()).use(router).mount(host)
   await vi.waitFor(() => expect(host?.querySelector('.reader-status')?.textContent).toContain(conflicted ? '进度有冲突' : '进度已同步'))
   await vi.waitFor(() => expect(host?.querySelector('.chapter-body')?.textContent).toBe('中段'))
+  // Content is populated before restorePosition, animation frame and boot checkpoint complete.
+  await vi.waitFor(() => expect(host?.querySelector<HTMLButtonElement>('.reader-settings-toggle')?.disabled).toBe(false))
   return { host, apiSave }
 }
 afterEach(() => {
@@ -83,4 +85,91 @@ describe('TestOPT16ConflictNavigationAvailability', () => {
     const { host } = await open(false)
     await vi.waitFor(() => expect([...host.querySelectorAll<HTMLButtonElement>('.reader-nav-button')].map(b => b.disabled)).toEqual([false, false]))
   })
+})
+
+function keydown(key: string, init: KeyboardEventInit = {}, target: EventTarget = window) {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+  target.dispatchEvent(event)
+  return event
+}
+it('keyboard chapter navigation and chapter-end buttons use real chapter transitions', async () => {
+  // jsdom does not implement Range layout; match the existing reader appearance fixture.
+  if (!Range.prototype.getBoundingClientRect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+    configurable: true, value: () => new DOMRect(0, 100, 1, 1),
+  })
+  const { host, apiSave } = await open(false)
+  apiSave.mockImplementation(async (_, data, version) => ({ book_id: id, chapter_index: data.chapter_index,
+    char_offset: data.char_offset ?? 0, chapter_ratio: data.chapter_ratio ?? 0, version: version + 1 }))
+  const nav = host.querySelector<HTMLElement>('.chapter-end-nav')!
+  expect(nav.getAttribute('aria-label')).toBe('章末翻章')
+  expect(keydown('ArrowRight').defaultPrevented).toBe(true)
+  await vi.waitFor(() => expect(host.querySelector('.chapter-body')?.textContent).toBe('结尾'))
+  await vi.waitFor(() => expect(nav.querySelectorAll('button')[0]!.disabled).toBe(false))
+  expect(nav.querySelectorAll('button')[1]!.disabled).toBe(true)
+  expect(nav.textContent).toContain('已是最后一章')
+  expect(keydown('ArrowRight').defaultPrevented).toBe(false)
+  nav.querySelectorAll('button')[0]!.click()
+  await vi.waitFor(() => expect(host.querySelector('.chapter-body')?.textContent).toBe('中段'))
+  await vi.waitFor(() => expect(nav.querySelectorAll('button')[0]!.disabled).toBe(false))
+  expect(host.querySelector('.reader-header')?.getAttribute('style') ?? '').not.toContain('display: none')
+  expect(keydown('ArrowLeft').defaultPrevented).toBe(true)
+  await vi.waitFor(() => expect(host.querySelector('.chapter-body')?.textContent).toBe('开头'))
+})
+it('scrolls within the chapter, avoids controls, modifiers and open dialogs', async () => {
+  const { host } = await open(false)
+  const v = host.querySelector<HTMLElement>('.reader-viewport')!
+  const scrollBy = vi.fn()
+  Object.defineProperties(v, { clientHeight: { value: 1000 }, scrollBy: { value: scrollBy } })
+  expect(keydown(' ', {}, v).defaultPrevented).toBe(true)
+  expect(keydown(' ', { shiftKey: true }, v).defaultPrevented).toBe(true)
+  expect(scrollBy.mock.calls).toEqual([[{ top: 850, behavior: 'auto' }], [{ top: -850, behavior: 'auto' }]])
+  const button = host.querySelector<HTMLButtonElement>('.reader-nav-button')!
+  expect(keydown(' ', {}, button).defaultPrevented).toBe(false)
+  expect(keydown('ArrowRight', { ctrlKey: true }, v).defaultPrevented).toBe(false)
+  expect(keydown('ArrowRight', { metaKey: true }, v).defaultPrevented).toBe(false)
+  expect(keydown('ArrowRight', { altKey: true }, v).defaultPrevented).toBe(false)
+  const handled = vi.fn((event: Event) => event.preventDefault())
+  v.addEventListener('keydown', handled, { once: true })
+  keydown('ArrowRight', {}, v)
+  expect(handled).toHaveBeenCalledTimes(1)
+  const input = document.createElement('input'); host.append(input); input.focus()
+  expect(keydown('ArrowRight', {}, input).defaultPrevented).toBe(false)
+  const edit = document.createElement('div'); edit.setAttribute('contenteditable','true'); host.append(edit)
+  expect(keydown(' ', {}, edit).defaultPrevented).toBe(false)
+  host.querySelector<HTMLButtonElement>('[aria-controls="reader-directory"]')!.click()
+  await nextTick()
+  expect(keydown('ArrowRight', {}, v).defaultPrevented).toBe(false)
+  expect(scrollBy).toHaveBeenCalledTimes(2)
+  expect(host.querySelector('.chapter-body')?.textContent).toBe('中段')
+})
+it('declines keyboard and chapter-end navigation in progress conflict', async () => {
+  const { host, apiSave } = await open(true)
+  expect([...host.querySelectorAll<HTMLButtonElement>('.chapter-end-nav button')].map(b => b.disabled)).toEqual([true, true])
+  expect(keydown('ArrowRight').defaultPrevented).toBe(false)
+  expect(keydown(' ').defaultPrevented).toBe(false)
+  expect(apiSave).not.toHaveBeenCalled()
+})
+it('closes settings on a body click without immersion, and handles Escape in priority order', async () => {
+  const { host } = await open(false)
+  const settings = host.querySelector<HTMLButtonElement>('.reader-settings-toggle')!
+  const viewport = host.querySelector<HTMLElement>('.reader-viewport')!
+  settings.click(); await nextTick()
+  expect(host.querySelector('#reader-settings')).not.toBeNull()
+  viewport.click(); await nextTick()
+  expect(host.querySelector('#reader-settings')).toBeNull()
+  expect(host.querySelector<HTMLElement>('.reader-header')!.style.display).not.toBe('none')
+  settings.click(); await nextTick()
+  expect(keydown('Escape').defaultPrevented).toBe(true)
+  await nextTick(); expect(host.querySelector('#reader-settings')).toBeNull()
+  viewport.click(); await nextTick()
+  expect(host.querySelector<HTMLElement>('.reader-header')!.style.display).toBe('none')
+  expect(keydown('Escape', {}, viewport).defaultPrevented).toBe(true)
+  await nextTick(); expect(host.querySelector<HTMLElement>('.reader-header')!.style.display).not.toBe('none')
+})
+
+it('removes the window keyboard listener when the reader unmounts', async () => {
+  await open(false)
+  app!.unmount(); app = undefined
+  expect(keydown('ArrowRight').defaultPrevented).toBe(false)
+  expect(keydown(' ').defaultPrevented).toBe(false)
 })

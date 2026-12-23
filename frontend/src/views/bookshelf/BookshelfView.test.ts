@@ -203,3 +203,89 @@ it('expands search failures when <= 2 and collapses when > 2', async () => {
   const details = host.querySelector('details.failure-details')
   expect(details).toBeNull()
 })
+
+function importOwner(id = 'import-owner') {
+  setSession({ access_token:'import-fixture', user: { id, username: id, role: 'user', created_at: '' } })
+}
+function importResult(id: string): Model<'BookImportResult'> {
+  return { book: { id, book_type: 'local', name: id, author: '', total_chapters: 1 } as Model<'Book'>,
+    chapter_count: 1, file_type: 'txt', file_hash: 'synthetic' }
+}
+function chooseFiles(files: File[]) {
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="导入本地书"]')!
+  expect(input.multiple).toBe(true)
+  Object.defineProperty(input, 'files', { configurable: true, value: files })
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+}
+function dropFiles(files: File[]) {
+  const event = new Event('drop', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files, items: [] } })
+  host.querySelector('main')!.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(true)
+}
+it('imports sequentially, isolates failed and oversized files, refreshes the shelf once', async () => {
+  importOwner()
+  const list = vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20})
+  let finish!: (value: Model<'BookImportResult'>) => void
+  const first = new Promise<Model<'BookImportResult'>>(resolve => { finish = resolve })
+  const upload = vi.spyOn(api,'importBook').mockReturnValueOnce(first).mockRejectedValueOnce(new Error('synthetic failure')).mockResolvedValueOnce(importResult('three'))
+  await mount(); await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+  const big = new File(['x'],'large.txt'); Object.defineProperty(big,'size',{value:100*1024*1024+1})
+  chooseFiles([new File(['1'],'one.txt'),new File(['2'],'two.epub'),big,new File(['3'],'three.TXT')])
+  await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(1))
+  finish(importResult('one'))
+  await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(3))
+  await vi.waitFor(() => expect(host.querySelector('[title="已导入 2 本，失败 2 本"]')).not.toBeNull())
+  expect(upload.mock.calls.map(c => c[0].name)).toEqual(['one.txt','two.epub','three.TXT'])
+  expect(host.querySelector('[title*="文件不能超过 100 MiB"]')).not.toBeNull()
+  expect(host.querySelector('[title*="two.epub"]')).not.toBeNull()
+  expect(list).toHaveBeenCalledTimes(2)
+})
+it('drop accepts supported formats only, and puts cache tasks in the heading', async () => {
+  importOwner()
+  vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20})
+  const upload = vi.spyOn(api,'importBook').mockResolvedValue(importResult('drop'))
+  await mount()
+  dropFiles([new File(['1'],'one.txt'), new File(['2'],'two.epub'), new File(['3'],'ignore.pdf')])
+  await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(2))
+  await vi.waitFor(() => expect(host.querySelector('[title*="ignore.pdf"]')).not.toBeNull())
+  expect(upload.mock.calls.map(c => c[0].name)).toEqual(['one.txt','two.epub'])
+  const cache = host.querySelector('.page-heading [aria-controls="local-cache-tasks"]')!
+  expect(cache.textContent).toContain('本机缓存任务')
+  expect(cache.getAttribute('aria-expanded')).toBe('false')
+})
+it('opens the exact single imported book and discards stale import on account switch', async () => {
+  importOwner()
+  vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20})
+  const upload = vi.spyOn(api,'importBook').mockResolvedValueOnce(importResult('single'))
+  const router = await mount()
+  router.addRoute({path:'/reader/:bookId',component:{render:()=>h('div','reader')}})
+  chooseFiles([new File(['1'],'one.txt')])
+  await vi.waitFor(() => expect(host.querySelector('.import-read')).not.toBeNull())
+  host.querySelector<HTMLButtonElement>('.import-read')!.click()
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/reader/single'))
+  await router.push('/'); await nextTick()
+  let finish!: (value: Model<'BookImportResult'>) => void
+  upload.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  chooseFiles([new File(['1'],'old.txt'),new File(['2'],'old2.txt')])
+  await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(2))
+  importOwner('different-account'); finish(importResult('old-private'))
+  await nextTick(); await nextTick()
+  expect(upload).toHaveBeenCalledTimes(2)
+  expect(host.textContent).not.toContain('old-private')
+  expect(host.querySelector('.import-read')).toBeNull()
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="导入本地书"]')?.disabled).toBe(false)
+})
+
+it('ignores dropped directory entries even if their name ends in .txt', async () => {
+  importOwner()
+  vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20})
+  const upload = vi.spyOn(api,'importBook')
+  await mount()
+  const event = new Event('drop', { bubbles: true, cancelable: true })
+  const file = new File([], 'directory.txt')
+  Object.defineProperty(event,'dataTransfer',{value:{types:['Files'],files:[file],items:[{kind:'file',webkitGetAsEntry:()=>({isDirectory:true,name:'directory.txt'}),getAsFile:()=>file}]}})
+  host.querySelector('main')!.dispatchEvent(event)
+  await vi.waitFor(() => expect(host.querySelector('[title*="不支持的格式或目录"]')).not.toBeNull())
+  expect(upload).not.toHaveBeenCalled()
+})
