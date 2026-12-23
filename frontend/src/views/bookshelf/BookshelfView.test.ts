@@ -14,7 +14,12 @@ vi.mock('element-plus', async () => {
     ...panels,
     ElDialog: (_: unknown, { slots, attrs }: { slots: { default?: () => VNode[] }; attrs: Record<string, unknown> }) =>
       attrs.modelValue ? h('div', { role: 'dialog', 'aria-label': attrs.title }, slots.default?.()) : null,
-    ElInput: (_: unknown, { attrs }: { attrs: Record<string, unknown> }) => h('input', { 'aria-label': attrs['aria-label'], value: attrs.modelValue }),
+    ElInput: {
+      props: ['modelValue'], emits: ['update:modelValue'],
+      setup(props: {modelValue?: string}, {attrs,emit}: {attrs:Record<string,unknown>;emit:(e:'update:modelValue',v:string)=>void}) {
+        return () => h('input',{'aria-label':attrs['aria-label'],value:props.modelValue,onInput:(e:Event)=>emit('update:modelValue',(e.target as HTMLInputElement).value)})
+      },
+    },
     ElMessageBox: { confirm: vi.fn() },
   }
 })
@@ -288,4 +293,40 @@ it('ignores dropped directory entries even if their name ends in .txt', async ()
   host.querySelector('main')!.dispatchEvent(event)
   await vi.waitFor(() => expect(host.querySelector('[title*="不支持的格式或目录"]')).not.toBeNull())
   expect(upload).not.toHaveBeenCalled()
+})
+
+function typeShelf(value: string) {
+  const el=host.querySelector<HTMLInputElement>('input[aria-label="筛选书架"]')!
+  el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}))
+}
+it('debounces shelf filtering at 300ms, submits immediately once and clears immediately', async () => {
+  importOwner()
+  const list=vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20})
+  await mount()
+  vi.useFakeTimers()
+  try {
+    typeShelf('a');await vi.advanceTimersByTimeAsync(200);typeShelf('ab')
+    await vi.advanceTimersByTimeAsync(299);expect(list).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1);expect(list.mock.calls.map(c=>c[1])).toEqual(['','ab'])
+    typeShelf('abc'); host.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))
+    await vi.advanceTimersByTimeAsync(400);expect(list.mock.calls.map(c=>c[1])).toEqual(['','ab','abc'])
+    typeShelf('');await vi.advanceTimersByTimeAsync(400);expect(list.mock.calls.map(c=>c[1])).toEqual(['','ab','abc',''])
+  } finally {vi.useRealTimers()}
+})
+it('cancels pending shelf debounce on account change and pagehide/unmount', async () => {
+  importOwner()
+  const list=vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20})
+  await mount(); vi.useFakeTimers()
+  try {
+    typeShelf('old');importOwner('other')
+    const calls=list.mock.calls.length
+    expect(list.mock.calls.at(-1)?.[1]).toBe('')
+    await vi.advanceTimersByTimeAsync(350); expect(list).toHaveBeenCalledTimes(calls)
+    typeShelf('hide');window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))
+    await vi.advanceTimersByTimeAsync(350);expect(list).toHaveBeenCalledTimes(calls)
+    window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));await nextTick()
+    const resumed=list.mock.calls.length
+    typeShelf('unmount');app!.unmount();app=undefined
+    await vi.advanceTimersByTimeAsync(350);expect(list).toHaveBeenCalledTimes(resumed)
+  } finally {vi.useRealTimers()}
 })

@@ -61,6 +61,15 @@ async function open(at?: Model<'BookmarkCreate'>, trigger?: HTMLElement | null) 
 async function save() { if (position.value && !noteTooLong.value && await create({ ...position.value, note: note.value })) { note.value = ''; selected.value = items.value.find(b => b.chapter_index === position.value!.chapter_index && b.char_offset === position.value!.char_offset)?.id ?? '' } }
 async function confirmDelete() { if (active.value && await remove(active.value.id)) { selected.value = ''; deleting.value = false } }
 function jump() { if (!active.value || invalid.value || busy.value) return; emit('navigate', active.value); dialog.value?.close() }
+function doubleClickBookmark(event: MouseEvent) {
+  if (busy.value || openedOwner !== getSession()?.user.id) return
+  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('button[data-row]') : null
+  if (!button || button.disabled || !(event.currentTarget instanceof Element) || !event.currentTarget.contains(button)) return
+  const item = entries.value[Number(button.dataset.row)]
+  if (!item || item.disabled) return
+  selected.value = item.id
+  jump()
+}
 defineExpose({ open })
 </script>
 <template>
@@ -69,7 +78,7 @@ defineExpose({ open })
     <p v-if="error" role="alert">{{ error }}</p><p v-if="message" role="status">{{ message }}</p><p v-if="busy" role="status">正在处理书签…</p>
     <form v-if="position" @submit.prevent="save"><p>当前位置：第 {{ position.chapter_index + 1 }} 章 · 字符 {{ position.char_offset ?? 0 }}</p><blockquote>{{ position.excerpt }}</blockquote><label for="bookmark-note">书签备注（可选）</label><textarea id="bookmark-note" v-model="note" :maxlength="noteLimit * 2" rows="2" :disabled="busy" :aria-invalid="noteTooLong" /><p v-if="noteTooLong" role="alert">书签备注最多 {{ noteLimit }} 个字符</p><button type="submit" :disabled="busy || noteTooLong">保存当前位置书签</button></form>
     <div class="list-heading"><h3>已保存书签（{{ items.length }}）</h3><button :disabled="busy" @click="selected = ''; load()">刷新书签</button></div>
-    <p v-if="!busy && !error && !items.length">还没有书签。</p><VirtualList v-if="items.length" :style="{ height: `${Math.min(items.length, 6) * 44}px` }" :items="entries" :selected="selected" @select="selected = String($event)" />
+    <p v-if="!busy && !error && !items.length">还没有书签。</p><VirtualList v-if="items.length" :style="{ height: `${Math.min(items.length, 6) * 44}px` }" :items="entries" :selected="selected" @select="selected = String($event)" @dblclick="doubleClickBookmark" />
     <section v-if="active" class="bookmark-detail" aria-label="书签详情"><h3>{{ active.chapter_title || `第 ${active.chapter_index + 1} 章` }}</h3><p>第 {{ active.chapter_index + 1 }} 章 · 字符 {{ active.char_offset }}</p><blockquote v-if="active.excerpt">{{ active.excerpt }}</blockquote><p v-if="active.note" class="note">{{ active.note }}</p><p>书签按章节与字符位置保存，换源后请核对位置。</p><p v-if="invalid" role="alert">此章节已不在当前目录中，请打开目录核对。</p><button :disabled="busy || invalid" @click="jump">跳到书签位置</button><button v-if="!deleting" :disabled="busy" @click="deleting = true">删除书签</button><div v-else role="group" aria-label="确认删除书签"><p>确定删除这个书签？</p><button :disabled="busy" @click="confirmDelete">确认删除书签</button><button :disabled="busy" @click="deleting = false">取消删除</button></div></section>
   </dialog>
 </template>

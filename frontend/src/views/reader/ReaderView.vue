@@ -22,7 +22,7 @@ import { singleFlight, watchPageCheckpoint } from './checkpoint'
 import { withDeadline, RequestDeadlineError } from '@/api/deadline'
 import { detectHorizontalSwipe, type TouchPoint } from './touchNavigation'
 import { rememberCacheJob } from '@/views/admin/cacheTask'
-import { cacheRange, clampLineHeight, loadLineHeight, saveLineHeight } from './lineHeight'
+import { cacheRange, chapterPercent, clampLineHeight, loadLineHeight, saveLineHeight } from './lineHeight'
 import { readerWidths, loadReaderWidth, saveReaderWidth, loadDayTheme, saveDayTheme, type ReaderWidth, type DayTheme } from './readerControls'
 const readerWidth = ref(loadReaderWidth())
 function changeWidth(width: ReaderWidth) {
@@ -147,6 +147,14 @@ function onReaderKey(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     if (settingsOpen.value) { event.preventDefault(); void toggleSettings(false) }
     else if (immersive.value) { event.preventDefault(); immersive.value = false }
+    return
+  }
+  if (event.key === 't' || event.key === 'T') {
+    if (toc.value) { event.preventDefault(); if (!event.repeat) openDirectory() }
+    return
+  }
+  if (event.key === 'b' || event.key === 'B') {
+    if (book.value) { event.preventDefault(); if (!event.repeat) void openBookmarks() }
     return
   }
   if (conflict.value || !content.value || error.value) return
@@ -379,6 +387,16 @@ async function recheckMissingConflict() {
   }
 }
 const matchedChapterCount = computed(() => entries.value.filter(entry => typeof entry.id === 'number').length)
+const currentDirectoryPosition = computed(() => {
+  const pos = (toc.value?.items ?? []).filter(chapter => !chapter.is_volume).findIndex(chapter => chapter.chapter_index === index.value)
+  return pos < 0 ? undefined : { number: pos + 1, percent: chapterPercent(pos, readableChapterCount.value) }
+})
+function jumpOnlyMatch(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
+    booting.value || loading.value || restoring.value || conflict.value || matchedChapterCount.value !== 1) return
+  const entry = entries.value.find(row => typeof row.id === 'number' && !row.disabled)
+  if (entry && typeof entry.id === 'number') { event.preventDefault(); void changeChapter(entry.id) }
+}
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
 const status = computed(() => conflict.value ? '进度有冲突' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
 class NewerReadingCheckpoint extends Error {}
@@ -890,10 +908,11 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
     <dialog id="reader-directory" ref="drawer" class="toc-dialog" aria-labelledby="toc-title" @close="onDirectoryClose">
       <div class="toc-heading"><h2 id="toc-title">章节目录</h2><button type="button" autofocus @click="drawer?.close()">关闭</button></div>
       <div class="toc-search-row">
-        <input v-model="directoryQuery" class="toc-search" type="search" aria-label="搜索章节" placeholder="按章节名称搜索">
+        <input v-model="directoryQuery" class="toc-search" type="search" aria-label="搜索章节" @keydown.enter="jumpOnlyMatch" placeholder="按章节名称搜索">
         <button v-if="directoryQuery" type="button" class="toc-clear" @click="clearDirectoryQuery">清空</button>
       </div>
       <p class="toc-count" role="status">{{ directoryUnavailable ? `目录暂不可用，已知共 ${toc?.total} 章` : directoryQuery.trim() ? `匹配 ${matchedChapterCount} / ${readableChapterCount} 章` : `共 ${readableChapterCount} 章` }}{{ offline ? '（离线模式：仅搜索当前已加载目录）' : '' }}</p>
+      <p v-if="currentDirectoryPosition && readableChapterCount" class="toc-count" role="status">当前{{ directoryComplete ? '' : '已加载目录' }}第 {{ currentDirectoryPosition.number }} / {{ readableChapterCount }} 章（{{ currentDirectoryPosition.percent }}%）</p>
       <p v-if="conflict" role="status">请先处理阅读进度冲突，再切换章节。</p>
       <div class="toc-actions">
         <button type="button" @click="directoryNewestFirst = !directoryNewestFirst">{{ directoryNewestFirst ? '倒序' : '正序' }}</button>

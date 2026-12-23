@@ -5,7 +5,7 @@ import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vu
 import { ElButton, ElInput, ElAlert, ElForm, ElFormItem, ElSwitch, ElSelect, ElOption, ElMessageBox, ElTableV2, ElAutoResizer } from 'element-plus'
 import { api } from '@/api/reader'
 import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
-import { sourcePatch } from './sourceDraft'
+import { jsonObject, sourcePatch } from './sourceDraft'
 const route = useRoute(), router = useRouter(), source = ref<Model<'Source'>>()
 const name = ref(''), group = ref(''), enabled = ref(true), rules = ref('{}'), header = ref('{}'), error = ref(''), notice = ref(''), busy = ref(false), stale = ref(false)
 const ruleType = ref<Model<'DebugRequest'>['rule_type']>('content'), rule = ref(''), input = ref(''), url = ref(''), debug = ref<Model<'DebugResult'>>(), debugError = ref(''), debugging = ref(false)
@@ -121,6 +121,57 @@ async function remove() {
   } catch (e) { if (current(token, id)) error.value = errorText(e) }
   finally { if (current(token, id)) busy.value = false }
 }
+const ruleLabels = { search: '搜索 (search)', explore: '发现 (explore)', book_info: '详情 (book_info)', toc: '目录 (toc)', content: '正文 (content)' } as const
+// Validate both objects first; format only whitespace outside strings to preserve large number
+// literals, escaped text and every unknown Legado field, without reserializing values.
+function prettyObject(text: string, label: string, emptyObject = false) {
+  const value = emptyObject && !text.trim() ? '{}' : text
+  try { jsonObject(value) } catch { throw new Error(label + '格式无效（必须为 JSON 对象）') }
+  const tokens = value.match(/"(?:\\.|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g) ?? []
+  let depth = 0
+  const lines: string[] = []
+  const newline = () => '\n' + '  '.repeat(depth)
+  for (const [i, token] of tokens.entries()) {
+    if (token === '{' || token === '[') {
+      lines.push(token); depth++
+      if (tokens[i + 1] !== '}' && tokens[i + 1] !== ']') lines.push(newline())
+    } else if (token === '}' || token === ']') {
+      depth--
+      if (tokens[i - 1] !== '{' && tokens[i - 1] !== '[') lines.push(newline())
+      lines.push(token)
+    } else if (token === ',') lines.push(',', newline())
+    else if (token === ':') lines.push(': ')
+    else lines.push(token)
+  }
+  return lines.join('')
+}
+function formatDraft() {
+  if (!editable()) return
+  try {
+    const nextRules = prettyObject(rules.value, '解析规则 JSON')
+    const nextHeader = prettyObject(header.value, '请求头 JSON', true)
+    rules.value = nextRules; header.value = nextHeader
+    error.value = ''; notice.value = 'JSON 已格式化（尚未保存）'
+  } catch (e) { error.value = errorText(e); notice.value = '' }
+}
+function fillCurrentRule() {
+  if (!editable() || debugging.value) return
+  try {
+    const groups = jsonObject(rules.value)
+    const fields: Record<keyof typeof ruleLabels, string[]> = {
+      search: ['bookList'], explore: ['bookList'], book_info: ['init', 'name', 'author'],
+      toc: ['chapterList', 'chapterName'], content: ['content'],
+    }
+    const group = ruleType.value === 'book_info' ? groups.bookInfo ?? groups.book_info : groups[ruleType.value]
+    if (group && typeof group === 'object' && !Array.isArray(group)) {
+      for (const key of fields[ruleType.value]) {
+        const candidate = (group as Record<string, unknown>)[key]
+        if (typeof candidate === 'string' && candidate.trim()) { rule.value = candidate; debugError.value = ''; return }
+      }
+    }
+    debugError.value = '当前草稿没有对应主规则，保留已输入的调试规则'
+  } catch { debugError.value = '解析规则 JSON 格式无效，保留已输入的调试规则' }
+}
 async function runDebug() {
   const id = sourceId.value, token = generation
   if (!ownsEditor() || source.value?.id !== id || readonly.value || debugging.value) return
@@ -152,9 +203,11 @@ watch(sourceId, () => {
     <ElAlert v-if="sessionInvalidated" title="会话已变更，请返回书源列表重新打开。" type="info" :closable="false" />
     <ElAlert v-if="error" :title="error" type="error" :closable="false" /><div v-if="stale" class="button-row"><ElButton :disabled="busy" @click="syncVersionKeepDraft">同步最新版本号（保留草稿）</ElButton><ElButton :disabled="busy" @click="reload">重新加载服务端配置</ElButton></div><ElAlert v-if="notice" :title="notice" type="success" /><ElAlert v-if="readonly" title="本地书库虚拟源不可在此修改" type="info" />
     <p v-if="source" class="muted">健康度：失败 {{ source.failure_count ?? 0 }} 次 · 平均响应 {{ source.respond_time ?? 0 }} ms · 版本 v{{ source.version }}</p>
-    <section class="surface"><h2>编辑书源</h2><ElForm label-position="top" :disabled="busy || readonly || !source" @submit.prevent="save"><ElFormItem label="名称"><ElInput v-model="name" aria-label="书源名称" maxlength="128" /></ElFormItem><ElFormItem label="分组"><ElInput v-model="group" aria-label="书源分组" maxlength="64" /></ElFormItem><ElFormItem label="地址"><ElInput :model-value="source?.book_source_url" disabled /></ElFormItem><ElFormItem label="启用"><ElSwitch v-model="enabled" aria-label="启用书源" /></ElFormItem><ElFormItem label="解析规则 JSON"><ElInput v-model="rules" aria-label="解析规则 JSON" type="textarea" :rows="10" /></ElFormItem><ElFormItem label="请求头 JSON"><ElInput v-model="header" aria-label="请求头 JSON" type="textarea" :rows="3" /></ElFormItem><ElButton type="primary" native-type="submit" :disabled="stale">保存修改</ElButton><ElButton native-type="button" @click="reload">重新加载</ElButton><ElButton type="danger" plain native-type="button" @click="remove">删除书源</ElButton></ElForm></section>
-    <section class="surface"><h2>规则调试</h2><p class="muted">使用已保存书源。填入样本时直接解析样本；没有样本时才请求指定 URL。</p><ElAlert v-if="debugError" :title="debugError" type="error" :closable="false" /><ElForm label-position="top" :disabled="sessionInvalidated"><ElFormItem label="规则类型"><ElSelect v-model="ruleType" aria-label="规则类型"><ElOption v-for="kind in ['search','explore','book_info','toc','content']" :key="kind" :value="kind" :label="kind" /></ElSelect></ElFormItem><ElFormItem label="规则"><ElInput v-model="rule" aria-label="调试规则" placeholder="例如 h1@text" /></ElFormItem><ElFormItem label="输入样本"><ElInput v-model="input" aria-label="输入样本" type="textarea" :rows="5" placeholder="粘贴 HTML、JSON 或文本" /></ElFormItem><ElFormItem label="请求 URL（无样本时使用）"><ElInput v-model="url" aria-label="调试 URL" /></ElFormItem><ElButton type="primary" :loading="debugging" :disabled="!source || readonly" @click="runDebug">运行调试</ElButton></ElForm><template v-if="debug"><p class="muted">Trace {{ debug.trace_id }} · {{ debug.total_elapsed_ms }} ms</p><ElAlert v-if="debug.steps.some(step => step.error_code)" title="规则执行中有失败步骤，请检查下方追踪" type="warning" :closable="false" /><pre class="debug-output">{{ debug.result_preview ?? '（无输出）' }}</pre><div style="height: 300px"><ElAutoResizer><template #default="{ height, width }"><ElTableV2 :columns="columns" :data="debug.steps" :height="height" :width="width" row-key="index" /></template></ElAutoResizer></div></template></section>
+    <section class="surface"><h2>编辑书源</h2><ElForm label-position="top" :disabled="busy || readonly || !source" @submit.prevent="save"><ElFormItem label="名称"><ElInput v-model="name" aria-label="书源名称" maxlength="128" /></ElFormItem><ElFormItem label="分组"><ElInput v-model="group" aria-label="书源分组" maxlength="64" /></ElFormItem><ElFormItem label="地址"><ElInput :model-value="source?.book_source_url" disabled /></ElFormItem><ElFormItem label="启用"><ElSwitch v-model="enabled" aria-label="启用书源" /></ElFormItem><ElFormItem label="解析规则 JSON"><ElInput v-model="rules" aria-label="解析规则 JSON" type="textarea" :rows="10" /></ElFormItem><ElFormItem label="请求头 JSON"><ElInput v-model="header" aria-label="请求头 JSON" type="textarea" :rows="3" /></ElFormItem><ElButton type="primary" native-type="submit" :disabled="stale">保存修改</ElButton><button type="button" class="json-format" :disabled="busy || readonly || !source || sessionInvalidated" @click="formatDraft">格式化 JSON</button><ElButton native-type="button" @click="reload">重新加载</ElButton><ElButton type="danger" plain native-type="button" @click="remove">删除书源</ElButton></ElForm></section>
+    <section class="surface"><h2>规则调试</h2><p class="muted">使用已保存书源。填入样本时直接解析样本；没有样本时才请求指定 URL。</p><ElAlert v-if="!readonly && source && draftSignature() !== savedDraft" title="当前有未保存修改；规则调试将使用服务端已保存版本" type="info" :closable="false" /><ElAlert v-if="debugError" :title="debugError" type="error" :closable="false" /><ElForm label-position="top" :disabled="sessionInvalidated"><ElFormItem label="规则类型"><ElSelect v-model="ruleType" aria-label="规则类型"><ElOption v-for="(label, kind) in ruleLabels" :key="kind" :value="kind" :label="label" /></ElSelect></ElFormItem><ElFormItem label="规则"><ElInput v-model="rule" aria-label="调试规则" placeholder="例如 h1@text" /><button type="button" class="json-format" :disabled="busy || readonly || !source || debugging || sessionInvalidated" @click="fillCurrentRule">填入当前规则</button></ElFormItem><ElFormItem label="输入样本"><ElInput v-model="input" aria-label="输入样本" type="textarea" :rows="5" placeholder="粘贴 HTML、JSON 或文本" /></ElFormItem><ElFormItem label="请求 URL（无样本时使用）"><ElInput v-model="url" aria-label="调试 URL" /></ElFormItem><ElButton type="primary" :loading="debugging" :disabled="!source || readonly" @click="runDebug">运行调试</ElButton></ElForm><template v-if="debug"><p class="muted">Trace {{ debug.trace_id }} · {{ debug.total_elapsed_ms }} ms</p><ElAlert v-if="debug.steps.some(step => step.error_code)" title="规则执行中有失败步骤，请检查下方追踪" type="warning" :closable="false" /><pre class="debug-output">{{ debug.result_preview ?? '（无输出）' }}</pre><div style="height: 300px"><ElAutoResizer><template #default="{ height, width }"><ElTableV2 :columns="columns" :data="debug.steps" :height="height" :width="width" row-key="index" /></template></ElAutoResizer></div></template></section>
   </main>
 </template>
 <style scoped>.debug-output { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; background: #eef1e9; padding: 16px; border-radius: 6px; }:deep(.el-alert) { margin-bottom: 16px; }
+.json-format { min-height: 40px; margin: 4px 8px; border: 1px solid #8885; border-radius: 6px; background: transparent; color: inherit; padding: 6px 12px; cursor: pointer; }
+.json-format:disabled { opacity: .45; cursor: default; }
 </style>

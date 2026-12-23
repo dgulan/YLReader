@@ -173,3 +173,41 @@ it('removes the window keyboard listener when the reader unmounts', async () => 
   expect(keydown('ArrowRight').defaultPrevented).toBe(false)
   expect(keydown(' ').defaultPrevented).toBe(false)
 })
+
+it('opens toc and bookmarks with keyboard, shows ordinal progress and Enter jumps a single match', async () => {
+  if (!Range.prototype.getBoundingClientRect) Object.defineProperty(Range.prototype,'getBoundingClientRect',{configurable:true,value:()=>new DOMRect(0,100,1,1)})
+  vi.spyOn(api,'bookmarks').mockResolvedValue([])
+  const {host,apiSave} = await open(false)
+  apiSave.mockImplementation(async (_,data,version)=>({book_id:id, chapter_index:data.chapter_index,char_offset:data.char_offset??0,chapter_ratio:data.chapter_ratio??0,version:version+1}))
+  const viewport = host.querySelector<HTMLElement>('.reader-viewport')!
+  const input = document.createElement('input');host.append(input);input.focus()
+  expect(keydown('t',{},input).defaultPrevented).toBe(false)
+  expect(keydown('T',{},viewport).defaultPrevented).toBe(true)
+  await nextTick()
+  const dialog=host.querySelector<HTMLDialogElement>('#reader-directory')!
+  expect(dialog.open).toBe(true); expect(dialog.textContent).toContain('第 2 / 3 章（67%）')
+  expect(keydown('b',{},viewport).defaultPrevented).toBe(false)
+  const search=dialog.querySelector<HTMLInputElement>('.toc-search')!
+  keydown('Enter',{},search); expect(dialog.open).toBe(true)
+  search.value='没有匹配'; search.dispatchEvent(new Event('input',{bubbles:true})); await nextTick()
+  keydown('Enter',{},search); expect(dialog.open).toBe(true)
+  search.value='结尾'; search.dispatchEvent(new Event('input',{bubbles:true})); await nextTick()
+  expect(keydown('Enter',{isComposing:true},search).defaultPrevented).toBe(false)
+  expect(keydown('Enter',{},search).defaultPrevented).toBe(true)
+  await vi.waitFor(()=>expect(host.querySelector('.chapter-body')?.textContent).toBe('结尾'))
+  await vi.waitFor(()=>expect(host.querySelector<HTMLButtonElement>('.reader-settings-toggle')?.disabled).toBe(false))
+  expect(dialog.open).toBe(false)
+  expect(keydown('B',{},viewport).defaultPrevented).toBe(true)
+  await vi.waitFor(()=>expect(host.querySelector<HTMLDialogElement>('.bookmarks-dialog')?.open).toBe(true))
+})
+it('does not jump on Enter to a unique directory match while conflict is unresolved', async () => {
+  const {host,apiSave}=await open(true)
+  keydown('t')
+  await nextTick()
+  const dialog=host.querySelector<HTMLDialogElement>('#reader-directory')!
+  const search=dialog.querySelector<HTMLInputElement>('.toc-search')!
+  search.value='结尾'; search.dispatchEvent(new Event('input',{bubbles:true})); await nextTick()
+  keydown('Enter',{},search); await nextTick()
+  expect(dialog.open).toBe(true); expect(host.querySelector('.chapter-body')?.textContent).toBe('中段')
+  expect(apiSave).not.toHaveBeenCalled()
+})
