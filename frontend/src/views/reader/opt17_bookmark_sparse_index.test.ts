@@ -52,3 +52,15 @@ describe('TestOPT17BookmarkSparseIndex', () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith(mark)
   })
 })
+
+it('double-clicks an available bookmark without changing the original invalid guard', async () => {
+  const {navigate,mark} = await show(10,new Set([0,10]))
+  host!.querySelector<HTMLButtonElement>('.virtual-list button')!.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(mark)
+})
+it('keeps invalid bookmark double-click blocked', async () => {
+  const {navigate} = await show(10,new Set([0,5]))
+  host!.querySelector<HTMLButtonElement>('.virtual-list button')!.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))
+  expect(navigate).not.toHaveBeenCalled()
+  expect(host!.textContent).toContain('此章节已不在当前目录')
+})

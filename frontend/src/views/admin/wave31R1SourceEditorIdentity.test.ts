@@ -48,7 +48,12 @@ vi.mock('element-plus', async () => {
     ElForm: (_: unknown, { attrs, slots }: { attrs: Record<string, unknown>; slots: { default?: () => VNode[] } }) =>
       h('form', { ...attrs, disabled: attrs.disabled ? '' : undefined }, slots.default?.()),
     ElFormItem: wrap('div'),
-    ElSelect: wrap('select'),
+    ElSelect: {
+      props: ['modelValue'], emits: ['update:modelValue'],
+      setup(props: {modelValue?: string}, {attrs, slots, emit}: {attrs: Record<string, unknown>; slots: {default?: () => VNode[]}; emit: (e: 'update:modelValue', v: string) => void}) {
+        return () => h('select',{...attrs,value:props.modelValue,onChange:(event:Event)=>emit('update:modelValue',(event.target as HTMLSelectElement).value)},slots.default?.())
+      },
+    },
     ElOption: wrap('option'),
     ElTableV2: wrap('div'),
     ElAutoResizer: (_: unknown, { slots }: { slots: { default?: (size: { height: number; width: number }) => VNode[] } }) =>
@@ -296,4 +301,46 @@ describe('AUD-W31-01 mounted editor session boundaries', () => {
     expect(field('请求头 JSON')?.value).toContain(oldMarker)
     expect(field('调试规则')?.value).toBe('SYNTHETIC_RULE_A')
   })
+})
+
+it('formats both draft objects without losing literals and refuses invalid drafts atomically', async () => {
+  vi.spyOn(api,'source').mockResolvedValue(makeSource('src-1',oldMarker))
+  await mountAppAt(sourcePath); await waitForOld()
+  const compact = '{"content":{"content":"h1@text"},"unknown":9007199254740993,"literal":"a,b:{x}"}'
+  fill('解析规则 JSON',compact); fill('请求头 JSON',''); await nextTick()
+  button('格式化 JSON').click(); await nextTick()
+  expect(field('解析规则 JSON')?.value).toContain('\n  "content": {')
+  expect(field('解析规则 JSON')?.value).toContain('9007199254740993')
+  expect(field('解析规则 JSON')?.value).toContain('"a,b:{x}"')
+  expect(field('请求头 JSON')?.value).toBe('{}')
+  expect(host.textContent).toContain('当前有未保存修改')
+  fill('解析规则 JSON',compact); fill('请求头 JSON','{bad'); await nextTick()
+  button('格式化 JSON').click(); await nextTick()
+  expect(field('解析规则 JSON')?.value).toBe(compact)
+  expect(field('请求头 JSON')?.value).toBe('{bad')
+  expect(host.textContent).toContain('请求头 JSON格式无效')
+  fill('解析规则 JSON','[]'); fill('请求头 JSON','{"X":"v"}'); await nextTick()
+  button('格式化 JSON').click(); await nextTick()
+  expect(field('解析规则 JSON')?.value).toBe('[]')
+  expect(field('请求头 JSON')?.value).toBe('{"X":"v"}')
+  expect(host.textContent).toContain('解析规则 JSON格式无效')
+})
+it('fills selected draft expressions while preserving manual rules when absent or invalid', async () => {
+  vi.spyOn(api,'source').mockResolvedValue(makeSource('src-1',oldMarker))
+  await mountAppAt(sourcePath); await waitForOld()
+  fill('解析规则 JSON',JSON.stringify({content:{content:'article@text'},book_info:{name:'h1@text'},toc:{chapterName:'a@text'},search:{bookList:'li'}}))
+  await nextTick(); button('填入当前规则').click(); await nextTick()
+  expect(field('调试规则')?.value).toBe('article@text')
+  const kind = host.querySelector<HTMLSelectElement>('select[aria-label="规则类型"]')!
+  expect(kind.querySelector('option[value="book_info"]')?.getAttribute('label')).toBe('详情 (book_info)')
+  kind.value='book_info'; kind.dispatchEvent(new Event('change',{bubbles:true})); await nextTick()
+  button('填入当前规则').click(); await nextTick(); expect(field('调试规则')?.value).toBe('h1@text')
+  kind.value='toc'; kind.dispatchEvent(new Event('change',{bubbles:true})); await nextTick()
+  button('填入当前规则').click(); await nextTick(); expect(field('调试规则')?.value).toBe('a@text')
+  kind.value='explore'; kind.dispatchEvent(new Event('change',{bubbles:true})); await nextTick()
+  button('填入当前规则').click(); await nextTick(); expect(field('调试规则')?.value).toBe('a@text')
+  expect(host.textContent).toContain('当前草稿没有对应主规则')
+  fill('解析规则 JSON','{'); await nextTick(); button('填入当前规则').click(); await nextTick()
+  expect(field('调试规则')?.value).toBe('a@text')
+  expect(host.textContent).toContain('保留已输入的调试规则')
 })

@@ -116,12 +116,28 @@ function onTouchEnd(event: TouchEvent) {
   if (dir === 'next' && tab.value === 'shelf') tab.value = 'search'
   else if (dir === 'prev' && tab.value === 'search') tab.value = 'shelf'
 }
+let shelfFilterTimer: ReturnType<typeof setTimeout> | undefined
+function cancelShelfFilter() {
+  clearTimeout(shelfFilterTimer); shelfFilterTimer = undefined
+}
+function submitShelfFilter() {
+  cancelShelfFilter(); page.value = 1; void load()
+}
 watch(query, (next, prev) => {
-  if (!importing.value && prev.trim() !== '' && next.trim() === '') {
-    page.value = 1
-    void load()
+  cancelShelfFilter()
+  if (importing.value || disposed || pageHidden || !getSession() || getSession()?.user.id !== listOwner) return
+  if (!next.trim()) {
+    if (prev.trim()) submitShelfFilter()
+    return
   }
-})
+  cancelLoad()
+  const owner = getSession()?.user.id, session = getSessionGeneration()
+  shelfFilterTimer = setTimeout(() => {
+    shelfFilterTimer = undefined
+    if (!importing.value && !disposed && !pageHidden && owner && getSession()?.user.id === owner &&
+        getSessionGeneration() === session && query.value === next) submitShelfFilter()
+  }, 300)
+}, { flush: 'sync' })
 function isBookInShelf(item: Model<'SearchBook'>): boolean {
   if (addedUrls.value[searchBookIdentity(item.source_id, item.book_url)]) return true
   const list = books.value?.items ?? []
@@ -137,9 +153,9 @@ async function load() {
   cancelLoad()
   const serial = ++loadSerial, controller = new AbortController()
   loadController = controller; busy.value = true; error.value = ''
-  const owner = listOwner, filter = query.value, initialPage = page.value
+  const owner = listOwner, session = getSessionGeneration(), filter = query.value, initialPage = page.value
   const current = () => serial === loadSerial && !controller.signal.aborted &&
-    getSession()?.user.id === owner && query.value === filter && page.value === initialPage
+    getSession()?.user.id === owner && getSessionGeneration() === session && query.value === filter && page.value === initialPage
   // Only pending GETs need this early teardown hook; never prompt or block leaving.
   window.addEventListener('beforeunload', cancelLoad)
   try {
@@ -195,6 +211,7 @@ function shelfSessionChanged() {
   const session = getSessionGeneration()
   if (session !== recoverySession) {
     recoverySession = session
+    cancelShelfFilter()
     resetImport(); notice.value = ''; error.value = ''
     clearSearch()
     recoveryOwner.value = getSession()?.user.id
@@ -203,6 +220,7 @@ function shelfSessionChanged() {
   }
   const owner = getSession()?.user.id
   if (owner === listOwner) return
+  query.value = ''
   listOwner = owner
   clearSearch()
   cancelLoad()
@@ -214,7 +232,7 @@ function shelfSessionChanged() {
   notice.value = ''
   if (owner) void load()
 }
-function hidePage() { pageHidden = true; resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
+function hidePage() { pageHidden = true; cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
 function showPage(event: PageTransitionEvent) {
   pageHidden = false
   if (!event.persisted) return
@@ -367,7 +385,7 @@ async function add(book: Model<'SearchBook'>) {
 }
 function read(book: Model<'Book'>) { void router.push(`/reader/${book.id}`) }
 onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
-onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
+onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
   <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房<span class="heading-dot">.</span></h1><p class="muted">把想读的故事放在这里，随时继续。</p></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>
@@ -392,7 +410,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
         </ul>
       </template>
     </section>
-    <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row" @submit.prevent="page = 1; load()"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable @clear="page = 1; load()" /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books ? `${books.total} 本藏书` : busy ? '正在读取藏书…' : '藏书数量暂不可用' }}</span></form>
+    <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row" @submit.prevent="submitShelfFilter"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books ? `${books.total} 本藏书` : busy ? '正在读取藏书…' : '藏书数量暂不可用' }}</span></form>
       <ElSkeleton v-if="busy && !books" :rows="6" animated />
       <ElEmpty v-else-if="books && !books.items.length" description="书架还很安静。导入一本书，或去找书吧。" />
       <section v-else-if="books" ref="bookGrid" class="book-grid" aria-label="书架">

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import 'element-plus/dist/index.css'
-import { ref, reactive, onMounted, onBeforeUnmount, computed } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount, computed, watch } from 'vue'
 import { ElMessageBox, ElButton, ElInput, ElAlert, ElCheckbox, ElPagination, ElForm, ElFormItem, ElSelect, ElOption, ElInputNumber, ElSwitch } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { api } from '@/api/reader'
@@ -24,8 +24,15 @@ const creating = ref(false), exporting = ref(false), showCreate = ref(false), ma
 const draft = reactive({ url: '', name: '', group: '默认', type: 0, enabled: true, enabledExplore: true, weight: 0, rules: '{}', header: '{}' })
 const filterText = ref(''), filter = ref(''), selecting = ref(false), deleting = ref(false), loading = ref(false)
 const selected = ref<string[]>([]), toggling = reactive(new Set<string>())
+const statusFilter = ref<'all' | 'enabled' | 'disabled'>('all'), batchUpdating = ref(false)
 const bulkStatus = ref(''), bulkError = ref('')
-const selectable = computed(() => sources.value?.items.filter(source => source.book_source_type !== 3) ?? [])
+const visibleSources = computed(() => (sources.value?.items ?? []).filter(source =>
+  statusFilter.value === 'all' || (source.book_source_type !== 3 && source.enabled === (statusFilter.value === 'enabled'))))
+const selectable = computed(() => visibleSources.value.filter(source => source.book_source_type !== 3))
+watch(selectable, rows => {
+  const visible = new Set(rows.map(source => source.id))
+  selected.value = selected.value.filter(id => visible.has(id))
+}, { flush: 'sync' })
 const allSelected = computed(() => selectable.value.length > 0 && selectable.value.every(source => selected.value.includes(source.id)))
 const togglingAny = computed(() => toggling.size > 0)
 function isToggling(id: string) { return toggling.has(id) }
@@ -34,7 +41,7 @@ let loadVersion = 0
 let disposed = false
 let sessionGeneration = 0
 let loadedSessionGen = -1
-let activeDeleteGen = 0
+let activeDeleteGen = 0, activeUpdateGen = 0
 function sessionFingerprint(session: ReturnType<typeof getSession>) {
   if (!session) return ''
   return session.user.id + ':' + getSessionGeneration()
@@ -48,6 +55,9 @@ function onSessionChanged() {
   sessionGeneration++
   loadVersion++
   activeDeleteGen++
+  activeUpdateGen++
+  batchUpdating.value = false
+  statusFilter.value = 'all'
   sources.value = undefined
   loadedSessionGen = -1
   loading.value = false
@@ -107,25 +117,27 @@ async function load(clearSelection = false) {
     if (!disposed && version === loadVersion && sessionGeneration === startedGen) loading.value = false
   }
 }
-function refreshList() { void load(true) }
+function refreshList() { if (!batchUpdating.value) void load(true) }
 function applyFilter() {
+  if (batchUpdating.value) return
   selected.value = []
   page.value = 1
   filter.value = filterText.value.trim()
   void load()
 }
-function changePage() { selected.value = []; void load() }
-function toggleSelection() { selecting.value = !selecting.value; selected.value = [] }
-function cancelSelection() { selecting.value = false; selected.value = [] }
+function changePage() { if (!batchUpdating.value) { selected.value = []; void load() } }
+function toggleSelection() { if (!batchUpdating.value) { selecting.value = !selecting.value; selected.value = [] } }
+function cancelSelection() { if (!batchUpdating.value) { selecting.value = false; selected.value = [] } }
 function setSelected(id: string, checked: boolean) {
-  selected.value = checked ? [...selected.value, id] : selected.value.filter(value => value !== id)
+  if (batchUpdating.value || !selectable.value.some(source => source.id === id)) return
+  selected.value = checked ? [...new Set([...selected.value, id])] : selected.value.filter(value => value !== id)
 }
-function selectAll() { selected.value = allSelected.value ? [] : selectable.value.map(source => source.id) }
+function selectAll() { if (!batchUpdating.value) selected.value = allSelected.value ? [] : selectable.value.map(source => source.id) }
 function domain(value: string) {
   try { return new URL(value).hostname } catch { return '' }
 }
 async function toggleSource(source: Model<'Source'>, enabled: boolean) {
-  if (toggling.has(source.id) || deleting.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  if (source.book_source_type === 3 || toggling.has(source.id) || deleting.value || batchUpdating.value || loading.value || loadedSessionGen !== sessionGeneration) return
   const startedGen = sessionGeneration
   toggling.add(source.id)
   manageError.value = ''
@@ -142,7 +154,7 @@ async function toggleSource(source: Model<'Source'>, enabled: boolean) {
   }
 }
 async function deleteSelection() {
-  if (!selected.value.length || deleting.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  if (!selected.value.length || deleting.value || batchUpdating.value || togglingAny.value || loading.value || loadedSessionGen !== sessionGeneration) return
   const startedSession = getSession()
   if (!startedSession) {
     bulkError.value = errorText(new ApiError(401, 'unauthorized', null))
@@ -196,6 +208,46 @@ async function deleteSelection() {
     if (!disposed && activeDeleteGen === myDeleteGen) deleting.value = false
   }
 }
+async function updateSelection(target: boolean) {
+  if (!selected.value.length || deleting.value || batchUpdating.value || togglingAny.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  const owner = getSession()?.user.id
+  if (!owner) return
+  const startedGen = sessionGeneration, browserGen = getSessionGeneration(), myGen = ++activeUpdateGen
+  const current = () => !disposed && activeUpdateGen === myGen && sessionGeneration === startedGen &&
+    loadedSessionGen === startedGen && getSessionGeneration() === browserGen && getSession()?.user.id === owner
+  const targets = selectable.value.filter(source => selected.value.includes(source.id))
+  if (!targets.length) return
+  batchUpdating.value = true; bulkStatus.value = ''; bulkError.value = ''
+  let updated = 0, skipped = 0
+  const failed: string[] = []
+  try {
+    for (const item of targets) {
+      if (!current()) return
+      if (item.enabled === target) { skipped++; continue }
+      try {
+        const result = await api.updateSource(item.id, { enabled: target, version: item.version })
+        if (!current()) return
+        if (result.id !== item.id) throw new Error('书源返回身份不一致')
+        updated++
+        if (sources.value) sources.value.items = sources.value.items.map(row => row.id === item.id ? result : row)
+      } catch (e) {
+        if (!current()) return
+        failed.push(item.id)
+        if (e instanceof ApiError && e.status === 401) {
+          bulkError.value = errorText(e)
+          return
+        }
+      }
+    }
+    if (!current()) return
+    selected.value = failed
+    bulkStatus.value = '已' + (target ? '启用' : '禁用') + ' ' + updated + ' 个（跳过 ' + skipped + ' 个已' + (target ? '启用' : '禁用') + '）'
+    if (failed.length) bulkError.value = failed.length + ' 个书源更新失败，当前可见失败项仍保持选中。'
+    await load()
+  } finally {
+    if (!disposed && activeUpdateGen === myGen) batchUpdating.value = false
+  }
+}
 async function chooseFile(event: Event) { const input = event.target as HTMLInputElement, file = input.files?.[0]; input.value = ''; if (file) await readFile(file) }
 async function createOne() {
   manageError.value = ''; manageNotice.value = ''
@@ -236,6 +288,7 @@ onBeforeUnmount(() => {
   sessionGeneration++
   loadVersion++
   activeDeleteGen++
+  activeUpdateGen++
   sessionEvents.removeEventListener('change', onSessionChanged)
 })
 </script>
@@ -266,30 +319,38 @@ onBeforeUnmount(() => {
       <div class="section-heading">
         <h2>书源列表 <small class="muted">{{ sources?.total ?? 0 }} 个</small></h2>
         <div class="button-row source-tools">
-          <ElButton :disabled="deleting" @click="toggleSelection">{{ selecting ? '退出多选' : '多选' }}</ElButton>
+          <ElButton :disabled="deleting || batchUpdating" @click="toggleSelection">{{ selecting ? '退出多选' : '多选' }}</ElButton>
           <ElButton :loading="exporting" @click="exportAll">导出 JSON</ElButton>
-          <ElButton :disabled="deleting" @click="refreshList">刷新</ElButton>
+          <ElButton :disabled="deleting || batchUpdating" @click="refreshList">刷新</ElButton>
         </div>
       </div>
       <form class="search-row source-filter" @submit.prevent="applyFilter">
-        <ElInput v-model="filterText" aria-label="筛选书源" placeholder="按书源名称或网址筛选" maxlength="100" clearable :disabled="deleting" @clear="applyFilter" />
-        <ElButton native-type="submit" :loading="loading" :disabled="deleting">筛选</ElButton>
+        <ElInput v-model="filterText" aria-label="筛选书源" placeholder="按书源名称或网址筛选" maxlength="100" clearable :disabled="deleting || batchUpdating" @clear="applyFilter" />
+        <ElButton native-type="submit" :loading="loading" :disabled="deleting || batchUpdating">筛选</ElButton>
       </form>
+      <label class="source-status-filter">仅筛选当前页：
+        <select v-model="statusFilter" aria-label="当前页书源状态" :disabled="deleting || batchUpdating || loading">
+          <option value="all">全部</option><option value="enabled">已启用</option><option value="disabled">已禁用</option>
+        </select>
+      </label>
       <div v-if="selecting" class="selection-bar">
         <p class="selection-summary muted" role="status">已选 {{ selected.length }} / 本页可选 {{ selectable.length }} 个（仅当前页）</p>
         <div class="button-row source-tools">
-          <ElButton :disabled="!selectable.length || loading || deleting" @click="selectAll">{{ allSelected ? '取消全选' : '全选本页' }}</ElButton>
-          <ElButton :disabled="deleting" @click="cancelSelection">取消选择</ElButton>
-          <ElButton type="danger" :disabled="!selected.length || loading || togglingAny || deleting" :loading="deleting" @click="deleteSelection">删除所选 ({{ selected.length }})</ElButton>
+          <ElButton :disabled="!selectable.length || loading || deleting || batchUpdating" @click="selectAll">{{ allSelected ? '取消全选' : '全选本页' }}</ElButton>
+          <ElButton :disabled="deleting || batchUpdating" @click="cancelSelection">取消选择</ElButton>
+          <ElButton :disabled="!selected.length || loading || togglingAny || deleting || batchUpdating" @click="updateSelection(true)">批量启用</ElButton>
+          <ElButton :disabled="!selected.length || loading || togglingAny || deleting || batchUpdating" @click="updateSelection(false)">批量禁用</ElButton>
+          <ElButton type="danger" :disabled="!selected.length || loading || togglingAny || deleting || batchUpdating" :loading="deleting" @click="deleteSelection">删除所选 ({{ selected.length }})</ElButton>
         </div>
       </div>
-      <p v-if="!loading && !sources?.items.length" class="muted">没有匹配的书源。</p>
+      <p v-if="!loading && !visibleSources.length" class="muted">没有匹配的书源。</p>
+      <p v-if="batchUpdating" role="status">正在逐条更新书源…</p>
       <p v-if="bulkStatus" role="status">{{ bulkStatus }}</p>
       <p v-if="bulkError" class="error-note" role="alert">{{ bulkError }}</p>
-      <ul class="source-list" aria-label="书源列表" :aria-busy="loading">
-        <li v-for="source in sources?.items" :key="source.id" class="source-row">
+      <ul class="source-list" aria-label="书源列表" :aria-busy="loading || batchUpdating">
+        <li v-for="source in visibleSources" :key="source.id" class="source-row">
           <div class="source-main">
-            <ElCheckbox v-if="selecting" class="source-check" :model-value="selected.includes(source.id)" @change="setSelected(source.id, $event === true)" :aria-label="'选择 ' + source.book_source_name" :disabled="source.book_source_type === 3 || loading || deleting" />
+            <ElCheckbox v-if="selecting" class="source-check" :model-value="selected.includes(source.id)" @change="setSelected(source.id, $event === true)" :aria-label="'选择 ' + source.book_source_name" :disabled="source.book_source_type === 3 || loading || deleting || batchUpdating" />
             <div class="source-copy">
               <div class="source-headline">
                 <strong class="source-name" :title="source.book_source_name">{{ source.book_source_name }}</strong>
@@ -299,12 +360,12 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="source-actions">
-            <ElSwitch :model-value="source.enabled" :aria-label="'启用 ' + source.book_source_name" :loading="isToggling(source.id)" :disabled="source.book_source_type === 3 || deleting" @change="toggleSource(source, $event === true)" />
-            <ElButton size="small" :disabled="source.book_source_type === 3 || deleting" @click="editSource(source.id)">编辑</ElButton>
+            <ElSwitch :model-value="source.enabled" :aria-label="'启用 ' + source.book_source_name" :loading="isToggling(source.id)" :disabled="source.book_source_type === 3 || deleting || batchUpdating" @change="toggleSource(source, $event === true)" />
+            <ElButton size="small" :disabled="source.book_source_type === 3 || deleting || batchUpdating" @click="editSource(source.id)">编辑</ElButton>
           </div>
         </li>
       </ul>
-      <ElPagination v-if="sources && sources.total > 100" v-model:current-page="page" :disabled="deleting" :page-size="100" :total="sources.total" layout="prev, pager, next" @current-change="changePage" />
+      <ElPagination v-if="sources && sources.total > 100" v-model:current-page="page" :disabled="deleting || batchUpdating" :page-size="100" :total="sources.total" layout="prev, pager, next" @current-change="changePage" />
     </section>
   </main>
 </template>
@@ -336,4 +397,6 @@ onBeforeUnmount(() => {
   .source-actions { justify-content: flex-end; padding-top: 4px; border-top: 1px dashed #e7e9e1; }
   .source-tools :deep(.el-button), .source-actions :deep(.el-button) { min-height: 44px; }
 }
+.source-status-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.source-status-filter select { min-height: 44px; font: inherit; }
 </style>
