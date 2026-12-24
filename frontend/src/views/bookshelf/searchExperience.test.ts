@@ -1,0 +1,112 @@
+import { createApp, h, nextTick, type App, type VNode } from 'vue'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { api } from '@/api/reader'
+import { setSession, type Model } from '@/api/client'
+import BookshelfView from './BookshelfView.vue'
+
+vi.mock('element-plus', async () => {
+  const { h, defineComponent } = await import('vue')
+  const names = ['ElEmpty','ElPagination','ElTabs','ElTabPane','ElSkeleton','ElForm','ElFormItem','ElSelect','ElOption','ElTag']
+  return {
+    ...Object.fromEntries(names.map(name => [name, (_: unknown, { slots }: { slots: { default?: () => VNode[] } }) => h('div', slots.default?.())])),
+    ElButton: (_: unknown, { attrs, slots }: { attrs: Record<string, unknown>; slots: { default?: () => VNode[] } }) => h('button', attrs, slots.default?.()),
+    ElAlert: defineComponent({ props: {title:String,closable:Boolean}, emits:['close'], setup(props,{emit}) {
+      return ()=>h('div',{title:props.title},[props.title,props.closable ? h('button',{class:'fixture-close-notice',onClick:()=>emit('close')},'close') : null])
+    }}),
+    ElInput: defineComponent({ props: ['modelValue'], emits: ['update:modelValue'], setup(props, { attrs, emit }) {
+      return () => h('input', { 'aria-label': attrs['aria-label'], value: props.modelValue, onInput: (e: Event) => emit('update:modelValue', (e.target as HTMLInputElement).value) })
+    } }),
+    ElDialog: () => null, ElMessageBox: { confirm: vi.fn() },
+  }
+})
+let app: App | undefined, host: HTMLDivElement
+function owner(id?:string) {
+  setSession(id ? {access_token:'fixture-'+id,user:{id,username:id,role:'user',created_at:''}} : null)
+}
+const group=(source_id:string,names:string[]):Model<'SearchGroup'>=>({source_id,source_name:'源 '+source_id,items:names.map((name,i)=>({source_id,name,author:'作者',book_url:'https://fixture.invalid/'+source_id+'/'+i}))})
+const a=group('a',['无关','关键词','关键词续集']), b=group('b',['关键词','关键词续集']), c=group('c',['另一部'])
+const response=(groups:Model<'SearchGroup'>[]):Model<'SearchResponse'>=>({keyword:'关键词',groups,failures:[],total:groups.reduce((n,g)=>n+g.items.length,0)})
+const shelfBook={id:'fixture-added',name:'关键词',author:'作者',book_type:'online',status:'unknown',total_chapters:1} as Model<'Book'>
+beforeEach(()=>{ localStorage.clear(); owner('alpha'); host=document.createElement('div'); document.body.append(host); vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20}) })
+afterEach(()=>{app?.unmount();app=undefined;host?.remove();owner();localStorage.clear();vi.restoreAllMocks()})
+async function mount() {
+  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:BookshelfView},{path:'/reader/:bookId',component:{render:()=>h('div')}}]})
+  await router.push('/');app=createApp({render:()=>h(RouterView)}).use(router);app.mount(host);await nextTick();return router
+}
+const names=()=>[...host.querySelectorAll('.search-result h3')].map(e=>e.textContent)
+const find=<T extends HTMLElement>(selector:string)=>host.querySelector<T>(selector)!
+function type(term:string){ const input=find<HTMLInputElement>('input[aria-label="搜索书籍"]'); input.value=term;input.dispatchEvent(new Event('input',{bubbles:true})) }
+function submit(term:string){type(term);find<HTMLFormElement>('.discovery-search-row').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))}
+function select(label:string,value:string){const el=find<HTMLSelectElement>('select[aria-label="'+label+'"]');el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}))}
+function deferred<T>(){let resolve!:(x:T)=>void;const promise=new Promise<T>(r=>{resolve=r});return {promise,resolve}}
+it('ranks streaming results with the submitted term, keeps original arrival order after final response, combines local filters without requests',async()=>{
+  const done=deferred<Model<'SearchResponse'>>();let onGroup!:(g:Model<'SearchGroup'>)=>void
+  const search=vi.spyOn(api,'search').mockImplementation((_term,_signal,cb)=>{onGroup=cb!;return done.promise})
+  await mount();submit('关键词');onGroup(a);await nextTick()
+  expect(names()).toEqual(['关键词','关键词续集','无关'])
+  type('无关');await nextTick();expect(names()).toEqual(['关键词','关键词续集','无关'])
+  onGroup(b);onGroup(c);await nextTick()
+  expect(names()).toEqual(['关键词','关键词续集','无关','另一部'])
+  expect(find<HTMLButtonElement>('.history-term').disabled).toBe(true)
+  // The authoritative final groups are deliberately delivered in a different order.
+  done.resolve(response([c,b,a]));await vi.waitFor(()=>expect(find<HTMLButtonElement>('.history-term').disabled).toBe(false))
+  select('搜书结果排序','arrival');await nextTick();expect(names()).toEqual(['无关','关键词','关键词续集','另一部'])
+  select('搜书结果排序','sources_desc');await nextTick();expect(names()).toEqual(['关键词','关键词续集','无关','另一部'])
+  find<HTMLInputElement>('input[aria-label="仅看多源命中"]').click();await nextTick();expect(names()).toEqual(['关键词','关键词续集'])
+  select('按来源筛选已返回结果','a');await nextTick();expect(names()).toEqual(['关键词','关键词续集'])
+  expect([...host.querySelectorAll('.search-result small')].map(v=>v.textContent)).toEqual(['源 a','源 a'])
+  select('按来源筛选已返回结果','c');await nextTick();expect(names()).toEqual([]);expect(host.textContent).toContain('当前筛选条件下没有匹配结果')
+  expect(search).toHaveBeenCalledTimes(1)
+  const clear=[...host.querySelectorAll<HTMLButtonElement>('.discovery-search-row button')].find(x=>x.textContent==='清空')!
+  clear.click();await nextTick();expect(names()).toEqual([])
+  search.mockResolvedValue(response([a,b,c]));submit('关键词');await vi.waitFor(()=>expect(names()).toHaveLength(4))
+  expect(find<HTMLSelectElement>('select[aria-label="搜书结果排序"]').value).toBe('relevance')
+  expect(find<HTMLInputElement>('input[aria-label="仅看多源命中"]').checked).toBe(false)
+})
+it('repeats history immediately, clears only current owner, hides history and aborts pending search on account change',async()=>{
+  localStorage.setItem('ylreader:search-history:alpha',JSON.stringify(['旧词']))
+  localStorage.setItem('ylreader:search-history:beta',JSON.stringify(['乙词']))
+  const held=deferred<Model<'SearchResponse'>>()
+  const search=vi.spyOn(api,'search').mockReturnValueOnce(held.promise).mockResolvedValue(response([c]))
+  await mount();expect(find('.history-term').textContent).toBe('旧词')
+  find<HTMLButtonElement>('.history-term').click();expect(search.mock.calls[0]?.[0]).toBe('旧词')
+  await nextTick();expect(find<HTMLButtonElement>('.history-term').disabled).toBe(true)
+  const signal=search.mock.calls[0]?.[1]
+  owner('beta');await nextTick();expect(signal?.aborted).toBe(true);expect(find('.history-term').textContent).toBe('乙词')
+  held.resolve(response([a]));await nextTick();expect(names()).toEqual([])
+  find<HTMLButtonElement>('.history-term').click();await vi.waitFor(()=>expect(names()).toEqual(['另一部']))
+  expect(search.mock.calls[1]?.[0]).toBe('乙词')
+  find<HTMLButtonElement>('.history-clear').click();await nextTick();expect(host.querySelector('.search-history')).toBeNull()
+  expect(search).toHaveBeenCalledTimes(2);expect(localStorage.getItem('ylreader:search-history:alpha')).toBe(JSON.stringify(['旧词']))
+  owner();await nextTick();expect(host.querySelector('.search-history')).toBeNull()
+  owner('alpha');await nextTick();expect(find('.history-term').textContent).toBe('旧词')
+})
+it('adds selected book, shows exactly one result button and an external quick-read to the returned id',async()=>{
+  vi.spyOn(api,'search').mockResolvedValue(response([a,b]))
+  const add=vi.spyOn(api,'addBook').mockResolvedValue(shelfBook)
+  const router=await mount();submit('关键词');await vi.waitFor(()=>expect(names()).toHaveLength(3))
+  const row=find<HTMLElement>('.search-result')
+  expect(row.querySelectorAll('button')).toHaveLength(1)
+  const variant=row.querySelector<HTMLSelectElement>('select')!
+  variant.selectedIndex=1;variant.dispatchEvent(new Event('change',{bubbles:true}));await nextTick()
+  row.querySelector('button')!.click()
+  await vi.waitFor(()=>expect(find('.added-read')?.textContent).toBe('立即阅读'))
+  expect(add).toHaveBeenCalledExactlyOnceWith(b.items[0])
+  expect(row.querySelectorAll('button')).toHaveLength(1);expect(row.querySelector('button')?.textContent).toBe('已放入书架')
+  expect(find('.added-read').closest('.search-result')).toBeNull()
+  find<HTMLButtonElement>('.added-read').click();await vi.waitFor(()=>expect(router.currentRoute.value.path).toBe('/reader/fixture-added'))
+})
+it('clears quick read on notice close, clear search and owner change, ignores late add completion after clear',async()=>{
+  vi.spyOn(api,'search').mockResolvedValue(response([a]))
+  const held=deferred<Model<'Book'>>();const add=vi.spyOn(api,'addBook').mockResolvedValueOnce(shelfBook).mockReturnValueOnce(held.promise).mockResolvedValue(shelfBook)
+  await mount();submit('关键词');await vi.waitFor(()=>expect(names()).toHaveLength(3))
+  find<HTMLButtonElement>('.search-result button').click();await vi.waitFor(()=>expect(find('.added-read')).not.toBeNull())
+  find<HTMLButtonElement>('.fixture-close-notice').click();await nextTick();expect(host.querySelector('.added-read')).toBeNull()
+  const clear=()=>[...host.querySelectorAll<HTMLButtonElement>('.discovery-search-row button')].find(x=>x.textContent==='清空')!.click()
+  clear();await nextTick();expect(names()).toEqual([]);submit('关键词');await vi.waitFor(()=>expect(names()).toHaveLength(3))
+  find<HTMLButtonElement>('.search-result button').click();expect(add).toHaveBeenCalledTimes(2)
+  clear();held.resolve(shelfBook);await nextTick();await nextTick();expect(host.querySelector('.added-read')).toBeNull()
+  owner('beta');await nextTick();expect(names()).toEqual([]);submit('关键词');await vi.waitFor(()=>expect(names()).toHaveLength(3));find<HTMLButtonElement>('.search-result button').click()
+  await vi.waitFor(()=>expect(find('.added-read')).not.toBeNull());owner('gamma');await nextTick();expect(host.querySelector('.added-read')).toBeNull()
+})

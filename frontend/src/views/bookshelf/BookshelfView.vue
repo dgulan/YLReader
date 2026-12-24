@@ -11,7 +11,8 @@ import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
 import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
 import { isCacheJobId } from '@/views/admin/cacheTask'
-import { groupSearchResults, searchBookIdentity } from './searchResults'
+import { filterMultiSource, groupSearchResults, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
+import { createSearchHistory } from './searchHistory'
 import { detectHorizontalSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
@@ -22,16 +23,51 @@ function resetImport() {
   dragDepth = 0; draggingFiles.value = false
 }
 const searchState = ref<'idle' | 'running' | 'stopped' | 'done' | 'failed'>('idle')
-const resultSource = ref('')
+const resultSource = ref(''), resultSort = ref<SearchResultSort>('relevance'), onlyMulti = ref(false)
+const activeSearchKeyword = ref('')
+const history = createSearchHistory(), historyOwner = ref(getSession()?.user.id)
+const searchHistory = ref(history.read(historyOwner.value))
+function syncHistoryOwner() {
+  const owner = getSession()?.user.id
+  if (historyOwner.value !== owner) {
+    historyOwner.value = owner
+    searchHistory.value = history.read(owner)
+  }
+}
+function clearHistory() {
+  const owner = getSession()?.user.id
+  if (owner && owner === historyOwner.value) searchHistory.value = history.clear(owner)
+}
+function repeatSearch(term: string) {
+  if (searching.value || !historyOwner.value || getSession()?.user.id !== historyOwner.value) return
+  keyword.value = term
+  void findBooks()
+}
+const addedBook = ref<Model<'Book'>>(), addNotice = ref('')
+let addNoticeSerial = 0
+function resetAddedBook() {
+  ++addNoticeSerial; addedBook.value = undefined; addNotice.value = ''
+}
+watch(notice, value => {
+  if (addedBook.value && value !== addNotice.value) resetAddedBook()
+}, { flush: 'sync' })
 const searched = ref<number>()
 const searchProblem = ref('')
 const failureSummary = computed(() => searchFailureSummary(search.value?.failures ?? []))
 const addedUrls = ref<Record<string, boolean>>({})
 const partialGroups = ref<Model<'SearchGroup'>[]>([])
 const selectedVariants = ref<Record<string, string>>({})
-const allResults = computed(() => groupSearchResults(search.value?.groups ?? partialGroups.value))
+const allResults = computed(() => {
+  const arrivals = groupSearchResults(partialGroups.value)
+  if (!search.value) return arrivals
+  // The final result remains authoritative; keep the order already seen on the stream.
+  const positions = new Map(arrivals.map((result, index) => [result.key, index]))
+  return groupSearchResults(search.value.groups).sort((a, b) =>
+    (positions.get(a.key) ?? arrivals.length) - (positions.get(b.key) ?? arrivals.length))
+})
 const resultSources = computed(() => [...new Map(allResults.value.flatMap(result => result.variants.map(v => [v.book.source_id, v.source] as const)))])
-const results = computed(() => allResults.value.flatMap(result => {
+const hasMultiResults = computed(() => allResults.value.some(result => result.variants.length > 1))
+const results = computed(() => sortSearchResults(filterMultiSource(allResults.value, onlyMulti.value), activeSearchKeyword.value, resultSort.value).flatMap(result => {
   const variants = resultSource.value ? result.variants.filter(v => v.book.source_id === resultSource.value) : result.variants
   if (!variants.length) return []
   return [{
@@ -208,6 +244,7 @@ function toggleRecovery() {
   else resetRecovery()
 }
 function shelfSessionChanged() {
+  syncHistoryOwner()
   const session = getSessionGeneration()
   if (session !== recoverySession) {
     recoverySession = session
@@ -232,7 +269,7 @@ function shelfSessionChanged() {
   notice.value = ''
   if (owner) void load()
 }
-function hidePage() { pageHidden = true; cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
+function hidePage() { pageHidden = true; resetAddedBook(); cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
 function showPage(event: PageTransitionEvent) {
   pageHidden = false
   if (!event.persisted) return
@@ -284,7 +321,7 @@ async function importFiles(files: File[], initialFailures: string[] = []) {
   const serial = ++importSerial
   const current = () => !disposed && !pageHidden && serial === importSerial &&
     getSession()?.user.id === owner && getSessionGeneration() === session
-  importing.value = true; error.value = ''; notice.value = ''; importedBook.value = undefined; importNotice.value = ''
+  resetAddedBook(); importing.value = true; error.value = ''; notice.value = ''; importedBook.value = undefined; importNotice.value = ''
   const failures = [...initialFailures], successes: Model<'Book'>[] = [], warnings: string[] = []
   const total = files.length + initialFailures.length
   try {
@@ -332,16 +369,19 @@ function resetSearchResults() {
   cancelSearch()
   searchState.value = 'idle'; search.value = undefined; partialGroups.value = []
   searched.value = undefined; searchProblem.value = ''
-  selectedVariants.value = {}; resultSource.value = ''
+  selectedVariants.value = {}; resultSource.value = ''; resultSort.value = 'relevance'; onlyMulti.value = false; activeSearchKeyword.value = ''
 }
 function clearSearch() {
   resetSearchResults()
-  keyword.value = ''; addedUrls.value = {}; adding.value = ''
+  keyword.value = ''; addedUrls.value = {}; adding.value = ''; resetAddedBook()
 }
 async function findBooks() {
   const term = keyword.value.trim()
   if (!term || disposed || pageHidden || searching.value) return
-  resetSearchResults()
+  resetSearchResults(); resetAddedBook()
+  activeSearchKeyword.value = term
+  syncHistoryOwner()
+  if (historyOwner.value) searchHistory.value = history.remember(historyOwner.value, term)
   const session = getSessionGeneration()
   const controller = new AbortController()
   searchController = controller
@@ -355,6 +395,7 @@ async function findBooks() {
     })
     if (current()) {
       search.value = result; searchState.value = 'done'
+      if (!hasMultiResults.value) onlyMulti.value = false
       if (resultSource.value && !resultSources.value.some(([id]) => id === resultSource.value)) resultSource.value = ''
     }
   } catch (cause) {
@@ -371,11 +412,18 @@ async function add(book: Model<'SearchBook'>) {
   if (adding.value || isBookInShelf(book)) return
   const session = getSessionGeneration()
   const identity = searchBookIdentity(book.source_id, book.book_url)
+  resetAddedBook()
+  const noticeSerial = addNoticeSerial
   adding.value = identity; error.value = ''
   try {
     const added = await api.addBook(book)
     if (session !== getSessionGeneration()) return
     addedUrls.value[identity] = true; notice.value = `《${added.name}》已加入书架`
+    // Never resurrect an old quick-read button after clearing, navigating, or switching owner.
+    if (noticeSerial === addNoticeSerial && !disposed && !pageHidden) {
+      importedBook.value = undefined; importNotice.value = ''
+      addedBook.value = added; addNotice.value = notice.value
+    }
     await load()
   } catch (e) {
     if (session === getSessionGeneration()) error.value = errorText(e)
@@ -392,6 +440,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon /><ElAlert v-if="notice" :title="notice" type="success" closable @close="notice = ''" />
     <p v-if="importing" role="status" class="muted">{{ importProgress }}</p>
     <button v-if="importedBook && notice && notice === importNotice" type="button" class="file-button import-read" @click="read(importedBook)">立即阅读</button>
+    <button v-if="addedBook && notice && notice === addNotice" type="button" class="file-button import-read added-read" @click="read(addedBook)">立即阅读</button>
     <section v-if="recoveryOpen" id="local-cache-tasks" class="surface" aria-label="本机缓存任务">
       <p v-if="!recoveryOwner" role="status">登录后可查看本机缓存任务。</p>
       <template v-else>
@@ -447,6 +496,11 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
         <ElButton v-if="searching" native-type="button" @click="stopSearch">停止</ElButton>
         <ElButton v-else-if="keyword || searchState !== 'idle'" native-type="button" @click="clearSearch">清空</ElButton>
       </form>
+      <div v-if="historyOwner && searchHistory.length" class="search-history" aria-label="最近搜索">
+        <span class="muted">最近搜索</span>
+        <button v-for="term in searchHistory" :key="term" type="button" class="history-term" :title="term" :disabled="searching" @click="repeatSearch(term)">{{ term }}</button>
+        <button type="button" class="history-clear" @click="clearHistory">清空历史</button>
+      </div>
       <p v-if="searching" class="muted" role="status">正在搜索书源…</p>
       <p v-else-if="searchState === 'stopped'" role="status">已停止搜索。{{ allResults.length ? '已收到的结果仍可查看。' : '停止前尚未收到匹配。' }}</p>
       <p v-else-if="searchState === 'failed'" role="alert">{{ searchProblem }}{{ allResults.length ? '已收到的结果仍可查看。' : '' }}</p>
@@ -455,13 +509,24 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
         <span v-if="searched !== undefined">已完成探测 {{ searched }} 个书源</span>
         <span v-if="searching && allResults.length">{{ searched !== undefined ? ' · ' : '' }}已收到 {{ allResults.length }} 本</span>
       </p>
+      <div v-if="allResults.length > 1 || resultSources.length > 1 || hasMultiResults" class="result-filters">
+      <label v-if="allResults.length > 1" class="result-filter">排序
+        <select v-model="resultSort" aria-label="搜书结果排序">
+          <option value="relevance">相关度优先</option>
+          <option value="sources_desc">多源命中优先</option>
+          <option value="arrival">返回顺序</option>
+        </select>
+      </label>
       <label v-if="resultSources.length > 1" class="result-filter">仅筛选已返回结果
         <select v-model="resultSource" aria-label="按来源筛选已返回结果">
           <option value="">全部 {{ resultSources.length }} 个已返回来源</option>
           <option v-for="[id,title] in resultSources" :key="id" :value="id">{{ title }}</option>
         </select>
-        <span class="muted search-filter-count">显示 {{ results.length }} / {{ allResults.length }} 本</span>
       </label>
+      <label v-if="hasMultiResults" class="result-filter multi-source-filter"><input v-model="onlyMulti" type="checkbox" aria-label="仅看多源命中" />仅看多源（≥2 源）</label>
+      <span class="muted search-filter-count">显示 {{ results.length }} / {{ allResults.length }} 本</span>
+      </div>
+      <p v-if="allResults.length && !results.length && (onlyMulti || resultSource)" role="status">当前筛选条件下没有匹配结果，可放宽来源或取消仅看多源。</p>
       <details v-if="search?.failures?.length" class="failure-details" :open="search.failures.length <= 2">
         <summary class="error-note">{{ search.failures.length }} 个书源未成功（查看原因）</summary>
         <ul class="search-failure-list">
@@ -531,6 +596,14 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .search-progress, .search-filter-count, .search-copy .muted { color: #596960; }
 .result-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .result-filter select { max-width: 100%; min-width: 0; }
+.result-filters, .search-history { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 8px 0; }
+.result-filters .result-filter { min-width: 0; max-width: 100%; }
+.multi-source-filter { min-height: 44px; cursor: pointer; }
+.multi-source-filter input { width: 44px; height: 44px; margin: 0; accent-color: #315d4d; }
+.search-history button { max-width: 100%; min-width: 44px; min-height: 44px; border: 1px solid #d6dcd3; border-radius: 6px; padding: 6px 10px; color: #24382f; background: #edf1ec; cursor: pointer; }
+.history-term { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-history button:disabled { opacity: .45; cursor: default; }
+.search-history button:focus-visible, .multi-source-filter input:focus-visible, .added-read:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
 .search-progress { overflow-wrap: anywhere; }
 .search-failure-list { margin: 0 0 8px; padding-inline-start: 1.5em; }
 .failure-details summary { min-height: 44px; align-content: center; }
