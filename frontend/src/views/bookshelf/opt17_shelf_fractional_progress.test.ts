@@ -19,10 +19,10 @@ let host: HTMLDivElement | undefined
 const progress = (chapter_index: number, chapter_ratio: number): Model<'Progress'> =>
   ({ book_id: 'fixture-book', chapter_index, char_offset: 0, chapter_ratio, version: 2 })
 
-async function showShelf(total: number, position?: Model<'Progress'>) {
+async function showShelf(total: number, position?: Model<'Progress'>, needsSource = false) {
   setSession({ access_token: 'fixture', refresh_token: 'fixture', token_type: 'Bearer', expires_in: 900,
     user: { id: 'fixture-owner', username: 'fixture', role: 'user', token_version: 1, created_at: '' } })
-  const book: Model<'Book'> = { id: 'fixture-book', name: '阅读样书', author: '', book_type: 'local', status: 'unknown', total_chapters: total, version: 1, created_at: '', updated_at: '', progress: position }
+  const book: Model<'Book'> = { id: 'fixture-book', name: '阅读样书', author: '', book_type: 'local', status: 'unknown', total_chapters: total, version: 1, created_at: '', updated_at: '', progress: position, needs_source: needsSource }
   vi.spyOn(api, 'books').mockResolvedValue({ items: [book], total: 1, page: 1, page_size: 20 })
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: BookshelfView },
@@ -35,7 +35,7 @@ async function showShelf(total: number, position?: Model<'Progress'>) {
   app.use(router); app.mount(host)
   await nextTick()
   await vi.waitFor(() => expect(host?.querySelector('.book-card')).not.toBeNull())
-  return { bar: host.querySelector<HTMLProgressElement>('progress.shelf-progress')!, label: host.querySelector('.book-meta')?.textContent }
+  return { bar: host.querySelector<HTMLProgressElement>('progress.shelf-progress')!, label: host.querySelector('.book-meta')?.textContent?.trim(), title: host.querySelector('.book-meta span')?.getAttribute('title') }
 }
 afterEach(() => {
   app?.unmount(); host?.remove(); app = undefined; host = undefined
@@ -61,5 +61,29 @@ describe('TestOPT17ShelfFractionalProgress', () => {
     const { bar, label } = await showShelf(10)
     expect(label).not.toContain('第')
     expect(bar.value).toBe(0)
+  })
+})
+
+describe('SHELF-UX-02 chapter metadata', () => {
+  it('shows compact read chapter/total with the original full accessible title', async () => {
+    const { bar, label, title } = await showShelf(644, progress(499, .25))
+    expect(label).toBe('第 500 章 / 644')
+    expect(title).toBe('第 500 章 / 共 644 章')
+    expect(bar.max).toBe(644)
+    expect(bar.value).toBe(499.25)
+  })
+  it('keeps unread total and zero progress without pretending it was read', async () => {
+    const { bar, label, title } = await showShelf(1200)
+    expect(label).toBe('共 1200 章')
+    expect(title).toBeNull()
+    expect(bar.max).toBe(1200)
+    expect(bar.value).toBe(0)
+  })
+  it('retains the needs-source message ahead of progress labels', async () => {
+    const { bar, label, title } = await showShelf(451, progress(0, .5), true)
+    expect(label).toBe('需要重新选源')
+    expect(title).toBeNull()
+    expect(bar.max).toBe(451)
+    expect(bar.value).toBe(.5)
   })
 })

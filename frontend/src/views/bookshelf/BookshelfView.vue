@@ -432,7 +432,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
           <p class="book-author">{{ book.author || '佚名' }}</p>
           <div class="book-meta">
             <span v-if="book.needs_source">需要重新选源</span>
-            <span v-else-if="book.progress">第 {{ readingChapter(book) }} 章 / 共 {{ book.total_chapters }} 章</span>
+            <span v-else-if="book.progress" :title="'第 ' + readingChapter(book) + ' 章 / 共 ' + book.total_chapters + ' 章'">第 {{ readingChapter(book) }} 章 / {{ book.total_chapters }}</span>
             <span v-else>共 {{ book.total_chapters }} 章</span>
           </div>
           <progress v-if="book.total_chapters" class="shelf-progress" :max="book.total_chapters" :value="readChapters(book)" :aria-label="book.name + ' 的阅读进度'" />
@@ -505,6 +505,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .search-row :deep(.el-button), .result-filter select { min-height: 44px; }
 .discovery-search-row :deep(.el-input__inner) { min-height: 44px; }
 .discovery-search-row :deep(.el-input) { min-width: 72px; }
+.discovery-search-row :deep(.el-button + .el-button) { margin-left: 0; }
 .discovery-search-row :deep(.el-button), .discovery-add,
 .result-filter select, .variant-picker, .failure-details summary {
   min-inline-size: 44px;
@@ -545,7 +546,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
   min-width: 0; max-width: 100%; padding: 8px 14px; line-height: 1.4; white-space: normal;
 }
 .book-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 142px), 1fr)); gap: 12px; }
-.book-card { padding: 7px; }
+.book-card { display: flex; flex-direction: column; height: 100%; min-width: 0; padding: 7px; }
 .cover-frame { position: relative; }
 .book-open { display: block; }
 .book-open > .book-cover { height: auto; aspect-ratio: 3 / 4; padding: 0; position: relative; justify-content: center; gap: 4px; }
@@ -553,8 +554,8 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .book-open > .book-cover :deep(span) { max-height: 68%; font-size: clamp(15px, 3vw, 23px); letter-spacing: 3px; }
 .book-card h2, .book-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .book-card h2 { margin: 6px 0 2px; font-size: 14px; }
-.book-meta { margin: 4px 0; font-size: 11px; color: #657569; }
-.shelf-progress { display: block; height: 3px; width: 100%; accent-color: var(--accent, #315d4d); }
+.book-meta { margin: auto 0 4px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: #657569; }
+.shelf-progress { display: block; flex-shrink: 0; height: 3px; width: 100%; accent-color: var(--accent, #315d4d); }
 .book-menu summary { position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #223e34ee; color: white; cursor: pointer; font-size: 20px; }
 .book-menu summary::-webkit-details-marker { display: none; }
 .book-menu-items { position: absolute; right: 4px; top: calc(100% - 4px); z-index: 2; display: grid; min-width: max-content; padding: 4px; border: 1px solid #dce1d8; border-radius: 6px; background: #fcfbf8; box-shadow: 0 3px 14px #17302025; }
@@ -582,8 +583,14 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
   .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .book-card { padding: 5px; }
   .book-card:nth-child(3n + 1) .book-menu-items { left: 0; right: auto; }
-  .search-result { gap: 8px; }
   .search-row :deep(.el-input) { flex: 1 1 0%; max-width: 100%; }
+  .discovery-search-row { flex-wrap: wrap; gap: 8px; }
+  .discovery-search-row :deep(.el-input) { flex: 1 1 180px; min-width: 0; max-width: 100%; }
+  .discovery-search-row :deep(.el-button) { min-height: 44px; }
+  .search-result { display: grid; grid-template-columns: 50px minmax(0, 1fr); align-items: start; gap: 8px 10px; }
+  .search-cover { grid-column: 1; grid-row: 1; }
+  .search-copy { grid-column: 2; grid-row: 1; }
+  .discovery-add { grid-column: 2; grid-row: 2; justify-self: start; min-height: 44px; max-width: 100%; margin: 0; }
 }
 .library.dragging-files { outline: 2px dashed var(--accent, #315d4d); outline-offset: -2px; }
 .import-read { min-height: 44px; }
