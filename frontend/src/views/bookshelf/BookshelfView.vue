@@ -13,6 +13,7 @@ import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
 import { isCacheJobId } from '@/views/admin/cacheTask'
 import { filterMultiSource, groupSearchResults, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
 import { createSearchHistory } from './searchHistory'
+import { buildSearchScopeOptions, resolveSearchScope, SEARCH_SOURCE_LIMIT } from './searchScope'
 import { detectHorizontalSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
@@ -25,6 +26,52 @@ function resetImport() {
 const searchState = ref<'idle' | 'running' | 'stopped' | 'done' | 'failed'>('idle')
 const resultSource = ref(''), resultSort = ref<SearchResultSort>('relevance'), onlyMulti = ref(false)
 const activeSearchKeyword = ref('')
+const searchScope = ref('all'), activeSearchScopeLabel = ref('')
+const scopeSources = ref<Model<'Source'>[]>([]), scopeTotal = ref(0)
+const scopeState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle'), scopeNotice = ref('')
+const scopeOptions = computed(() => buildSearchScopeOptions(scopeSources.value))
+let scopeController: AbortController | undefined, scopeSerial = 0
+function cancelScopeLoad() {
+  ++scopeSerial; scopeController?.abort(); scopeController = undefined
+  if (scopeState.value === 'loading') scopeState.value = 'idle'
+}
+function resetScope() {
+  cancelScopeLoad(); scopeSources.value = []; scopeTotal.value = 0
+  scopeState.value = 'idle'; searchScope.value = 'all'; activeSearchScopeLabel.value = ''; scopeNotice.value = ''
+}
+function selectAllSources() { searchScope.value = 'all'; scopeNotice.value = '' }
+async function loadScopeSources() {
+  const owner = getSession()?.user.id, session = getSessionGeneration()
+  if (!owner || disposed || pageHidden || searching.value || scopeState.value === 'loading') return
+  cancelScopeLoad()
+  const serial = ++scopeSerial, controller = new AbortController()
+  scopeController = controller; scopeState.value = 'loading'; scopeNotice.value = ''
+  const current = () => !disposed && !pageHidden && scopeController === controller && serial === scopeSerial &&
+    !controller.signal.aborted && getSession()?.user.id === owner && getSessionGeneration() === session
+  try {
+    const first = await api.sources(1, '', { enabled: true, signal: controller.signal })
+    if (!current()) return
+    const items = [...first.items]
+    if (first.total > items.length && items.length > 0 && items.length < SEARCH_SOURCE_LIMIT) {
+      const second = await api.sources(2, '', { enabled: true, signal: controller.signal })
+      if (!current()) return
+      items.push(...second.items)
+    }
+    const unique = new Map<string, Model<'Source'>>()
+    for (const source of items) if (!unique.has(source.id) && unique.size < SEARCH_SOURCE_LIMIT) unique.set(source.id, source)
+    scopeSources.value = [...unique.values()]; scopeTotal.value = first.total; scopeState.value = 'ready'
+    if (searchScope.value !== 'all' && (resolveSearchScope(scopeSources.value, searchScope.value).empty ||
+        (searchScope.value === 'healthy' && !scopeOptions.value.failingCount))) {
+      searchScope.value = 'all'; scopeNotice.value = '原搜索范围已失效，已切回全部启用书源，请重新选择。'
+    }
+  } catch {
+    if (!current()) return
+    scopeSources.value = []; scopeTotal.value = 0; scopeState.value = 'error'; searchScope.value = 'all'
+  } finally {
+    if (scopeController === controller) scopeController = undefined
+  }
+}
+watch(tab, next => { if (next === 'search' && scopeState.value === 'idle') void loadScopeSources() })
 const history = createSearchHistory(), historyOwner = ref(getSession()?.user.id)
 const searchHistory = ref(history.read(historyOwner.value))
 function syncHistoryOwner() {
@@ -250,7 +297,7 @@ function shelfSessionChanged() {
     recoverySession = session
     cancelShelfFilter()
     resetImport(); notice.value = ''; error.value = ''
-    clearSearch()
+    resetScope(); clearSearch()
     recoveryOwner.value = getSession()?.user.id
     resetRecovery()
     if (recoveryOpen.value && recoveryOwner.value) void loadRecovery()
@@ -259,7 +306,7 @@ function shelfSessionChanged() {
   if (owner === listOwner) return
   query.value = ''
   listOwner = owner
-  clearSearch()
+  resetScope(); clearSearch()
   cancelLoad()
   books.value = undefined
   editingBook.value = undefined
@@ -269,7 +316,7 @@ function shelfSessionChanged() {
   notice.value = ''
   if (owner) void load()
 }
-function hidePage() { pageHidden = true; resetAddedBook(); cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
+function hidePage() { pageHidden = true; cancelScopeLoad(); resetAddedBook(); cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
 function showPage(event: PageTransitionEvent) {
   pageHidden = false
   if (!event.persisted) return
@@ -369,7 +416,7 @@ function resetSearchResults() {
   cancelSearch()
   searchState.value = 'idle'; search.value = undefined; partialGroups.value = []
   searched.value = undefined; searchProblem.value = ''
-  selectedVariants.value = {}; resultSource.value = ''; resultSort.value = 'relevance'; onlyMulti.value = false; activeSearchKeyword.value = ''
+  selectedVariants.value = {}; resultSource.value = ''; resultSort.value = 'relevance'; onlyMulti.value = false; activeSearchKeyword.value = ''; activeSearchScopeLabel.value = ''
 }
 function clearSearch() {
   resetSearchResults()
@@ -378,7 +425,17 @@ function clearSearch() {
 async function findBooks() {
   const term = keyword.value.trim()
   if (!term || disposed || pageHidden || searching.value) return
+  if (searchScope.value !== 'all' && scopeState.value !== 'ready') {
+    scopeNotice.value = '请先加载有效书源范围，或切回全部启用书源。'; return
+  }
+  const selectedScope = resolveSearchScope(scopeSources.value, searchScope.value)
+  if (selectedScope.empty) {
+    scopeNotice.value = '所选搜索范围没有可搜书源，请重新选择或切回全部启用书源。'; return
+  }
   resetSearchResults(); resetAddedBook()
+  scopeNotice.value = ''
+  if (selectedScope.sourceIds?.length) activeSearchScopeLabel.value =
+    selectedScope.label + '（' + selectedScope.count + ' 个书源' + (selectedScope.truncated ? '，最多前 200 个' : '') + '）'
   activeSearchKeyword.value = term
   syncHistoryOwner()
   if (historyOwner.value) searchHistory.value = history.remember(historyOwner.value, term)
@@ -388,11 +445,15 @@ async function findBooks() {
   searching.value = true; searchState.value = 'running'; error.value = ''; notice.value = ''
   const current = () => searchController === controller && session === getSessionGeneration()
   try {
-    const result = await api.search(term, controller.signal, group => {
+    const onGroup = (group: Model<'SearchGroup'>) => {
       if (current()) partialGroups.value.push(group)
-    }, count => {
+    }
+    const onProbe = (count: number) => {
       if (current() && count > (searched.value ?? -1)) searched.value = count
-    })
+    }
+    const result = selectedScope.sourceIds?.length
+      ? await api.search(term, controller.signal, onGroup, onProbe, selectedScope.sourceIds)
+      : await api.search(term, controller.signal, onGroup, onProbe)
     if (current()) {
       search.value = result; searchState.value = 'done'
       if (!hasMultiResults.value) onlyMulti.value = false
@@ -433,7 +494,7 @@ async function add(book: Model<'SearchBook'>) {
 }
 function read(book: Model<'Book'>) { void router.push(`/reader/${book.id}`) }
 onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
-onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
+onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
   <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房<span class="heading-dot">.</span></h1><p class="muted">把想读的故事放在这里，随时继续。</p></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>
@@ -496,6 +557,26 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
         <ElButton v-if="searching" native-type="button" @click="stopSearch">停止</ElButton>
         <ElButton v-else-if="keyword || searchState !== 'idle'" native-type="button" @click="clearSearch">清空</ElButton>
       </form>
+      <div v-if="historyOwner" class="search-scope-row">
+        <label class="result-filter search-scope-field">搜索范围
+          <select v-model="searchScope" aria-label="搜书范围" :disabled="searching">
+            <option value="all">全部启用书源</option>
+            <option v-if="scopeOptions.healthyIds.length && scopeOptions.failingCount" value="healthy">仅搜健康书源（{{ scopeOptions.healthyIds.length }} 个，避开近期失败源）</option>
+            <optgroup v-if="scopeOptions.groups.length" label="按书源分组">
+              <option v-for="g in scopeOptions.groups" :key="g.value" :value="g.value">分组：{{ g.label }}（{{ g.count }} 个）</option>
+            </optgroup>
+            <optgroup v-if="scopeOptions.sources.length" label="指定单个书源">
+              <option v-for="s in scopeOptions.sources" :key="s.value" :value="s.value">{{ s.name }}{{ s.failureCount >= 3 ? '（近期失败 ' + s.failureCount + ' 次）' : '' }}</option>
+            </optgroup>
+          </select>
+        </label>
+        <button type="button" class="scope-refresh" :disabled="searching || scopeState === 'loading'" @click="loadScopeSources">{{ scopeState === 'loading' ? '正在加载…' : scopeState === 'idle' ? '加载书源范围' : '刷新书源' }}</button>
+        <button v-if="searchScope !== 'all'" class="scope-all" type="button" :disabled="searching" @click="selectAllSources">切回全部书源</button>
+      </div>
+      <p v-if="historyOwner && scopeState === 'error'" class="muted" role="status">书源范围加载失败，当前仍可搜索全部启用书源。</p>
+      <p v-if="historyOwner && scopeState === 'ready' && scopeTotal > SEARCH_SOURCE_LIMIT" class="muted">已载入前 200 个启用书源范围（当前 {{ scopeSources.length }} 个唯一来源），全量请选「全部启用书源」。</p>
+      <p v-if="historyOwner && scopeNotice" class="muted" role="status">{{ scopeNotice }}</p>
+      <p v-if="activeSearchScopeLabel" class="muted active-search-scope">搜索范围：{{ activeSearchScopeLabel }}</p>
       <div v-if="historyOwner && searchHistory.length" class="search-history" aria-label="最近搜索">
         <span class="muted">最近搜索</span>
         <button v-for="term in searchHistory" :key="term" type="button" class="history-term" :title="term" :disabled="searching" @click="repeatSearch(term)">{{ term }}</button>
@@ -598,8 +679,13 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .result-filter select { max-width: 100%; min-width: 0; }
 .result-filters, .search-history { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 8px 0; }
 .result-filters .result-filter { min-width: 0; max-width: 100%; }
-.multi-source-filter { min-height: 44px; cursor: pointer; }
-.multi-source-filter input { width: 44px; height: 44px; margin: 0; accent-color: #315d4d; }
+.search-scope-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 8px 0; }
+.search-scope-field { min-width: 0; max-width: 100%; }
+.search-scope-row button { max-width: 100%; min-width: 44px; min-height: 44px; border: 1px solid #d6dcd3; border-radius: 6px; padding: 6px 10px; color: #24382f; background: #edf1ec; cursor: pointer; white-space: normal; }
+.search-scope-row button:disabled { opacity: .45; cursor: default; }
+.search-scope-row button:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
+.multi-source-filter { min-height: 44px; min-width: 44px; padding: 0 4px; cursor: pointer; }
+.multi-source-filter input { width: 18px; height: 18px; flex: 0 0 auto; margin: 0; accent-color: #315d4d; }
 .search-history button { max-width: 100%; min-width: 44px; min-height: 44px; border: 1px solid #d6dcd3; border-radius: 6px; padding: 6px 10px; color: #24382f; background: #edf1ec; cursor: pointer; }
 .history-term { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-history button:disabled { opacity: .45; cursor: default; }
