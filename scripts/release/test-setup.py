@@ -26,6 +26,113 @@ import install_plan
 
 
 class SetupTest(unittest.TestCase):
+    def test_ed2_version_matrix(self):
+        for require, version, ok in ((True,"1.44",False),(True,"1.47",False),
+                                     (True,"1.48",True),(False,"1.44",True),(False,"1.43",False)):
+            with self.subTest(api=version, enabled=require), patch.object(setup.preflight,"json_cmd",return_value=version):
+                if ok:
+                    setup.preflight.check_daemon_api(["docker"],{},require_gw_priority=require)
+                else:
+                    with self.assertRaises(SystemExit):
+                        setup.preflight.check_daemon_api(["docker"],{},require_gw_priority=require)
+        for version,ok in (("2.32.9",False),("2.33.0",False),("v2.33.1",True),("5.8.1",True),("2.33.1-desktop.1",True),("2.33",False),("junk",False)):
+            with self.subTest(compose=version), patch.object(setup.preflight.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout=version.encode(),stderr=b"")):
+                if ok:
+                    setup.preflight.check_compose_version(["docker"],{},True)
+                else:
+                    with self.assertRaises(SystemExit):
+                        setup.preflight.check_compose_version(["docker"],{},True)
+
+    def test_ed2_quick_lan_discovery(self):
+        with patch("builtins.input",side_effect=AssertionError("single LAN must not prompt")):
+            self.assertEqual(setup.choose_lan(["192.168.1.2"]),"192.168.1.2")
+        with patch("builtins.input",return_value="2"):
+            self.assertEqual(setup.choose_lan(["192.168.1.2","192.168.2.2"]),"192.168.2.2")
+        with self.assertRaises(setup.SetupError):
+            setup.choose_lan([])
+
+    def test_ed2_port_choice(self):
+        with patch.object(setup.preflight,"check_port_available",return_value=True,create=True), patch("builtins.input",side_effect=AssertionError("free default must not prompt")):
+            self.assertEqual(setup.quick_port("192.168.1.2"),"18443")
+        with patch.object(setup.preflight,"check_port_available",side_effect=lambda lan,port: port==18444,create=True), patch("builtins.input",return_value="18444"):
+            self.assertEqual(setup.quick_port("192.168.1.2"),"18444")
+
+    def test_ed2_quick_confirmation_and_missing_only(self):
+        for answer in ("","n","任意","y","Y","yes","YES"):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as tmp:
+                base=Path(tmp); pkg=base/"package"; pkg.mkdir()
+                shutil.copyfile(ROOT/"env.example",pkg/"env.example")
+                identities=json.loads((ROOT.parent/"locks/image-identities.json").read_text())
+                (pkg/"IMAGE-IDENTITIES.json").write_text(json.dumps(identities))
+                archive=base/"fixture.zip"; archive.write_bytes(b"fixture")
+                cfg=base/"cfg"; output=io.StringIO()
+                links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
+                argv=["setup.py","--mode","quick","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
+                with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[{"dst":"10.253.0.0/24"}],[])), patch.object(setup.preflight,"check_daemon_api"), patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","pg","valkey"]), patch.object(setup.os,"geteuid",return_value=0), patch.object(setup,"local_ca") as ca, patch.object(setup,"run_step") as run, patch("builtins.input",return_value=answer) as ask, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    status=setup.cli()
+                ask.assert_called_once()
+                if answer.lower() not in ("y","yes"):
+                    self.assertEqual(status,1)
+                    self.assertFalse(cfg.exists())
+                    ca.assert_not_called()
+                    self.assertEqual(run.call_count,1)  # read-only ownership guard only
+                else:
+                    self.assertEqual(status,0,output.getvalue())
+                    ca.assert_called_once()
+                    values,access,source,_=install_plan.read_config(pkg,cfg/".env")
+                    self.assertEqual((access,source),("lan-only","enabled"))
+                    self.assertEqual(values["YLREADER_V2_SUBNET"],"10.253.1.0/24")
+                    self.assertEqual(values["YLREADER_V2_EGRESS_SUBNET"],"10.253.2.0/24")
+                    pulls=[c.args[1] for c in run.call_args_list if c.args[0].startswith("拉取固定镜像")]
+                    self.assertEqual(pulls,[setup.DOCKER+["pull","--platform","linux/amd64",identities["images"]["worker"]["ref"]]])
+                    self.assertIn("安装完成",output.getvalue())
+                    self.assertIn("本地已就绪 3/4",output.getvalue())
+                    self.assertIn("ca.pem",output.getvalue())
+                    for k,v in values.items():
+                        if k.endswith("_PASSWORD") or k=="YLREADER_HEADER_KEY":
+                            self.assertNotIn(v,output.getvalue())
+
+    def test_ed2_digest_inspection_not_tag(self):
+        ids=json.loads((ROOT.parent/"locks/image-identities.json").read_text())["images"]
+        def fake(cmd,**kw):
+            role=next(r for r,v in ids.items() if v["ref"]==cmd[-1])
+            self.assertEqual(cmd[-3:-1],["--platform","linux/amd64"])
+            im=ids[role]
+            result={"Os":"linux","Architecture":"amd64","RootFS":{"Layers":im["diff_ids"]},
+                    "RepoDigests":[im["ref"] if role!="worker" else "ghcr.io/dgulan/ylreader-worker:latest"],"Id":im["config_digest"]}
+            return SimpleNamespace(returncode=0,stdout=json.dumps([result]).encode())
+        with patch.object(setup.preflight.subprocess,"run",side_effect=fake):
+            self.assertEqual(setup.preflight.inspect_loaded_roles(["docker"],{},ids),["app","pg","valkey"])
+
+    def test_ed2_project_conflict_stops_before_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp); archive=base/"fixture.zip"; archive.write_bytes(b"fixture")
+            cfg=base/"cfg"
+            argv=["setup.py","--mode","quick","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
+            with patch.object(sys,"argv",argv), patch.object(setup.preflight,"verify_archive"), patch.object(setup,"run_step",side_effect=setup.SetupError("fixture conflict")), patch.object(setup.preflight,"host_inputs") as inventory, patch("builtins.input") as ask, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(setup.cli(),1)
+                inventory.assert_not_called(); ask.assert_not_called()
+            self.assertFalse(cfg.exists())
+
+    def test_ed2_advanced_dual_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp); pkg=base/"pkg"; pkg.mkdir()
+            shutil.copyfile(ROOT/"env.example",pkg/"env.example")
+            shutil.copyfile(ROOT.parent/"locks/image-identities.json",pkg/"IMAGE-IDENTITIES.json")
+            archive=base/"fixture.zip"; archive.write_bytes(b"fixture"); cfg=base/"cfg"
+            argv=["setup.py","--mode","advanced","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
+            links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
+            # access, source, port, private subnet, TLS choice/dir/origin, public origin/port/dir, final confirmation
+            replies=["dual","disabled","","","existing","/tmp/lan-tls","","https://8.8.8.8:24443","","/tmp/public-tls","YES"]
+            with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api") as api, patch.object(setup.preflight,"check_compose_version") as compose, patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","worker","pg","valkey"]), patch.object(setup,"run_step") as run, patch("builtins.input",side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
+                setup.main()
+            self.assertFalse(api.call_args.args[-1]); self.assertFalse(compose.call_args.args[-1])
+            values,access,source,_=install_plan.read_config(pkg,cfg/".env")
+            self.assertEqual((access,source),("dual","disabled"))
+            self.assertNotIn("YLREADER_V2_EGRESS_SUBNET",values)
+            self.assertEqual(values["YLREADER_V2_PUBLIC_ORIGIN"],"https://8.8.8.8:24443")
+            self.assertFalse(any(c.args[0].startswith("拉取") for c in run.call_args_list))
+
     def test_daemon_healthcheck_api_qualified(self):
         for version in ("1.44", "1.47", "2.0"):
             with self.subTest(version=version), patch.object(setup.preflight, "json_cmd", return_value=version) as cmd:
@@ -109,7 +216,7 @@ class SetupTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             setup.make_config(ROOT, "192.168.1.2", "18443", "https://192.168.1.2:18443", "/tmp/tls", "10.253.1.0/24", "10.253.1.0/24", None)
 
-        with self.assertRaisesRegex(ValueError,"private subnet"):
+        with self.assertRaisesRegex(ValueError,"私网子网"):
             setup.make_config(ROOT, "192.168.1.2", "18443", "https://192.168.1.2:18443", "/tmp/tls", "10.253.1.0/29", None, None)
 
     def test_confirmation_is_explicit(self):
@@ -126,7 +233,7 @@ class SetupTest(unittest.TestCase):
                 setup.check_new_directory(p,ROOT)
             setup.check_new_directory(p/"new",ROOT)
             (p/".git").mkdir()
-            with self.assertRaisesRegex(ValueError,"outside the package and Git worktrees"):
+            with self.assertRaisesRegex(ValueError,"Git 工作树之外"):
                 setup.check_new_directory(p/"new",ROOT)
 
 
@@ -144,28 +251,26 @@ class SetupTest(unittest.TestCase):
                     calls.append((label, command, extra_env))
                 links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
                 def reply(label,default=None):
-                    if label.startswith("LAN TLS"):
+                    if label.startswith("局域网 TLS"):
                         return "existing"
-                    if label.startswith("Existing absolute LAN"):
+                    if label.startswith("已有局域网 TLS"):
                         return "/tmp/existing-tls"
-                    if label.startswith("Pull four fixed"):
-                        return pull
                     if "SHA256" in label:
                         return "a"*64
                     return default
                 buf=io.StringIO()
-                argv=["setup.py","--archive",str(archive),"--config-dir",str(config)]
+                argv=["setup.py","--mode","advanced","--archive",str(archive),"--config-dir",str(config)]
                 if digest_mode=="direct":
                     argv += ["--sha256","a"*64]
                 elif digest_mode=="checksums":
                     sums=base/"SHA256SUMS"
                     sums.write_text("a"*64+"  candidate.zip\n"+"b"*64+"  IMAGE-IDENTITIES.json\n")
                     argv += ["--checksums",str(sums)]
-                with patch.object(setup,"ROOT",pkg), patch.object(sys,"argv",argv), patch.object(setup.preflight,"verify_archive") as v, patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup,"ask",side_effect=reply), patch.object(setup,"confirm"), patch.object(setup,"run_step",side_effect=step), contextlib.redirect_stdout(buf):
+                with patch.object(setup,"ROOT",pkg), patch.object(sys,"argv",argv), patch.object(setup.preflight,"verify_archive") as v, patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api"), patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=[] if pull=="yes" else ["app","worker","pg","valkey"]), patch.object(setup,"ask",side_effect=reply), patch.object(setup,"confirm"), patch.object(setup,"run_step",side_effect=step), contextlib.redirect_stdout(buf):
                     setup.main()
                 v.assert_called_once_with(pkg,archive,"a"*64)
                 labels=[x[0] for x in calls]
-                self.assertEqual(labels,["Check fresh project ownership","Verify generated configuration (no services)"]+([f"Pull fixed {i}" for i in ("app","worker","pg","valkey")] if pull=="yes" else [])+["Check loaded fixed image identities","Install using qualified fresh startup chain","Verify installed App configuration and service status"])
+                self.assertEqual(labels,["核对新项目资源归属","核验生成的配置（不启动服务）"]+([f"拉取固定镜像 {i}" for i in ("app","worker","pg","valkey")] if pull=="yes" else [])+["核验四只固定镜像","执行正式全新安装链","核验服务状态"])
                 self.assertIn("--check-loaded",calls[-3][1])
                 for command in (calls[1][1],calls[-3][1]):
                     self.assertEqual(command[command.index("--sha256")+1],"a"*64)
@@ -182,7 +287,7 @@ class SetupTest(unittest.TestCase):
             cfg=base/"private"
             argv=["setup.py","--archive",str(archive),"--sha256","0"*64,"--config-dir",str(cfg)]
             with patch.object(sys,"argv",argv), patch.object(setup,"run_step") as run:
-                with self.assertRaisesRegex(SystemExit,"archive SHA256 mismatch"):
+                with self.assertRaisesRegex(setup.SetupError,"安装包校验失败"):
                     setup.main()
                 run.assert_not_called()
             self.assertFalse(cfg.exists())
@@ -194,7 +299,7 @@ class SetupTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 setup.run_step("fixture step",["ignored"])
         self.assertNotIn(secret,out.getvalue())
-        self.assertIn("exit 1",out.getvalue())
+        self.assertIn("退出码 1",out.getvalue())
 
     def test_real_openssl_lan_ca_and_leaf(self):
         # Real OpenSSL, synthetic TLS only. GID assignment needs target administrator;
@@ -256,10 +361,10 @@ class SetupTest(unittest.TestCase):
 
     def test_safe_cli_refusal_and_generic_exception(self):
         secret="SyntheticOnlySecret123"
-        for error,expected in [(setup.SetupError("operator confirmation not supplied"),"REFUSE: operator confirmation not supplied"),(ValueError(secret),None),(OSError(secret),None),(subprocess.SubprocessError(secret),None)]:
+        for error,expected in [(setup.SetupError("未确认，安装已取消"),"安装停止：未确认，安装已取消"),(ValueError(secret),None),(OSError(secret),None),(subprocess.SubprocessError(secret),None)]:
             with self.subTest(error=type(error)), patch.object(setup,"main",side_effect=error), contextlib.redirect_stderr(io.StringIO()) as out:
                 self.assertEqual(setup.cli(),1)
-                self.assertIn("Setup stopped; no automatic cleanup or retry.",out.getvalue())
+                self.assertIn("不会自动清理或重试",out.getvalue())
                 self.assertNotIn(secret,out.getvalue())
                 if expected:
                     self.assertIn(expected,out.getvalue())
@@ -432,10 +537,10 @@ d(){
 
 
 class PayloadLockTest(unittest.TestCase):
-    def test_payload_lock_all_18_source_bytes_and_git_modes(self):
+    def test_payload_lock_all_19_source_bytes_and_git_modes(self):
         repo = ROOT.parents[3]
         rows = (ROOT.parent / "locks/payload-sha256.tsv").read_text().splitlines()
-        self.assertEqual(len(rows), 18)
+        self.assertEqual(len(rows), 19)
         names = set()
         for row in rows:
             digest, mode, name, path = row.split("\t")

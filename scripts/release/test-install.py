@@ -22,7 +22,7 @@ import zipfile
 
 ZIP = "YLReader-v2.0.0-rc.5-linux-amd64-install.zip"
 DIGEST = None  # independently supplied candidate identity, not derived from the output under test
-REFS = {"IMAGE-IDENTITIES.json", "RELEASE-NOTES.md", "SHA256SUMS", ZIP}
+REFS = {"IMAGE-IDENTITIES.json", "RELEASE-NOTES.md", "SHA256SUMS", "ylreader-install.py", ZIP}
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 HOST = "10.248.200.22"
 PROJECT = "ylr-install-offline-test"
@@ -35,6 +35,106 @@ def execute(args, cwd, env=None):
     return subprocess.run(args, cwd=cwd, env=safe | (env or {}), timeout=30,
                           capture_output=True, text=True)
 
+
+class LauncherContract(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base=pathlib.Path(self.temp.name)
+        self.download=self.base/"downloads"; self.download.mkdir()
+        self.target=self.base/"target"
+        script=ROOT/"release/v2/install/payload/ylreader-install.py"
+        spec=importlib.util.spec_from_file_location("launcher",script)
+        self.launcher=importlib.util.module_from_spec(spec)
+        with patch.object(sys,"dont_write_bytecode",True):
+            spec.loader.exec_module(self.launcher)
+        self.sides={"ylreader-install.py":script.read_bytes(),"IMAGE-IDENTITIES.json":b"fixture", "RELEASE-NOTES.md":b"notes"}
+        for n,b in self.sides.items(): (self.download/n).write_bytes(b)
+        self.files=self.sides|{"setup.py":b"synthetic setup", "install-fresh.sh":b"script","maintain.sh":b"maintenance"}
+        self.files.update({f"fixture-{n}.txt":b"synthetic" for n in range(13)})
+        self.archive=self.download/ZIP
+        self.args=SimpleNamespace(directory=self.download,archive=None,install_dir=self.target,
+                                  project_name=PROJECT, config_dir=self.base/"config",mode="quick")
+        self.build()
+
+    def build(self, extra=None, alter=None, bad_inner=False):
+        files=self.files.copy()
+        files["SHA256SUMS"]=b"".join((hashlib.sha256(b).hexdigest()+"  "+n+"\n").encode() for n,b in sorted(files.items()))
+        if bad_inner: files["setup.py"]=b"tampered"
+        with zipfile.ZipFile(self.archive,"w") as z:
+            for n,b in files.items():
+                i=zipfile.ZipInfo(n); i.create_system=3
+                i.external_attr=(stat.S_IFREG | (0o755 if n in ("install-fresh.sh","maintain.sh") else 0o644))<<16
+                if alter and n==alter[0]: i.external_attr=alter[1]<<16
+                z.writestr(i,b)
+            if extra:
+                n,b,mode=extra
+                i=zipfile.ZipInfo(n); i.create_system=3; i.external_attr=mode<<16
+                z.writestr(i,b)
+        self.outer()
+
+    def outer(self):
+        data=self.sides|{self.archive.name:self.archive.read_bytes()}
+        (self.download/"SHA256SUMS").write_bytes(b"".join((hashlib.sha256(b).hexdigest()+"  "+n+"\n").encode() for n,b in sorted(data.items())))
+
+    def invoke(self):
+        return self.launcher.launch(self.args,self.download/"ylreader-install.py")
+
+    def refused(self):
+        with patch.object(self.launcher.subprocess,"run") as run:
+            with self.assertRaises((ValueError,OSError,zipfile.BadZipFile)):
+                self.invoke()
+            run.assert_not_called()
+        self.assertFalse(self.target.exists())
+
+    def test_launcher_valid_delegation_and_modes(self):
+        with patch.object(self.launcher.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(self.invoke(),0)
+        run.assert_called_once_with([sys.executable,"-B",str(self.target/"setup.py"),"--archive",str(self.archive),
+           "--checksums",str(self.download/"SHA256SUMS"),"--project-name",PROJECT,"--config-dir",str(self.base/"config"),"--mode","quick"],cwd=self.target)
+        self.assertEqual((self.target/"install-fresh.sh").stat().st_mode&0o777,0o755)
+        self.assertEqual((self.target/"setup.py").stat().st_mode&0o777,0o644)
+
+    def test_launcher_missing_or_multiple_archives(self):
+        other=self.download/"YLReader-v9-linux-amd64-install.zip"
+        other.write_bytes(self.archive.read_bytes())
+        self.refused()
+        self.args.archive=self.archive
+        with patch.object(self.launcher.subprocess,"run",return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(self.invoke(),0)
+        # Separate empty directory case; no target creation.
+        self.target=self.base/"second"; self.args.install_dir=self.target; self.args.archive=None
+        other.unlink(); self.archive.unlink()
+        self.refused()
+
+    def test_launcher_tamper_and_wrong_outer(self):
+        for n in (ZIP,"ylreader-install.py","IMAGE-IDENTITIES.json","RELEASE-NOTES.md","SHA256SUMS"):
+            with self.subTest(name=n):
+                path=self.download/n; old=path.read_bytes(); path.write_bytes(old+b"x")
+                self.refused(); path.write_bytes(old)
+        self.build(bad_inner=True); self.refused()
+
+    def test_launcher_unsafe_members(self):
+        for n,b,mode in (("../escape",b"x",stat.S_IFREG|0o644),("setup.py",b"x",stat.S_IFREG|0o644),
+                         ("SETUP.PY",b"x",stat.S_IFREG|0o644),("C:escape",b"x",stat.S_IFREG|0o644),
+                         ("space name",b"x",stat.S_IFREG|0o644),("link",b"x",stat.S_IFLNK|0o777),
+                         ("device",b"x",stat.S_IFCHR|0o644),("overlimit",b"x"*(2*1024*1024),stat.S_IFREG|0o644)):
+            with self.subTest(name=n):
+                self.build(extra=(n,b,mode)); self.refused()
+        self.build(alter=("setup.py",stat.S_IFREG|0o777)); self.refused()
+
+    def test_launcher_refuses_destinations(self):
+        for dest in (self.download/"inside",self.base/"relative"/"missing",self.base/"existing",self.base/"link",self.base/"repo"/"new"):
+            if dest.name=="existing": dest.mkdir()
+            if dest.name=="link": dest.symlink_to(self.base/"missing")
+            if dest.parent.name=="repo":
+                dest.parent.mkdir(); (dest.parent/".git").mkdir()
+            self.args.install_dir=dest
+            with patch.object(self.launcher.subprocess,"run") as run:
+                with self.assertRaises(ValueError): self.invoke()
+                run.assert_not_called()
+        self.args.install_dir=pathlib.Path("relative")
+        with self.assertRaises(ValueError): self.invoke()
 
 class InstallContract(unittest.TestCase):
     @classmethod
@@ -111,6 +211,30 @@ class InstallContract(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout, self.result.stdout)
         print("BYTE_IDENTICAL", ",".join(sorted(REFS)), flush=True)
+
+    def test_01b_exact_packaged_launcher(self):
+        script=self.out/"ylreader-install.py"
+        self.assertEqual(script.read_bytes(),(self.pkg/"ylreader-install.py").read_bytes())
+        spec=importlib.util.spec_from_file_location("packaged_launcher",script)
+        mod=importlib.util.module_from_spec(spec)
+        with patch.object(sys,"dont_write_bytecode",True): spec.loader.exec_module(mod)
+        target=self.scratch/"launcher-extraction"
+        a=SimpleNamespace(directory=self.out,archive=None,install_dir=target,project_name=PROJECT,config_dir=None,mode="quick")
+        with patch.object(mod.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(mod.launch(a,script),0)
+        self.assertEqual(len(list(target.iterdir())),20)
+        self.assertEqual({p.name:p.read_bytes() for p in target.iterdir()},{p.name:p.read_bytes() for p in self.pkg.iterdir()})
+        run.assert_called_once()
+
+    def test_01c_external_launcher_tamper(self):
+        path=self.out/"ylreader-install.py"
+        old=path.read_bytes()
+        try:
+            path.write_bytes(old+b"x")
+            with self.assertRaisesRegex(ValueError,"external ylreader-install.py"):
+                self.builder.check_output(self.out,self.builder.pinned_inputs(ROOT,ARGS.commit,ARGS.tree))
+        finally:
+            path.write_bytes(old)
 
     def test_02_candidate_identity_allowlist_and_payload_lock(self):
         b = self.builder
@@ -274,7 +398,7 @@ if __name__ == "__main__":
     p.add_argument("--commit", required=True, help="externally reviewed full candidate commit")
     p.add_argument("--tree", required=True, help="externally reviewed full candidate tree")
     p.add_argument("--frozen-dir", required=True, type=pathlib.Path,
-                   help="private directory with the reviewed candidate ZIP and three sidecars")
+                   help="private directory with the reviewed candidate ZIP and four sidecars")
     p.add_argument("--expected-sha256", required=True)
     p.add_argument("--expected-size", required=True, type=int)
     ARGS = p.parse_args()

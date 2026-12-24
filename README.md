@@ -8,6 +8,20 @@ YLReader V2 是自托管的私人书房，支持本地 EPUB/TXT、受控在线�
 
 向导默认局域网 HTTPS、App 专用书源出网，自动生成独立配置，可生成 LAN 私有 CA。可显式选择已有公网 IPv4 + 端口转发双入口；不自动修改路由器。五常驻容器自动重启，PG/Valkey 私网、双 Worker 无网络。
 
+### 下一版本安装体验（本地候选，尚未发布）
+
+新版候选默认 LAN HTTPS、App 专用书源出网，新增中文装前体检及单文件引导。**只有同一正式发布页提供五件资产时**才使用新入口；目前 RC.5 的四件公开资产保持原样，仍按下方旧方式安装。
+
+Linux/amd64；默认出网需 Docker Engine ≥ 28.0（API ≥ 1.48）与 Compose ≥ 2.33.1；关闭出网至少 Engine ≥ 25.0（API ≥ 1.44），Compose 必须实际保留探活字段。需 Python 3、Bash、OpenSSL 与可信管理员 Docker 权限。将 ZIP、IMAGE-IDENTITIES.json、RELEASE-NOTES.md、SHA256SUMS、ylreader-install.py 下载至同一新目录，先独立核对官方外层清单来源及摘要，再执行：
+
+```bash
+cd /opt/ylreader-v2-download
+sha256sum -c SHA256SUMS
+python3 -B ylreader-install.py
+```
+
+单个合格 LAN IP 自动选中；多网卡或端口冲突须明确选择。核对摘要后输入 y/yes 开始，不确认不生成配置或拉取镜像。引导器免 unzip，仅安全解包并委托原安装向导；取消后已解包目录仍保留。已有实例请使用对应维护与备份恢复流程，禁止覆盖；真实 LXC、WAN、Safari 及新版真实新装仍未验证。
+
 ### 全新安装 · 三步
 
 准备 Linux/amd64、Docker Engine >= 25.0（Daemon API >= 1.44）、支持 gw_priority 与 healthcheck.start_interval 的 Compose、Python 3、Bash、OpenSSL、unzip。在同一可信管理员 Bash 终端执行（root 或先 `sudo -i`），不覆盖已有实例。

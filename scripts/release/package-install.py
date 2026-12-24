@@ -16,12 +16,13 @@ IDENTITIES_HASH = "1aaec78b040748a2837c03c1e49d51123b4fb7384929c3223a9af593a8a50
 ROOT = "release/v2/install"
 IDENTITIES = "IMAGE-IDENTITIES.json"
 NOTES = "RELEASE-NOTES.md"
+LAUNCHER = "ylreader-install.py"
 SUMS = "SHA256SUMS"
 NAME = "YLReader-v2.0.0-rc.5-linux-amd64-install.zip"
 FIXED_DATE = (2026, 12, 21, 0, 0, 0)
 PAYLOAD = frozenset("""
 AUTHOR-RULE-MIGRATION.md INSTALL.md RELEASE-NOTES.md compose-chain.sh compose.public.yaml
-compose.source-egress.yaml compose.yaml env.example install-fresh.sh install_plan.py maintain.sh preflight.py setup.py
+compose.source-egress.yaml compose.yaml env.example install-fresh.sh install_plan.py maintain.sh preflight.py setup.py ylreader-install.py
 """.split())
 SOURCES = {
     **{n: f"{ROOT}/payload/{n}" for n in PAYLOAD},
@@ -164,11 +165,11 @@ def read_regular(path):
 
 def check_output(out, files):
     require(out.is_dir() and not out.is_symlink() and out == out.resolve(), "output must be a real directory")
-    require({p.name for p in out.iterdir()} == {NAME, IDENTITIES, NOTES, SUMS}, "output members mismatch")
+    require({p.name for p in out.iterdir()} == {NAME, IDENTITIES, NOTES, LAUNCHER, SUMS}, "output members mismatch")
     raw = read_regular(out / NAME)
     check_archive(raw, files)
-    outer = {NAME: raw, IDENTITIES: files[IDENTITIES], NOTES: files[NOTES]}
-    for n in (IDENTITIES, NOTES):
+    outer = {NAME: raw, IDENTITIES: files[IDENTITIES], NOTES: files[NOTES], LAUNCHER: files[LAUNCHER]}
+    for n in (IDENTITIES, NOTES, LAUNCHER):
         require(read_regular(out / n) == outer[n], f"external {n} does not equal archive")
     require(read_regular(out / SUMS) == manifest(outer), "invalid external digest manifest")
     return raw
@@ -190,7 +191,7 @@ def main():
     if a.action == "build":
         raw = archive_bytes(files)
         check_archive(raw, files)
-        bundle = {NAME: raw, IDENTITIES: files[IDENTITIES], NOTES: files[NOTES]}
+        bundle = {NAME: raw, IDENTITIES: files[IDENTITIES], NOTES: files[NOTES], LAUNCHER: files[LAUNCHER]}
         out.mkdir(mode=0o700)
         for n, data in (bundle | {SUMS: manifest(bundle)}).items():
             with (out / n).open("xb") as f:

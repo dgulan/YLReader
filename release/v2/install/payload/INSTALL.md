@@ -2,59 +2,33 @@
 
 **非 latest Pre-release，真实 LAN 向导新装限定通过，不是 GA。** 采用已验收新 App/Worker 镜像，固定 PG 16.16 与 Valkey 8.1.13，保留 RC.3/RC.4 网络与数据安全契约，不是覆盖升级包。RC.2–RC.4 原资产不变。
 
-## 1. 全新安装：三步
+## 1. 全新安装：可信单文件引导（安装体验候选，尚未发布）
 
-准备 Linux/amd64、Docker Engine >= 25.0（Daemon API >= 1.44）、支持 gw_priority 与 healthcheck.start_interval 的 Docker Compose v2、Python 3、Bash、OpenSSL、unzip；可信管理员终端有 Docker 管理权限。先核对主机资源、LAN 路由、防火墙和隔离边界。不要在现有实例目录运行。
+准备 Linux/amd64、Python 3、Bash、OpenSSL、iproute2 和可信管理员 Docker 权限（root 或自行 sudo -i）。默认书源出网要求 Docker Engine ≥ 28.0（Daemon API ≥ 1.48）、Compose ≥ 2.33.1；关闭出网至少 Engine ≥ 25.0（API ≥ 1.44）及能够实际渲染探活字段的 Compose v2 或更新版本。仍必须通过实际 healthcheck.start_interval 与 gw_priority 渲染核验。旧 NAS/Docker 不合格时明确拒绝，不自动升级或降低门禁。
 
-**PVE Debian LXC（本地候选说明，尚未发布或在真实 LXC 上动态验收）**：向导允许独立的容器主网卡（例如内核显示为非网桥从属 veth 的 eth0），仍拒绝宿主机/网桥侧 veth 端口和 Docker 网段。LXC 内需安装符合上方要求的官方 Docker CE Engine >= 25.0 与 Compose v2，并能通过既有 RFC1918、子网、TLS 及 preflight.py 门禁；不改变 PVE 网络或宿主权限。已发布 RC.5 原 ZIP 不包含此候选修复，不直接覆盖现有安装。
+**PVE Debian LXC**：向导仅允许合格独立主网卡（例如非网桥从属 veth 的 eth0），拒绝宿主/网桥侧 veth 与 Docker 网段。不改变 PVE 网络或宿主权限；真实 LXC 动态验收尚未运行。
 
-**1. 校验并解包。** 把 RC.5 ZIP 与三个配套文件放入新目录 `/opt/ylreader-v2-download`（下例固定路径）。先从可信渠道独立确认外层 SHA256SUMS 的来源与摘要。进入管理员 Bash 终端（root，普通用户先执行 `sudo -i`），在同一终端完成以下步骤，不使用已有实例目录：
+从同一可信发布页将安装 ZIP 与四件侧件（IMAGE-IDENTITIES.json、RELEASE-NOTES.md、SHA256SUMS、ylreader-install.py）下载至新目录。此入口仅适用于包含引导器的新版安装资产，**已发布 RC.5 四件资产不变，不含引导器**。请先独立确认外层 SHA256SUMS 的官方来源及摘要；引导脚本不能为自身提供信任背书。
 
 ```bash
 set -e
 cd /opt/ylreader-v2-download
 sha256sum -c SHA256SUMS
-umask 077
-mkdir /opt/ylreader-v2-install
-unzip YLReader-v2.0.0-rc.5-linux-amd64-install.zip -d /opt/ylreader-v2-install
-cd /opt/ylreader-v2-install
-sha256sum -c SHA256SUMS
+python3 -B ylreader-install.py
 ```
 
-精简 Debian 若未安装 unzip，可使用官方软件仓库安装 unzip；离线环境可在步骤 1 的外层摘要校验、新空目录创建之后，用 Python 替代 unzip（按原包文件模式解包），再执行内层校验。不要解包不可信文件：
+引导器要求同目录唯一 ZIP，不会自动按版本号选择；混放时使用 `--archive <精确文件名>`，校验清单仍须与该 ZIP 及所有侧件完全匹配。默认解包目录 /opt/ylreader-v2-install 必须不存在，支持 `--from <资产目录>`、`--install-dir <全新绝对路径>`、`--project-name`、`--config-dir` 和 `--mode quick|advanced`。不依赖 unzip。已有目录或同名项目拒绝覆盖；保留已解包目录，取消时不会创建私有配置、拉取镜像或启动容器。
+
+向导默认选极速局域网：仅一个合格 LAN IPv4 时自动选中；多地址明确编号。端口 18443 空闲时采用，否则明确推荐并让用户确认其他端口；两段不冲突 RFC1918 网段自动计算。默认 LAN-only、App 专用出网开启、生成 LAN 私有 CA 与 IP SAN 证书（需管理员或 GID 10001）；已有 TLS、独立公网 IPv4 转发或关闭出网请选择高级模式。六组独立秘密写入私有 0600 .env，不回显。最终摘要列出配置、证书、网段和缺失镜像；仅输入 y/Y/yes/YES 才执行，直接回车或其它输入取消。四固定摘要镜像已就绪则离线不拉取，仅经确认拉缺失项。安装仍委托既有预检、PG、迁移、最小 ACL、Valkey/双 Worker、App 及状态检查。私有地址不是 ACL；核对防火墙与 Docker 直连策略，不修改路由器或自动信任 CA。
+
+如已从可信包安全解包并通过内层校验，可直接运行向导（与引导器同一执行链）：
 
 ```bash
-cd /opt/ylreader-v2-download
-python3 - <<'PYZIP'
-from pathlib import Path
-import stat, zipfile
-root = Path("/opt/ylreader-v2-install")
-assert root.is_dir() and not root.is_symlink() and not list(root.iterdir())
-with zipfile.ZipFile("YLReader-v2.0.0-rc.5-linux-amd64-install.zip") as z:
-    assert len(z.infolist()) == 19 and len(set(z.namelist())) == 19 and z.testzip() is None
-    for item in z.infolist():
-        assert Path(item.filename).name == item.filename and stat.S_ISREG(item.external_attr >> 16)
-        with (root / item.filename).open("xb") as f:
-            f.write(z.read(item))
-        (root / item.filename).chmod(stat.S_IMODE(item.external_attr >> 16))
-PYZIP
 cd /opt/ylreader-v2-install
-sha256sum -c SHA256SUMS
+python3 -B setup.py --archive /opt/ylreader-v2-download/<精确ZIP文件名> --checksums /opt/ylreader-v2-download/SHA256SUMS --mode advanced
 ```
 
-**2. 运行向导。** 无需手填 .env 或跨终端传变量。外层可信 SHA256SUMS 必须在解包目录之外：
-
-```bash
-python3 -B setup.py --archive /opt/ylreader-v2-download/YLReader-v2.0.0-rc.5-linux-amd64-install.zip --checksums /opt/ylreader-v2-download/SHA256SUMS
-```
-
-也可使用 `--sha256 <可信ZIP摘要>` 代替 `--checksums`；不提供两者时，需交互粘贴独立核验的摘要。不得使用包内 SHA256SUMS 给 ZIP 自证。
-
-默认推荐 LAN-only、外部书源出网开启；用户可明确选择已支持的 dual 或 disabled。向导只推荐实际合格的私有 LAN IPv4 与不冲突网段；多网卡需明确选择，不监听全网。私网至少 /28，PG/Valkey 固定使用网段内 .10/.11 偏移，保持已验地址分配惯例。默认端口 18443 可修改。六组随机秘密直接写入私有 0600 .env，不回显、不复用原配置。选择现有证书，或经明确确认生成仅供 LAN 使用的私有 CA 与 IP SAN 叶证书（需要管理员或可设置 GID 10001 的权限）。独立 CA 私钥不挂载 App；客户端自行核对并信任 ca.pem，不跳过验证。
-
-首次联网安装明确输入 yes，离线且已预载四个固定镜像时输入 no；不提供默认选项，只有明确 yes 才由 Docker 拉取四个固定 digest。向导委托原预检、固定镜像检查和首装脚本：PG → migrate → schema-v2 check / UUID → 最小 username ACL → Valkey/Worker → App，最后调用维护状态检查。不自动改主机信任、路由器、防火墙或 Docker 配置，不把裸 compose up 当成首装。遇失败保留配置和资源，不自动删卷、重试或初始化现有实例。
-
-**3. 登录与确认。** 成功时向导输出 HTTPS Origin、首次用户名 admin 和私有配置路径（seed 密码仅从 .env 中在可信终端读取）。使用客户端信任的证书验证 readyz、登录、导入合法书源并主动搜索。只在无录屏、无日志的可信本机管理员终端读取初始密码（默认路径 `grep '^YLREADER_SEED_PASSWORD=' /opt/ylreader-v2-config/.env`）；不要分享输出。账号改名改密后不要将旧 seed 写回配置。独占环境已完成实际 LAN 向导新装，不代表生产部署或 GA 资格。
+将占位符替换为真实 ZIP 文件名；支持旧 `--sha256 <可信ZIP摘要>` 或交互粘贴独立核验摘要，禁止使用包内清单自证 ZIP。高级模式保留原配置能力。安装成功后按中文信息卡片独立核对并传输公共 ca.pem、在客户端安装并启用信任，然后打开 HTTPS 地址，以 admin 登录。初始密码仅在无日志/录屏的可信本机终端查看私有 .env（默认 `grep '^YLREADER_SEED_PASSWORD=' /opt/ylreader-v2-config/.env`），不要分享输出。账号改名改密后不得把旧 seed 写回配置。新版真实新装尚未运行；此前 RC.5 动态结果不是新版验证。
 
 ### 保留原网络与手工安装选择
 
