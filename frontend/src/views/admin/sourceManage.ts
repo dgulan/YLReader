@@ -88,3 +88,43 @@ export async function deleteSelectedSources<T extends { id: string; book_source_
   }
   return { deleted, failed }
 }
+
+// Filters and ordering are deliberately limited to the already loaded page.
+type PageSource = Pick<Model<'Source'>, 'id' | 'book_source_group' | 'book_source_type' | 'enabled' | 'failure_count' | 'weight'>
+export type SourceStatusFilter = 'all' | 'enabled' | 'disabled'
+export type SourceFailureFilter = 'all' | 'failing' | 'repeated'
+export type SourcePageSort = 'default' | 'failures_desc' | 'weight_desc'
+
+function groupKey(source: PageSource): string {
+  return source.book_source_group.trim() ? 'group:' + source.book_source_group : 'ungrouped'
+}
+
+export function sourcePageGroups(rows: readonly PageSource[]): { value: string; label: string }[] {
+  const groups = new Map<string, string>()
+  for (const source of rows) {
+    const key = groupKey(source)
+    groups.set(key, key === 'ungrouped' ? '未分组' : '分组：' + source.book_source_group)
+  }
+  return Array.from(groups, ([value, label]) => ({ value, label }))
+}
+
+export function sourceFailureCount(source: PageSource): number {
+  return source.book_source_type === 3 ? 0 : (source.failure_count ?? 0)
+}
+
+export function filterSourcePage<T extends PageSource>(
+  rows: readonly T[], status: SourceStatusFilter, group: string, failure: SourceFailureFilter, sort: SourcePageSort,
+): T[] {
+  const visible = rows.filter(source =>
+    (status === 'all' || (source.book_source_type !== 3 && source.enabled === (status === 'enabled'))) &&
+    (group === 'all' || groupKey(source) === group) &&
+    (failure === 'all' || sourceFailureCount(source) >= (failure === 'repeated' ? 3 : 1)))
+  // Array.sort is stable; only the filtered copy is ever sorted.
+  if (sort === 'failures_desc') visible.sort((a, b) => sourceFailureCount(b) - sourceFailureCount(a))
+  if (sort === 'weight_desc') visible.sort((a, b) => b.weight - a.weight)
+  return visible
+}
+
+export function enabledFailedSourceIds(rows: readonly PageSource[]): string[] {
+  return rows.filter(source => source.enabled && sourceFailureCount(source) > 0).map(source => source.id)
+}
