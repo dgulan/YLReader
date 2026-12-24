@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { groupSearchResults } from './searchResults'
+import { groupSearchResults, sortSearchResults, filterMultiSource } from './searchResults'
 
 it('groups normalized title and author, while keeping distinct authors and selectable sources', () => {
   const first = { source_id: 'a', book_url: 'https://a.example/book', name: 'Ａ 记', author: '甲' }
@@ -11,4 +11,28 @@ it('groups normalized title and author, while keeping distinct authors and selec
     ] },
   ])
   expect(groups.map(group => group.variants.map(variant => variant.source))).toEqual([['快源', '慢源'], ['慢源']])
+})
+
+it('ranks exact, prefix or exact author, contains, then other; ties prefer more variants and preserve arrival', () => {
+  const response = (source_id: string, names: [string,string][]) => ({ source_id, source_name: source_id, items: names.map(([name,author], i)=>({source_id,book_url:'https://fixture.invalid/'+source_id+'/'+i,name,author})) })
+  const groups = groupSearchResults([
+    response('a',[['其他','甲'],['前缀词','乙'],['包含关键词的书','丙'],['关键词','作者甲'],['关键词','作者乙'],['关键词前传','丁'],['另一部','关键词'],['关键词续集','戊']]),
+    response('b',[['关键词','作者乙'],['关键词前传','丁'],['其他','甲']]),
+  ])
+  const key = (rows: typeof groups) => rows.map(r=>r.variants[0]!.book.name + '/' + r.variants[0]!.book.author)
+  expect(key(sortSearchResults(groups,' 关键词 ','relevance'))).toEqual(['关键词/作者乙','关键词/作者甲','关键词前传/丁','另一部/关键词','关键词续集/戊','包含关键词的书/丙','其他/甲','前缀词/乙'])
+  expect(key(sortSearchResults(groups,'关键词','sources_desc')).slice(0,3)).toEqual(['其他/甲','关键词/作者乙','关键词前传/丁'])
+  expect(key(sortSearchResults(groups,'关键词','arrival'))).toEqual(key(groups))
+  expect(key(groups)).toEqual(['其他/甲','前缀词/乙','包含关键词的书/丙','关键词/作者甲','关键词/作者乙','关键词前传/丁','另一部/关键词','关键词续集/戊'])
+  expect(filterMultiSource(groups,true).map(g=>g.variants.length)).toEqual([2,2,2])
+  expect(filterMultiSource(groups,false)).toEqual(groups)
+})
+
+it('normalizes full-width, casing and whitespace, and treats empty terms as no relevance', () => {
+  const groups=groupSearchResults([{source_id:'a',source_name:'a',items:[
+    {name:'Alpha sequel',author:'x',source_id:'a',book_url:'https://fixture.invalid/1'},
+    {name:'ＡＬＰＨＡ',author:'x',source_id:'a',book_url:'https://fixture.invalid/2'},
+  ]}])
+  expect(sortSearchResults(groups,' alpha ','relevance')[0]).toBe(groups[1])
+  expect(sortSearchResults(groups,'  ','relevance')).toEqual(groups)
 })
