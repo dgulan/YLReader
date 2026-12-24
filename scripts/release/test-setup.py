@@ -5,6 +5,7 @@ import importlib.util
 import contextlib
 import io
 import json
+import hashlib
 import shutil
 from types import SimpleNamespace
 import ipaddress
@@ -271,6 +272,184 @@ class SetupTest(unittest.TestCase):
                 setup.ask("Trusted external ZIP SHA256")
             with self.assertRaises(setup.SetupError):
                 setup.ask("Pull four fixed images (yes/no)")
+
+
+    def test_lxc_veth_candidate_and_host_side_refusals(self):
+        def link(name="eth0", kind="veth", ip="172.16.1.57", **extra):
+            dev = {"ifname": name, "flags": ["UP"], "link_type": "ether",
+                   "linkinfo": {"info_kind": kind},
+                   "addr_info": [{"local": ip, "prefixlen": 24, "scope": "global"}]}
+            dev.update(extra)
+            return dev
+        self.assertEqual(setup.lan_candidates([link()], []), ["172.16.1.57"])
+        self.assertEqual(setup.lan_candidates([link(kind="")], []), ["172.16.1.57"])
+        for name in ("eth1", "vethabc"):
+            for master in ("docker0", "br-deadbeef", "vmbr99"):
+                with self.subTest(name=name, master=master):
+                    self.assertEqual(setup.lan_candidates([link(name, master=master)], []), [])
+        missing = link(); del missing["ifname"]
+        for dev in (missing, link(""), link("vethabc"), link(flags=[]),
+                    link(flags=["UP", "LOOPBACK"]), link(link_type="loopback"),
+                    *(link(kind=k) for k in ("bridge", "tun", "tap", "macvlan", "ipvlan", "wireguard"))):
+            with self.subTest(dev=dev):
+                self.assertEqual(setup.lan_candidates([dev], []), [])
+        self.assertEqual(setup.lan_candidates([link()], [ipaddress.ip_network("172.16.1.0/24")]), [])
+        self.assertEqual(setup.lan_candidates([link(), link("eth1", kind="")], []), [])
+
+    def test_lxc_veth_address_gates_preserved(self):
+        dev = {"ifname": "eth0", "flags": ["UP"], "link_type": "ether",
+               "linkinfo": {"info_kind": "veth"}}
+        for addr in (
+            {"local": "172.16.1.57", "prefixlen": 24, "scope": "link"},
+            {"local": "172.16.1.57", "prefixlen": 24, "scope": "global", "tentative": True},
+            {"local": "172.16.1.57", "prefixlen": 24, "scope": "global", "deprecated": True},
+            {"local": "172.16.1.57", "prefixlen": 31, "scope": "global"},
+            {"local": "172.16.1.0", "prefixlen": 24, "scope": "global"},
+            {"local": "172.16.1.255", "prefixlen": 24, "scope": "global"},
+            {"local": "192.0.2.3", "prefixlen": 24, "scope": "global"},
+        ):
+            with self.subTest(addr=addr):
+                self.assertEqual(setup.lan_candidates([dict(dev, addr_info=[addr])], []), [])
+
+
+class MaintainTest(unittest.TestCase):
+    """Run actual maintain.sh with a fail-closed synthetic compose/Docker adapter."""
+    def run_fixture(self, action="diagnose", drift="", *, bad_sums=False, symlink=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "private.env"
+            keys = ("YLREADER_PG_BOOTSTRAP_PASSWORD", "YLREADER_MIGRATOR_PASSWORD",
+                    "YLREADER_APP_PASSWORD", "YLREADER_VALKEY_PASSWORD",
+                    "YLREADER_SEED_PASSWORD", "YLREADER_HEADER_KEY")
+            values = [f"SYNTHETIC_ONLY_SECRET_{n}_ABC" for n in range(len(keys))]
+            cfg.write_text("".join(f"{k}={v}\n" for k, v in zip(keys, values)))
+            cfg.chmod(0o600)
+            argument = cfg
+            if symlink:
+                argument = root / "link.env"
+                argument.symlink_to(cfg)
+            shutil.copyfile(ROOT / "maintain.sh", root / "maintain.sh")
+            chain = r"""chain_init(){
+  [[ $1 == synthetic-project && $2 == "$FIXTURE_CFG" ]] || return 2
+  project=$1
+  labels=("$PWD/compose.yaml" "$PWD/compose.source-egress.yaml")
+  printf 'chain_init\n' >> "$FIXTURE_TRACE"
+}
+c(){
+  printf 'c %s\n' "$*" >> "$FIXTURE_TRACE"
+  case "$*" in
+    'ps --all --quiet app') printf 'aaaaaaaaaaaa\n';;
+    'config --hash app') printf 'app %064d\n' 1;;
+    'ps --all') printf 'SYNTHETIC STATUS\n';;
+    'ps --all --format table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}') printf 'SERVICE STATE HEALTH EXIT CODE\napp running healthy 0\n';;
+    *) echo 'UNEXPECTED COMPOSE CALL' >&2; return 99;;
+  esac
+}
+d(){
+  printf 'd %s\n' "$*" >> "$FIXTURE_TRACE"
+  if [[ $1 == container && $2 == inspect && $3 == --format && $# == 5 ]]; then
+    case "$4" in
+      '{{index .Config.Labels "com.docker.compose.project.config_files"}}')
+        [[ $5 == aaaaaaaaaaaa ]] || return 99
+        if [[ $FIXTURE_DRIFT == chain ]]; then printf 'wrong-chain\n'; else printf '%s,%s\n' "$PWD/compose.yaml" "$PWD/compose.source-egress.yaml"; fi;;
+      '{{index .Config.Labels "com.docker.compose.config-hash"}}')
+        [[ $5 == aaaaaaaaaaaa ]] || return 99
+        if [[ $FIXTURE_DRIFT == hash ]]; then printf '%064d\n' 2; else printf '%064d\n' 1; fi;;
+      'Service={{index .Config.Labels "com.docker.compose.service"}} Status={{.State.Status}} Health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} RestartCount={{.RestartCount}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}')
+        case "$5" in
+          aaaaaaaaaaaa) printf 'Service=app Status=running Health=healthy RestartCount=2 OOMKilled=false ExitCode=0\n';;
+          bbbbbbbbbbbb) printf 'Service=worker1 Status=exited Health=none RestartCount=3 OOMKilled=true ExitCode=137\n';;
+          *) return 99;;
+        esac;;
+      *) return 99;;
+    esac
+  elif [[ "$*" == 'container ls -a --quiet --filter label=com.docker.compose.project=synthetic-project' ]]; then
+    printf 'aaaaaaaaaaaa\nbbbbbbbbbbbb\n'
+  elif [[ "$*" == 'volume ls --format {{.Name}} --filter label=com.docker.compose.project=synthetic-project' ]]; then
+    printf 'synthetic-project_pg\nsynthetic-project_storage\n'
+  else echo 'UNEXPECTED DOCKER CALL' >&2; return 99
+  fi
+}
+"""
+            (root / "compose-chain.sh").write_text(chain)
+            (root / "SHA256SUMS").write_text("".join(
+                f"{hashlib.sha256((root / name).read_bytes()).hexdigest()}  {name}\n"
+                for name in ("maintain.sh", "compose-chain.sh")))
+            if bad_sums:
+                with (root / "compose-chain.sh").open("a") as f:
+                    f.write("# checksum mismatch\n")
+            trace = root / "trace"
+            proc = subprocess.run(["/bin/bash", str(root / "maintain.sh"), "synthetic-project", str(argument), action],
+                                  cwd=root, env={"PATH": "/usr/bin:/bin", "HOME": str(root), "LC_ALL": "C",
+                                                 "FIXTURE_CFG": str(cfg), "FIXTURE_TRACE": str(trace), "FIXTURE_DRIFT": drift},
+                                  text=True, capture_output=True, timeout=10)
+            result = proc.stdout + proc.stderr
+            for secret in values:
+                self.assertNotIn(secret, result)
+            return proc.returncode, result, trace.read_text() if trace.exists() else ""
+
+    def test_diagnose_reports_only_project_metadata(self):
+        code, out, trace = self.run_fixture()
+        self.assertEqual(code, 0, out)
+        for value in ("Chain:", "compose.yaml,", "compose.source-egress.yaml",
+                      "app running healthy 0", "Service=app Status=running Health=healthy RestartCount=2 OOMKilled=false ExitCode=0",
+                      "Service=worker1 Status=exited Health=none RestartCount=3 OOMKilled=true ExitCode=137",
+                      "synthetic-project_pg", "synthetic-project_storage"):
+            self.assertIn(value, out)
+        self.assertIn("c ps --all --format", trace)
+        self.assertIn("d container ls -a --quiet --filter label=com.docker.compose.project=synthetic-project", trace)
+        self.assertIn("d volume ls --format {{.Name}} --filter label=com.docker.compose.project=synthetic-project", trace)
+        self.assertNotIn("UNEXPECTED", out)
+
+    def test_diagnose_refuses_chain_and_config_hash_drift(self):
+        for drift, message in (("chain", "Refusing to alter the installed Compose chain"),
+                               ("hash", "App config diverged")):
+            with self.subTest(drift=drift):
+                code, out, trace = self.run_fixture(drift=drift)
+                self.assertNotEqual(code, 0)
+                self.assertIn(message, out)
+                self.assertNotIn("Chain:", out)
+                self.assertNotIn("d container ls", trace)
+                self.assertNotIn("d volume ls", trace)
+
+    def test_diagnose_refuses_tampered_checksum_and_symlink(self):
+        for args in ({"bad_sums": True}, {"symlink": True}):
+            with self.subTest(args=args):
+                code, out, trace = self.run_fixture(**args)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(trace, "")
+                self.assertNotIn("Chain:", out)
+
+    def test_invalid_action_usage_and_original_status(self):
+        code, out, trace = self.run_fixture(action="invalid")
+        self.assertEqual(code, 2)
+        self.assertIn("diagnose", out)
+        self.assertEqual(trace, "")
+        code, out, trace = self.run_fixture(action="status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SYNTHETIC STATUS", out)
+        self.assertNotIn("d container ls", trace)
+
+
+class PayloadLockTest(unittest.TestCase):
+    def test_payload_lock_all_18_source_bytes_and_git_modes(self):
+        repo = ROOT.parents[3]
+        rows = (ROOT.parent / "locks/payload-sha256.tsv").read_text().splitlines()
+        self.assertEqual(len(rows), 18)
+        names = set()
+        for row in rows:
+            digest, mode, name, path = row.split("\t")
+            with self.subTest(name=name):
+                self.assertNotIn(name, names)
+                names.add(name)
+                source = repo / path
+                self.assertTrue(source.is_file() and not source.is_symlink())
+                self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), digest)
+                self.assertIn(mode, ("0644", "0755"))
+                git_row = subprocess.check_output(["git", "ls-files", "--stage", "--", path], cwd=repo, text=True).strip()
+                self.assertEqual(git_row.split()[0], "100" + mode[1:])
+                # Git records only the executable bit; packaging restores exact 0644/0755.
+                self.assertEqual(bool(source.stat().st_mode & 0o111), mode == "0755")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
