@@ -174,6 +174,7 @@ func (s *Server) handler(auth *BrowserAuth) http.Handler {
 			}
 			protected.Post("/api/v1/auth/password", unreachable)
 			protected.Post("/api/v1/auth/username", unreachable)
+			protected.Post("/api/v1/auth/credentials", unreachable)
 			protected.Get("/api/v1/auth/users", unreachable)
 			protected.Post("/api/v1/auth/users", unreachable)
 			protected.Patch("/api/v1/auth/users/{userId}", unreachable)

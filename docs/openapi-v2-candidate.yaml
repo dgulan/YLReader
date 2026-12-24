@@ -121,6 +121,37 @@ paths:
         '422': { description: Current password did not match }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { description: Name change unavailable or its result not confirmed }
+  /auth/credentials:
+    post:
+      tags: [auth]
+      security:
+        - browserSession: []
+          expectedAccount: []
+          writeCSRF: []
+      operationId: updateOwnCredentials
+      summary: Change own login name and/or password in one transaction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current_password]
+              description: At least one new credential must be nonempty. Empty or omitted means unchanged.
+              properties:
+                current_password: { type: string, format: password, minLength: 1, maxLength: 256, writeOnly: true }
+                new_username: { type: string, maxLength: 64, pattern: '^(?:[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63})?$', description: "Empty means unchanged; otherwise distinct under case-insensitive identity and uniqueness rules." }
+                new_password: { type: string, format: password, maxLength: 256, writeOnly: true, description: "Empty means unchanged; otherwise at least 8 Unicode code points and ASCII uppercase, lowercase and digit, up to 256 UTF-8 bytes, no NUL, CR or LF; distinct from current." }
+      responses:
+        '204': { description: Changed atomically; all old sessions revoked and current cookie removed }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Invalid trusted HTTPS origin or CSRF proof }
+        '409': { description: Name already in use or browser account or device changed }
+        '422': { description: Current password did not match }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { description: Name change unavailable or its result not confirmed }
   /auth/users:
     get:
       tags: [auth]

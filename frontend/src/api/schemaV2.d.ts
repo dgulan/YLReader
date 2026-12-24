@@ -38,6 +38,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change own login name and/or password in one transaction */
+        post: operations["updateOwnCredentials"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/users": {
         parameters: {
             query?: never;
@@ -1698,6 +1715,69 @@ export interface operations {
         };
         responses: {
             /** @description Renamed without changing account identity or password; all old sessions revoked and current cookie removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Invalid trusted HTTPS origin or CSRF proof */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Name already in use or browser account or device changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Current password did not match */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            429: components["responses"]["RateLimited"];
+            /** @description Name change unavailable or its result not confirmed */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateOwnCredentials: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: password */
+                    current_password: string;
+                    /** @description Empty means unchanged; otherwise distinct under case-insensitive identity and uniqueness rules. */
+                    new_username?: string;
+                    /**
+                     * Format: password
+                     * @description Empty means unchanged; otherwise at least 8 Unicode code points and ASCII uppercase, lowercase and digit, up to 256 UTF-8 bytes, no NUL, CR or LF; distinct from current.
+                     */
+                    new_password?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Changed atomically; all old sessions revoked and current cookie removed */
             204: {
                 headers: {
                     [name: string]: unknown;

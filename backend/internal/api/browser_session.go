@@ -300,7 +300,7 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				clearBrowserCookie(w)
 			}
 			w.WriteHeader(http.StatusNoContent)
-		case path == browserAuthPrefix+"password" || path == browserAuthPrefix+"username" || path == browserAuthPrefix+"users" || strings.HasPrefix(path, browserAuthPrefix+"users/"):
+		case path == browserAuthPrefix+"password" || path == browserAuthPrefix+"username" || path == browserAuthPrefix+"credentials" || path == browserAuthPrefix+"users" || strings.HasPrefix(path, browserAuthPrefix+"users/"):
 			b.accountManagement(w, r, principal)
 		case strings.HasPrefix(path, browserAuthPrefix):
 			writeErrorCode(w, r, http.StatusNotFound, "not_found")

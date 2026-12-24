@@ -238,23 +238,29 @@ export class BrowserSessionV2 {
   }
 
   changePassword(current: string, replacement: string): Promise<void> {
-    return this.changeCredential('password', current, replacement)
+    return this.changeCredential('password', current, {new_password:replacement})
   }
 
   rename(current: string, replacement: string): Promise<void> {
-    return this.changeCredential('username', current, replacement)
+    return this.changeCredential('username', current, {new_username:replacement})
   }
 
-  private changeCredential(kind: 'password' | 'username', current: string, replacement: string): Promise<void> {
+  updateCredentials(current: string, changes: { username?: string; password?: string }): Promise<void> {
+    return this.changeCredential('credentials', current, {new_username:changes.username, new_password:changes.password})
+  }
+
+  private changeCredential(kind: 'password' | 'username' | 'credentials', current: string, changes: {new_username?:string;new_password?:string}): Promise<void> {
     const unconfirmed = kind + '_change_unconfirmed'
+    const submittedGeneration = this.generation
     return this.queue(async () => {
       const {generation, user, device}=this.snapshot()
+      if (generation!==submittedGeneration) throw new BrowserSessionError(409,unconfirmed)
       if (!user || !device) throw new BrowserSessionError(401,'account_not_confirmed')
       let r: Response
       try {
         r=await withDeadline(signal=>this.perform('/auth/'+kind,{
           method:'POST',signal,headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({current_password:current,[kind === 'username' ? 'new_username' : 'new_password']:replacement}),
+          body:JSON.stringify({current_password:current,...changes}),
         },user.id,device))
       } catch {
         if (generation===this.generation) { this.invalidate(); this.announce() }
@@ -265,7 +271,7 @@ export class BrowserSessionV2 {
         this.publish('signed-out',null); this.announce(); return
       }
       if (r.status===401) this.publish('signed-out',null)
-      if (kind==='username' && (r.status===409 || r.status===503)) {
+      if (kind!=='password' && (r.status===409 || r.status===503)) {
         const payload = await withDeadline(() => r.json()).catch(() => null)
         if (generation!==this.generation) throw new BrowserSessionError(409,unconfirmed)
         if (r.status===409 && payload?.error?.code==='account_conflict') throw new BrowserSessionError(409,'account_conflict')
