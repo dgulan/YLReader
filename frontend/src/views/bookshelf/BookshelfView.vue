@@ -538,7 +538,12 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .page-heading { align-items: center; flex-wrap: wrap; margin: 0 0 8px; gap: 10px; }
 .page-heading h1 { font-size: clamp(24px, 4vw, 32px); line-height: 1.15; margin: 0 0 3px; }
 .page-heading p { margin: 0; line-height: 1.35; }
-.page-heading .file-button { margin-top: 0; }
+.shelf-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
+  min-height: 40px; height: auto; margin: 0; display: inline-flex;
+  align-items: center; justify-content: center; text-align: center;
+  min-width: 0; max-width: 100%; padding: 8px 14px; line-height: 1.4; white-space: normal;
+}
 .book-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 142px), 1fr)); gap: 12px; }
 .book-card { padding: 7px; }
 .cover-frame { position: relative; }
@@ -568,13 +573,18 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 :deep(.el-alert) { margin-bottom: 16px; }
 @media (max-width: 650px) {
   .library { padding-top: 12px; }
+  .page-heading { flex-direction: column; align-items: stretch; gap: 10px; }
+  .page-heading > div { flex: 0 0 auto; width: 100%; }
+  .shelf-heading-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; align-items: stretch; }
+  .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
+    width: 100%; min-height: 44px; margin: 0; padding: 8px 6px; white-space: normal;
+  }
   .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .book-card { padding: 5px; }
   .book-card:nth-child(3n + 1) .book-menu-items { left: 0; right: auto; }
   .search-result { gap: 8px; }
   .search-row :deep(.el-input) { flex: 1 1 0%; max-width: 100%; }
 }
-.shelf-heading-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .library.dragging-files { outline: 2px dashed var(--accent, #315d4d); outline-offset: -2px; }
 .import-read { min-height: 44px; }
 </style>
