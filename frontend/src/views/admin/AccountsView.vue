@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch, inject } from 'vue'
 import { routerKey } from 'vue-router'
-import { ApiError, changePasswordSession, getSessionGeneration, jsonBody, renameSession, request } from '@/api/client'
+import { ApiError, changePasswordSession, getSessionGeneration, jsonBody, renameSession, request, updateCredentialsSession } from '@/api/client'
 import { useUser } from '@/stores/user'
 import { passwordChecks, passwordRules, validManagedPassword as valid } from './managedPassword'
 const router = inject(routerKey, null)
@@ -14,7 +14,7 @@ type Account={id:string;username:string;disabled:boolean}
 const user=useUser()
 const admin=computed(()=>user.user?.role==='admin')
 const current=ref(''), next=ref(''), confirm=ref(''), name=ref(''), temporary=ref('')
-const renameCurrent=ref(''), renameName=ref('')
+const renameName=ref('')
 const usernamePattern=/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
 const users=ref<Account[]>([]), cursor=ref(''), busy=ref(false), message=ref('')
 const nextChecks=computed(()=>passwordChecks(next.value))
@@ -25,36 +25,33 @@ const passwordMismatch=computed(()=>initialConfirm.value!==temporary.value)
 const validName=computed(()=>usernamePattern.test(name.value))
 const canCreate=computed(()=>!busy.value&&validName.value&&valid(temporary.value)&&!passwordMismatch.value)
 const recentOutsidePage=computed(()=>recent.value&&!users.value.some(row=>row.id===recent.value?.id)?recent.value:undefined)
-watch(()=>user.user?.id,()=>{users.value=[];cursor.value='';current.value='';next.value='';confirm.value='';temporary.value='';name.value='';renameCurrent.value='';renameName.value='';show.value=false;showInitial.value=false;initialConfirm.value='';createNotice.value='';listNotice.value='';recent.value=undefined;message.value=''})
+watch(()=>user.user?.id,()=>{users.value=[];cursor.value='';current.value='';next.value='';confirm.value='';temporary.value='';name.value='';renameName.value='';show.value=false;showInitial.value=false;initialConfirm.value='';createNotice.value='';listNotice.value='';recent.value=undefined;message.value=''})
 async function change() {
  if(busy.value)return
- if(!valid(next.value)||next.value!==confirm.value||!current.value){message.value='请填写当前密码，并确认新密码满足下方规则且两次一致。';return}
+ const username=renameName.value, password=next.value
+ if(!username&&!password&&!confirm.value){message.value='请至少填写新用户名或新密码中的一项。';return}
+ if(!current.value){message.value='请填写当前密码。';return}
+ if(username&&!usernamePattern.test(username)){message.value='请填写有效的新用户名。';return}
+ if(username&&username.toLowerCase()===user.user?.username.toLowerCase()){message.value='请输入不同的用户名，不能只调整大小写。';return}
+ if((password||confirm.value)&&(!valid(password)||password!==confirm.value)){message.value='请确认新密码满足下方规则且两次一致。';return}
+ const owner=user.user?.id
  busy.value=true;message.value=''
  try {
-  await changePasswordSession(current.value,next.value)
-  window.location.replace('/login?passwordChanged=1')
+  let target:string
+  if(username&&password){await updateCredentialsSession(current.value,{username,password});target='/login?credentialsChanged=1'}
+  else if(username){await renameSession(current.value,username);target='/login?usernameChanged=1'}
+  else{await changePasswordSession(current.value,password);target='/login?passwordChanged=1'}
+  if(router)await router.replace(target)
+  else window.location.replace(target)
  }catch(e){
-   message.value=e instanceof ApiError && e.code==='invalid_current_password'?'当前密码不正确。':
-     e instanceof ApiError && e.code==='password_change_unconfirmed'?'结果未确认。请重新打开登录页验证密码，不要重复提交。':
-     e instanceof ApiError && e.status===429?'操作过于频繁，请稍后再试。':'改密未完成，请检查登录状态及输入。'
- }finally{current.value='';next.value='';confirm.value='';busy.value=false}
-}
-async function rename() {
- if(busy.value)return
- if(!usernamePattern.test(renameName.value)||!renameCurrent.value){message.value='请填写有效的新用户名及当前密码。';return}
- if(renameName.value.toLowerCase()===user.user?.username.toLowerCase()){message.value='请输入不同的用户名，不能只调整大小写。';return}
- busy.value=true;message.value=''
- try {
-  await renameSession(renameCurrent.value,renameName.value)
-  window.location.replace('/login?usernameChanged=1')
- }catch(e){
+  if(user.user?.id&&user.user.id!==owner)return
   const code=e instanceof ApiError?e.code:''
   message.value=code==='invalid_current_password'?'当前密码不正确。':
     code==='account_conflict'?'该用户名已被使用，请换一个。':
     code==='account_rename_unavailable'?'当前实例尚未启用改名，请联系部署管理员。':
-    code==='username_change_unconfirmed'?'结果未确认。请用新用户名尝试登录，不要重复提交。':
-    e instanceof ApiError&&e.status===429?'操作过于频繁，请稍后再试。':'改名未完成，请检查登录状态及输入。'
- }finally{renameCurrent.value='';busy.value=false}
+    code.endsWith('_change_unconfirmed')?'结果未确认。请用新旧凭证核实登录状态，不要重复提交。':
+    e instanceof ApiError&&e.status===429?'操作过于频繁，请稍后再试。':'账号与密码修改未完成，请检查登录状态及输入。'
+ }finally{current.value='';next.value='';confirm.value='';show.value=false;busy.value=false}
 }
 async function readPage(after='', generation=getSessionGeneration()) {
  const rows=await request<Account[]>('/auth/users'+(after?'?after='+encodeURIComponent(after):''))
@@ -111,33 +108,28 @@ onMounted(()=>{if(admin.value)void load()})
     <h1>账号与安全</h1>
   <p v-if="user.user">当前用户名：<strong>{{user.user.username}}</strong> · {{admin ? '管理员' : '普通用户'}}</p>
   <p role="status" v-if="message">{{message}}</p>
-  <form class="surface account-form" @submit.prevent="change">
-   <h2>修改自己的密码</h2>
-   <label>当前密码 <input v-model="current" type="password" autocomplete="current-password"></label>
-   <label>新密码 <input v-model="next" :type="show ? 'text' : 'password'" autocomplete="new-password" aria-describedby="new-password-rules" required></label>
+  <form id="change-username" class="surface account-form" @submit.prevent="change">
+   <h2>修改账号与密码</h2>
+   <p>可单独修改用户名、单独修改密码，或一次同时修改两者；只需验证一次当前密码，保存后退出所有设备。</p>
+   <label>当前密码 <input v-model="current" type="password" name="current-password" autocomplete="current-password" required></label>
+   <label>新用户名 <input v-model="renameName" type="text" name="account-new-handle" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" placeholder="留空保持当前用户名" aria-describedby="username-rules"></label>
+   <p id="username-rules">1–64 个字符，以英文字母或数字开头，其余可用字母、数字、点、下划线和连字符。不区分大小写。</p>
+   <label>新密码（留空则不修改） <input v-model="next" :type="show ? 'text' : 'password'" name="new-password" autocomplete="new-password" aria-describedby="new-password-rules"></label>
    <ul id="new-password-rules" class="password-rules"><li v-for="[key,label] in passwordRules" :key="key">{{ nextChecks[key] && next ? '满足' : '要求' }}：{{label}}</li></ul>
-   <label>再次输入 <input v-model="confirm" :type="show ? 'text' : 'password'" autocomplete="new-password" required></label>
+   <label>再次输入新密码 <input v-model="confirm" :type="show ? 'text' : 'password'" name="confirm-new-password" autocomplete="new-password"></label>
    <p v-if="confirm && confirm !== next" role="status">两次输入的新密码不一致。</p>
    <label class="show-password"><input v-model="show" type="checkbox"> 显示新密码</label>
-   <button :disabled="busy">{{busy?'处理中…':'保存并退出所有设备'}}</button>
-  </form>
-  <form id="change-username" class="surface account-form" @submit.prevent="rename">
-   <h2>修改用户名</h2>
-   <p>原密码不变，所有设备都需要用新用户名重新登录。</p>
-   <label>新用户名 <input v-model="renameName" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" aria-describedby="username-rules" required></label>
-   <p id="username-rules">1–64 个字符，以英文字母或数字开头，其余可用字母、数字、点、下划线和连字符。不区分大小写。</p>
-   <label>改名用当前密码 <input v-model="renameCurrent" type="password" autocomplete="current-password" required></label>
-   <button type="submit" :disabled="busy">保存用户名并退出所有设备</button>
+   <button type="submit" :disabled="busy">{{busy?'处理中…':'保存并退出所有设备'}}</button>
   </form>
   <section v-if="admin" id="ordinary-accounts" class="surface">
    <h2>普通用户管理</h2>
    <p>普通用户只能看到自己的书架、书源和阅读记录。停用会撤销该账号的会话，不会删除其数据。</p>
    <form class="account-form" @submit.prevent="create">
-    <label>普通用户用户名 <input v-model="name" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" aria-describedby="username-rules" required></label>
+    <label>普通用户用户名 <input v-model="name" name="ordinary-new-handle" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" aria-describedby="username-rules" required></label>
     <p v-if="name && !validName" role="status">用户名格式不符合上方规则。</p>
-    <label>密码 <input v-model="temporary" :type="showInitial ? 'text' : 'password'" autocomplete="new-password" aria-describedby="initial-password-rules" required></label>
+    <label>密码 <input v-model="temporary" name="ordinary-new-password" :type="showInitial ? 'text' : 'password'" autocomplete="new-password" aria-describedby="initial-password-rules" required></label>
     <ul id="initial-password-rules" class="password-rules"><li v-for="[key,label] in passwordRules" :key="key">{{ initialChecks[key] && temporary ? '满足' : '要求' }}：{{label}}</li></ul>
-    <label>确认密码 <input id="confirm-ordinary-password" v-model="initialConfirm" :type="showInitial ? 'text' : 'password'" autocomplete="new-password" aria-describedby="ordinary-password-match" :aria-invalid="Boolean(initialConfirm && passwordMismatch)" required></label>
+    <label>确认密码 <input id="confirm-ordinary-password" v-model="initialConfirm" name="ordinary-confirm-password" :type="showInitial ? 'text' : 'password'" autocomplete="new-password" aria-describedby="ordinary-password-match" :aria-invalid="Boolean(initialConfirm && passwordMismatch)" required></label>
     <p v-if="initialConfirm && passwordMismatch" id="ordinary-password-match" role="status">两次输入的密码不一致。</p>
     <label class="show-password"><input id="show-ordinary-password" v-model="showInitial" type="checkbox"> 显示密码</label>
     <button type="submit" :disabled="!canCreate">创建普通账号</button>
@@ -156,7 +148,7 @@ onMounted(()=>{if(admin.value)void load()})
 </template>
 
 <style scoped>
-.accounts-page { grid-template-columns: minmax(0, 1fr); }
+.page-width.settings-density.accounts-page { grid-template-columns: minmax(0, 1fr); --settings-control: 44px; }
 .account-form { display: grid; gap: 8px; max-width: 36rem; }
 .account-form label:not(.show-password) { display: grid; gap: 4px; }
 
@@ -174,9 +166,5 @@ onMounted(()=>{if(admin.value)void load()})
 #change-username, #ordinary-accounts { scroll-margin-top: 7rem; }
 .password-rules { margin: 0; padding-inline-start: 1.25rem; font-size: .875rem; display: grid; gap: 2px; }
 .account-form p { margin: 0; }
-@media (min-width: 800px) {
-  .accounts-page { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-  .accounts-page > :is(a,h1,p,section) { grid-column: 1 / -1; }
-  .accounts-page > form { max-width: none; }
-}
+
 </style>

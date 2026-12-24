@@ -34,6 +34,7 @@ async function browserOp<T>(fn:()=>Promise<T>):Promise<T> {
 }
 export const loginSession = (u:string,p:string,remember=false)=>browserOp(()=>browser.login(u,p,remember))
 export const changePasswordSession = (current:string,next:string)=>browserOp(()=>browser.changePassword(current,next))
+export const updateCredentialsSession = (current:string,changes:{username?:string;password?:string})=>browserOp(()=>browser.updateCredentials(current,changes))
 export const renameSession = (current:string,next:string)=>browserOp(()=>browser.rename(current,next))
 export const currentProfile = (signal?:AbortSignal)=>browserOp(()=>browser.profile(signal))
 export const restoreSession = ()=>browserOp(()=>browser.restore())

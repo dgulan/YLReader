@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"github.com/google/uuid"
 	"net/http"
@@ -64,6 +65,28 @@ func (b *BrowserAuth) accountManagement(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		if err := b.sessions.RenameOwnAccount(r.Context(), p, req.Current, req.Username); err != nil {
+			b.accountError(w, r, err)
+			return
+		}
+		clearBrowserCookie(w)
+		w.WriteHeader(http.StatusNoContent)
+	case path == "credentials" && r.Method == http.MethodPost:
+		// decodeBrowserBody enforces required fields and bounds. This new endpoint
+		// additionally allows only these three exact string fields (not null).
+		var fields map[string]json.RawMessage
+		if !decode(&fields, "current_password") {
+			return
+		}
+		values := map[string]string{}
+		for key, raw := range fields {
+			var value string
+			if (key != "current_password" && key != "new_username" && key != "new_password") || string(raw) == "null" || json.Unmarshal(raw, &value) != nil {
+				writeErrorCode(w, r, 400, "validation_error")
+				return
+			}
+			values[key] = value
+		}
+		if err := b.sessions.UpdateOwnCredentials(r.Context(), p, values["current_password"], values["new_username"], values["new_password"]); err != nil {
 			b.accountError(w, r, err)
 			return
 		}

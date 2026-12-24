@@ -1067,6 +1067,17 @@ type Unauthorized = ErrorResponse
 // UnprocessableEntity defines model for UnprocessableEntity.
 type UnprocessableEntity = ErrorResponse
 
+// UpdateOwnCredentialsJSONBody defines parameters for UpdateOwnCredentials.
+type UpdateOwnCredentialsJSONBody struct {
+	CurrentPassword *string `json:"current_password,omitempty"`
+
+	// NewPassword Empty means unchanged; otherwise at least 8 Unicode code points and ASCII uppercase, lowercase and digit, up to 256 UTF-8 bytes, no NUL, CR or LF; distinct from current.
+	NewPassword *string `json:"new_password,omitempty"`
+
+	// NewUsername Empty means unchanged; otherwise distinct under case-insensitive identity and uniqueness rules.
+	NewUsername *string `json:"new_username,omitempty"`
+}
+
 // ChangeOwnPasswordJSONBody defines parameters for ChangeOwnPassword.
 type ChangeOwnPasswordJSONBody struct {
 	CurrentPassword *string `json:"current_password,omitempty"`
@@ -1234,6 +1245,9 @@ type ImportSourcesFromUrlParams struct {
 	// IdempotencyKey 可选请求幂等键。服务端校验格式（8-128 字符）并在日志中记录以供链路追踪；当前批次不进行强幂等去重，防重依赖单书在途任务拦截（同书同类型 queued/running 响应 409）。
 	IdempotencyKey *IdempotencyKey `json:"Idempotency-Key,omitempty"`
 }
+
+// UpdateOwnCredentialsJSONRequestBody defines body for UpdateOwnCredentials for application/json ContentType.
+type UpdateOwnCredentialsJSONRequestBody UpdateOwnCredentialsJSONBody
 
 // LoginJSONRequestBody defines body for Login for application/json ContentType.
 type LoginJSONRequestBody = LoginRequest

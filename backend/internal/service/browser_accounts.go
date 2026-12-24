@@ -188,6 +188,89 @@ func (a *BrowserSessions) RenameOwnAccount(ctx context.Context, p BrowserPrincip
 	return tx.Commit(ctx)
 }
 
+// UpdateOwnCredentials changes either or both credentials atomically, then
+// revokes the previous sessions. Legacy single-field entry points stay intact.
+func (a *BrowserSessions) UpdateOwnCredentials(ctx context.Context, p BrowserPrincipal, current, name, next string) error {
+	if len(current) == 0 || len(current) > 256 || (name == "" && next == "") ||
+		(name != "" && !managedUsername.MatchString(name)) ||
+		(next != "" && (current == next || !ValidManagedPassword(next))) {
+		return ErrAccountInput
+	}
+	var old string
+	err := a.pool.QueryRow(ctx, "SELECT password_hash FROM public.users WHERE id=$1 AND NOT is_disabled", p.UserID).Scan(&old)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnauthorized
+	}
+	if err != nil {
+		return err
+	}
+	hash, err := func() (string, error) {
+		if err := a.verify.Acquire(ctx, 1); err != nil {
+			return "", err
+		}
+		defer a.verify.Release(1)
+		ok, err := VerifyPassword(old, current)
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err != nil || !ok {
+			return "", ErrInvalidCredentials
+		}
+		if next == "" {
+			return "", nil
+		}
+		h, err := HashPassword(next)
+		if err == nil {
+			err = ctx.Err()
+		}
+		return h, err
+	}()
+	if err != nil {
+		return err
+	}
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackBrowser(ctx, tx)
+	locked, err := a.lockActor(ctx, tx, p, false)
+	if err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare([]byte(locked), []byte(old)) != 1 {
+		return ErrUnauthorized
+	}
+	if name != "" {
+		changed, err := tx.Exec(ctx, "UPDATE public.users SET username=$1 WHERE id=$2 AND lower(username)<>lower($1)", name, p.UserID)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) {
+			switch {
+			case pgErr.Code == "23505" && (pgErr.ConstraintName == "users_username_key" || pgErr.ConstraintName == "ux_users_username_lower"):
+				return ErrAccountConflict
+			case pgErr.Code == "42501":
+				return ErrRenameUnavailable
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if changed.RowsAffected() != 1 {
+			return ErrAccountInput
+		}
+	}
+	if next != "" {
+		if _, err = tx.Exec(ctx, "UPDATE public.users SET password_hash=$1 WHERE id=$2", hash, p.UserID); err != nil {
+			return err
+		}
+	}
+	// The existing password-update trigger already revokes sessions; this
+	// idempotent statement also covers rename-only calls in the same transaction.
+	if _, err = tx.Exec(ctx, "UPDATE public.browser_sessions SET revoked_at=statement_timestamp() WHERE user_id=$1 AND revoked_at IS NULL", p.UserID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 type ManagedAccount struct {
 	ID       uuid.UUID `json:"id"`
 	Username string    `json:"username"`
