@@ -2,7 +2,7 @@
 
 **非 latest Pre-release / NOT_GA_READY。** App/Worker 由 RC6-BUILD-01 冻结 OCI 直接晋升，PG 16.16 与 Valkey 8.1.13 固定；本版真实新装尚未运行，不是覆盖升级包。RC.1–RC.5 原资产不变。
 
-## 1. 全新安装：可信单文件引导（RC.6）
+## 1. 全新安装：可信单文件引导（RC.6 基准上的本地候选）
 
 准备 Linux/amd64、Python 3、Bash、OpenSSL、iproute2 和可信管理员 Docker 权限（root 或自行 sudo -i）。默认书源出网要求 Docker Engine ≥ 28.0（Daemon API ≥ 1.48）、Compose ≥ 2.33.1；关闭出网至少 Engine ≥ 25.0（API ≥ 1.44）及能够实际渲染探活字段的 Compose v2 或更新版本。仍必须通过实际 healthcheck.start_interval 与 gw_priority 渲染核验。旧 NAS/Docker 不合格时明确拒绝，不自动升级或降低门禁。
 
@@ -19,7 +19,7 @@ python3 -B ylreader-install.py
 
 引导器要求同目录唯一 ZIP，不会自动按版本号选择；混放时使用 `--archive <精确文件名>`，校验清单仍须与该 ZIP 及所有侧件完全匹配。默认解包目录 /opt/ylreader-v2-install 必须不存在，支持 `--from <资产目录>`、`--install-dir <全新绝对路径>`、`--project-name`、`--config-dir` 和 `--mode quick|advanced`。不依赖 unzip。已有目录或同名项目拒绝覆盖；保留已解包目录，取消时不会创建私有配置、拉取镜像或启动容器。
 
-向导默认选极速局域网：仅一个合格 LAN IPv4 时自动选中；多地址明确编号。端口 18443 空闲时采用，否则明确推荐并让用户确认其他端口；两段不冲突 RFC1918 网段自动计算。默认 LAN-only、App 专用出网开启、生成 LAN 私有 CA 与 IP SAN 证书（需管理员或 GID 10001）；已有 TLS、独立公网 IPv4 转发或关闭出网请选择高级模式。六组独立秘密写入私有 0600 .env，不回显。最终摘要列出配置、证书、网段和缺失镜像；仅输入 y/Y/yes/YES 才执行，直接回车或其它输入取消。四固定摘要镜像已就绪则离线不拉取，仅经确认拉缺失项。安装仍委托既有预检、PG、迁移、最小 ACL、Valkey/双 Worker、App 及状态检查。私有地址不是 ACL；核对防火墙与 Docker 直连策略，不修改路由器或自动信任 CA。
+向导默认选极速局域网：仅一个合格 LAN IPv4 时自动选中；多地址明确编号。端口 18443 空闲时采用，否则明确推荐并让用户确认其他端口；两段不冲突 RFC1918 网段自动计算。默认 LAN-only、App 专用出网开启、生成 LAN 私有 CA 与 IP SAN 证书（需管理员或 GID 10001）；已有 TLS 或独立公网 IPv4 转发请选择高级模式。默认不再询问书源开关；特殊离线场景在可信解包校验后直接运行 setup.py 时显式加 --source-mode disabled（极速与高级均支持）。六组独立秘密写入私有 0600 .env，不回显。最终摘要列出配置、证书、网段和缺失镜像；仅明确输入 y/yes（不区分大小写）才执行，n/no 取消；空回车或无效输入重问，连续五次未确认或 EOF 安全取消。四固定摘要镜像已就绪则离线不拉取，仅经确认拉缺失项，实时显示公开固定镜像下载进度，其余步骤不回显私密输出。安装仍委托既有预检、PG、迁移、最小 ACL、Valkey/双 Worker、App 及状态检查。私有地址不是 ACL；核对防火墙与 Docker 直连策略，不修改路由器或自动信任 CA。
 
 如已从可信包安全解包并通过内层校验，可直接运行向导（与引导器同一执行链）：
 
@@ -33,8 +33,8 @@ python3 -B setup.py --archive /opt/ylreader-v2-download/<精确ZIP文件名> --c
 ### 保留原网络与手工安装选择
 
 - LAN：选择真实 RFC1918 IPv4，Origin 必须与端口、IP 或唯一解析到该 IP 的现有 LAN 域名匹配；叶证书含 LAN SAN 与 127.0.0.1 IP SAN；TLS 目录含 fullchain.pem/key.pem/ca.pem（目录0750、私钥0640、App UID/GID 10001 最小可读）。
-- Dual：仅支持当前既有公网 IPv4 + 外部 HTTPS 端口、独立 TLS 目录及不同 LAN 转发目标端口。须实际确认隔离转发、匹配公网 IP SAN；不转发 LAN 登录入口、ops 或数据服务。两个 Origin 不共享 Cookie。默认 LAN-only 向导选择不改变底层安装器默认 dual/必须完整配置的合同；真实 WAN 入站未验证。
-- 出网：默认 App 专用 NAT，PG/Valkey 无宿主发布、双 Worker 无网络。可显式 disabled，不配置 egress 子网。
+- Dual：仅支持当前既有公网 IPv4 + 外部 HTTPS 端口、独立 TLS 目录及不同 LAN 转发目标端口。高级 dual 可选择 existing（默认）或 generate；generate 在最终确认后生成独立公网 CA 及 397 天 IP SAN 证书，私钥保存在 public-private-ca（0700/0600，不挂载），public-tls 仅含 CA/叶证书/叶私钥（0750/0640、GID 10001）。证书需独立核对，客户端手动信任公网 ca.pem，不代表真实 Safari 验证。仍为固定公网 IPv4 + 端口转发（默认目标 19443），须实际确认隔离转发、匹配公网 IP SAN；不转发 LAN 登录入口、ops 或数据服务。两个 Origin 不共享 Cookie。默认 LAN-only 向导选择不改变底层安装器默认 dual/必须完整配置的合同；真实 WAN 入站未验证。
+- 出网：默认 App 专用 NAT，PG/Valkey 无宿主发布、双 Worker 无网络。可在已校验解包后直接运行 setup.py 时传 --source-mode disabled，不配置 egress 子网。
 - 私有 IP 不是来源 ACL。真实核对路由、Docker direct routing、宿主/上游防火墙后才确认边界。
 - 若采用手工配置，按 env.example、上述模式及现有预检填完整独立私有 0600 .env；五个不同 >=24 字符 URL-safe 密码，seed 含大小写与数字，额外独立 32 字节 Base64 header key，禁止日志公开。非对应模式的字段必须删除。证书与密钥不放包内。
 
@@ -75,7 +75,15 @@ bash maintain.sh "$PROJECT" "$CONFIG" diagnose
 
 自检复用 status 前置门禁，显示已验证的 Compose 链、服务健康、重启次数、OOM/退出状态以及当前项目受管卷名称；不打印配置秘密或业务日志，不修改服务或卷。
 
-此入口验证安装时 Compose 链与 App 配置哈希，只维护 App，不重复迁移、不拉取/构建、不重建 PG、Valkey、Worker。不能用来改变网络模式或升级旧版；如需停止整个本实例，先确认项目和数据、停写并排空任务，使用同一 `compose-chain.sh`（见下方卸载的括号子 shell）执行 `c stop`。日常 App 启停使用上面的维护入口。
+此入口验证安装时 Compose 链与 App 配置哈希，不重复迁移、不拉取/构建、不重建 PG、Valkey、Worker。不能用来改变网络模式或升级旧版。候选新增整栈启停（只适用于含对应脚本且通过校验的新版安装包，不修改已发布 RC.6）：
+
+```bash
+# 先停写并排空在途任务；需要时选择一条
+bash maintain.sh "$PROJECT" "$CONFIG" stop
+bash maintain.sh "$PROJECT" "$CONFIG" start
+```
+
+stop 停止 App、双 Worker、Valkey、PG，保留容器/六具名卷；start 依赖顺序启动已有容器，PG/Valkey/App 各等待健康，失败非零退出，不重新运行 migrate/permissions，不自动重试或重建。日常 App-only 启停仍可选上方命令。
 
 ## 3. 已有实例的升级、备份和恢复
 
@@ -102,16 +110,11 @@ bash maintain.sh "$PROJECT" "$CONFIG" diagnose
 ```bash
 cd "$INSTALL_DIR"
 bash maintain.sh "$PROJECT" "$CONFIG" status
-(
-  set -e
-  source ./compose-chain.sh
-  chain_init "$PROJECT" "$CONFIG"
-  c down
-)
+bash maintain.sh "$PROJECT" "$CONFIG" uninstall --confirm-uninstall
 ```
 
-这是同一配置链上的官方 Compose 卸载，**不加 `--volumes`、不执行 prune、不删除私有配置、证书、备份或原始卷**。卸载不同于日常停止；重建保留数据须事先验证恢复/维护计划，不能用会拒绝现有卷的 `install-fresh.sh` 强行重新初始化。如果确实要永久清除数据，须另行逐卷确认和备份，本包没有自动删除入口。
+这是对应新版维护脚本通过原校验与身份门禁后的官方 Compose 卸载，必须显式 --confirm-uninstall，保留 pg/cache/storage/cover_cache/ipc1/ipc2 六具名卷；旧 RC.6 包不含该命令。**不加 `--volumes`、不执行 prune、不删除私有配置、证书、备份或原始卷**。卸载不同于日常停止；重建保留数据须事先验证恢复/维护计划，不能用会拒绝现有卷的 `install-fresh.sh` 强行重新初始化。如果确实要永久清除数据，须另行逐卷确认和备份，本包没有自动删除入口。
 
 ## 5. 资格边界
 
-RC.6 为非 latest Pre-release，真实新版新装、LXC、iPhone/Safari、真实书源、WAN 与升级仍 NOT_RUN；以下为 RC.5 历史证据：真实 LAN 向导新装12秒，真实 Chrome 桌面及模拟375px 八项 UX、账号隔离、阅读、App 停启重建的精确进度和书签限定通过。RC.5 当时 App 与 Worker 公开摘要等价验证通过，PG/Valkey 固定，既有网络隔离和数据恢复合同保留。稳态探活15s、启动期2s；同 VM 有界空闲采样 CPU 6.89%→1.30%（降约81.2%），平均内存136.88 MiB，OOM=0。真实手机/Safari、本轮真实书源和现场 Worker 崩溃/断电未测。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。
+RC.6 为非 latest Pre-release，真实新版新装、LXC、iPhone/Safari、真实书源、WAN 与升级仍 NOT_RUN；本候选新增整栈维护及公网 CA 仅离线合成验证；以下为 RC.5 历史证据：真实 LAN 向导新装12秒，真实 Chrome 桌面及模拟375px 八项 UX、账号隔离、阅读、App 停启重建的精确进度和书签限定通过。RC.5 当时 App 与 Worker 公开摘要等价验证通过，PG/Valkey 固定，既有网络隔离和数据恢复合同保留。稳态探活15s、启动期2s；同 VM 有界空闲采样 CPU 6.89%→1.30%（降约81.2%），平均内存136.88 MiB，OOM=0。真实手机/Safari、本轮真实书源和现场 Worker 崩溃/断电未测。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。

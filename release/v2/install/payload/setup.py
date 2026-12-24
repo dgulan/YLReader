@@ -70,14 +70,23 @@ def ask(label, default=None):
 
 
 def confirm(label):
-    if input(label + " [y/N]：").strip().lower() not in ("y", "yes"):
-        raise SetupError("未确认，安装已取消")
+    for _ in range(5):
+        try:
+            answer = input(label + " [y/n]：").strip().lower()
+        except EOFError:
+            break
+        if answer in ("y", "yes"):
+            return
+        if answer in ("n", "no"):
+            break
+        print("请输入 y 确认，或输入 n 取消。")
+    raise SetupError("未确认，安装已取消")
 
 
-def run_step(label, command, extra_env=None):
+def run_step(label, command, extra_env=None, stream=False):
     print(label, flush=True)
     result = subprocess.run(command, cwd=ROOT, env=env() | (extra_env or {}),
-                            stdin=subprocess.DEVNULL, capture_output=True)
+                            stdin=subprocess.DEVNULL, capture_output=not stream)
     # Never echo subprocess output containing private .env or Compose data.
     if result.returncode:
         print(f"✗ {label}失败（退出码 {result.returncode}）；请核对 INSTALL.md，不要覆盖或删除已有配置。", file=sys.stderr)
@@ -200,27 +209,25 @@ def write_config(path, values):
         stream.write("".join(f"{k}={v}\n" for k,v in values.items()))
 
 
-def local_ca(directory, lan):
+def _generate_ca(ca, tls, ca_cn, leaf_cn, sans, days, label_prefix):
     # The CA private key is never mounted in App, never printed, never trusted automatically.
-    ca = directory / "private-ca"
-    tls = directory / "lan-tls"
     ca.mkdir(mode=0o700)
     tls.mkdir(mode=0o750)
     binary = "/usr/bin/openssl"
-    run_step("生成私有局域网 CA", [binary, "req", "-x509", "-newkey", "rsa:3072", "-nodes",
-        "-days", "3650", "-subj", "/CN=YLReader Private LAN CA",
+    run_step("生成私有"+label_prefix+" CA", [binary, "req", "-x509", "-newkey", "rsa:3072", "-nodes",
+        "-days", "3650", "-subj", "/CN="+ca_cn,
         "-addext", "basicConstraints=critical,CA:TRUE",
         "-addext", "keyUsage=critical,keyCertSign,cRLSign",
         "-keyout", str(ca/"ca.key"), "-out", str(tls/"ca.pem")])
     csr = ca/"leaf.csr"
-    run_step("生成局域网证书密钥", [binary, "req", "-new", "-newkey", "rsa:2048", "-nodes",
-        "-subj", "/CN=YLReader LAN", "-keyout", str(tls/"key.pem"), "-out", str(csr)])
+    run_step("生成"+label_prefix+"证书密钥", [binary, "req", "-new", "-newkey", "rsa:2048", "-nodes",
+        "-subj", "/CN="+leaf_cn, "-keyout", str(tls/"key.pem"), "-out", str(csr)])
     ext = ca/"leaf.ext"
     ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
-                   f"extendedKeyUsage=serverAuth\nsubjectAltName=IP:{lan},IP:127.0.0.1\n")
-    run_step("签发局域网证书", [binary, "x509", "-req", "-in", str(csr),
+                   f"extendedKeyUsage=serverAuth\nsubjectAltName={sans}\n")
+    run_step("签发"+label_prefix+"证书", [binary, "x509", "-req", "-in", str(csr),
         "-CA", str(tls/"ca.pem"), "-CAkey", str(ca/"ca.key"),
-        "-set_serial", "0x"+secrets.token_hex(16), "-days", "825", "-sha256",
+        "-set_serial", "0x"+secrets.token_hex(16), "-days", str(days), "-sha256",
         "-extfile", str(ext), "-out", str(tls/"fullchain.pem")])
     (ca/"ca.key").chmod(0o600)
     os.chown(tls, -1, 10001)
@@ -229,6 +236,17 @@ def local_ca(directory, lan):
         path = tls/name
         os.chown(path, -1, 10001)
         path.chmod(0o640)
+
+
+
+def local_ca(directory, lan):
+    _generate_ca(directory/"private-ca", directory/"lan-tls", "YLReader Private LAN CA",
+                 "YLReader LAN", f"IP:{lan},IP:127.0.0.1", 825, "局域网")
+
+
+def public_ca(directory, public_ip):
+    _generate_ca(directory/"public-private-ca", directory/"public-tls", "YLReader Private Public-IP CA",
+                 "YLReader Public IP", f"IP:{public_ip}", 397, "公网")
 
 
 def choose_lan(choices):
@@ -288,6 +306,7 @@ def main():
     parser.add_argument("--project-name", default="ylreader-v2")
     parser.add_argument("--config-dir", type=Path, default=Path("/opt/ylreader-v2-config"))
     parser.add_argument("--mode", choices=("quick","advanced"))
+    parser.add_argument("--source-mode", choices=("enabled","disabled"), default="enabled")
     a = parser.parse_args()
     print("YLReader 全新安装 · 装前只读环境体检")
     if sys.version_info < (3,9):
@@ -311,19 +330,19 @@ def main():
         "setup-guard",a.project_name]),
         "同名项目已存在或 Docker 不可用；请使用 maintain.sh 或另选 --project-name 与 --config-dir")
     if not a.mode:
-        print("1. 极速局域网安装（推荐）\n2. 高级自定义安装（端口、子网、证书、双入口及出网设置）")
+        print("1. 极速局域网安装（推荐）\n2. 高级自定义安装（端口、子网、证书及双入口）")
         choice=ask("选择模式","1")
         if choice not in ("1","2"):
             raise SetupError("请选择 1 或 2")
         a.mode="quick" if choice=="1" else "advanced"
     quick=a.mode=="quick"
     if quick:
-        access,source="lan-only","enabled"
+        access="lan-only"
     else:
         access=ask("访问模式（lan-only / dual）","lan-only")
-        source=ask("外部书源（enabled / disabled）","enabled")
-        if access not in ("lan-only","dual") or source not in ("enabled","disabled"):
-            raise SetupError("访问或书源模式无效")
+        if access not in ("lan-only","dual"):
+            raise SetupError("访问模式无效")
+    source=a.source_mode
     enabled=source=="enabled"
     doctor("Docker Engine API "+("≥ 1.48" if enabled else "≥ 1.44"),
            lambda: preflight.check_daemon_api(DOCKER,env(),enabled),
@@ -358,9 +377,21 @@ def main():
     else:
         raise SetupError("证书选项无效")
     public=None
+    pub_cert=None
     if access=="dual":
-        public=(ask("已有公网 IPv4 HTTPS Origin"),ask("公网转发的局域网目标端口","19443"),
-                ask("独立公网 TLS 绝对目录"))
+        pub_origin=ask("公网 IPv4 HTTPS Origin")
+        pub_port=ask("公网转发的局域网目标端口","19443")
+        pub_ip,_=preflight.exact_origin(pub_origin)
+        pub_cert=ask("公网 TLS（existing 已有证书 / generate 自动生成独立公网 CA 与 397 天证书）","existing")
+        if pub_cert=="generate":
+            if os.geteuid()!=0 and 10001 not in os.getgroups() and os.getegid()!=10001:
+                raise SetupError("生成证书需管理员或 GID 10001 权限；请提供已有证书")
+            pub_tls=str(a.config_dir/"public-tls")
+        elif pub_cert=="existing":
+            pub_tls=ask("独立公网 TLS 绝对目录")
+        else:
+            raise SetupError("证书选项无效")
+        public=(pub_origin,pub_port,pub_tls)
     values=make_config(ROOT,lan,port,origin,tls,str(net),egress,public)
     images=json.loads((ROOT/"IMAGE-IDENTITIES.json").read_text())["images"]
     ready=doctor("按固定摘要核对本机 linux/amd64 镜像",
@@ -372,7 +403,10 @@ def main():
     print("\n安装摘要")
     print(f"模式：{'极速局域网' if quick else '高级自定义'}；项目：{a.project_name}")
     print(f"局域网访问：{origin}；配置目录：{a.config_dir}；证书目录：{tls}")
-    print(f"私网：{net}；出网：{egress or '关闭'}；书源搜索：{'开启' if enabled else '关闭'}")
+    if enabled:
+        print(f"容器内部网段：{net} / {egress}（容器自动隔离网段，已避开宿主机局域网，无需手动配置）")
+    else:
+        print(f"容器内部网段：{net}（仅容器内部隔离网段，已按 --source-mode disabled 关闭外部书源）")
     if public:
         print(f"公网入口：{public[0]}；转发目标端口：{public[1]}；独立证书目录：{public[2]}")
         print("请确认独立公网证书和精确转发边界；不会修改路由器或防火墙。")
@@ -382,6 +416,8 @@ def main():
     a.config_dir.mkdir(mode=0o700)
     if cert=="generate":
         local_ca(a.config_dir,lan)
+    if pub_cert=="generate":
+        public_ca(a.config_dir,pub_ip)
     cfg=a.config_dir/".env"
     write_config(cfg,values)
     read_config(ROOT,cfg)
@@ -389,7 +425,7 @@ def main():
           "--archive",str(archive),"--sha256",sha256,"--project-name",a.project_name]
     run_step("核验生成的配置（不启动服务）",args)
     for role in missing:
-        run_step("拉取固定镜像 "+role,DOCKER+["pull","--platform","linux/amd64",images[role]["ref"]])
+        run_step("拉取固定镜像 "+role,DOCKER+["pull","--platform","linux/amd64",images[role]["ref"]],stream=True)
     run_step("核验四只固定镜像",args+["--check-loaded"])
     run_step("执行正式全新安装链",["/bin/bash",str(ROOT/"install-fresh.sh"),a.project_name,str(cfg),str(archive)],
              {"YLREADER_INSTALL_SHA256":sha256})
@@ -397,8 +433,10 @@ def main():
     print(f"\n安装完成：{origin}\n初始管理员：admin")
     print(f"密码仅在本机私有终端查看：grep '^YLREADER_SEED_PASSWORD=' {cfg}（0600；不要复制到日志或聊天）")
     print(f"CA 公共证书：{Path(tls)/'ca.pem'}")
+    if public:
+        print(f"公网访问：{public[0]}；公网 CA 公共证书：{Path(public[2])/'ca.pem'}")
     print("手机首次访问：1. 安全传输 ca.pem 并核对指纹；2. 按系统要求安装并开启信任；3. 打开访问地址登录。")
-    print(f"维护：bash {ROOT/'maintain.sh'} {a.project_name} {cfg} status|diagnose|recreate-app（任选其一）")
+    print(f"维护：bash {ROOT/'maintain.sh'} {a.project_name} {cfg} status|diagnose|stop|start|recreate-app（任选其一）")
     print("保留配置与安装包；升级、备份和恢复请参阅 INSTALL.md。")
 
 
