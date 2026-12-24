@@ -35,15 +35,55 @@ def json_cmd(cmd,env,failure='local network inventory unavailable'):
  check(r.returncode==0,failure)
  return json.loads(r.stdout)
 
-def check_daemon_api(docker,env):
+def check_daemon_api(docker,env,require_gw_priority=False):
  # The API must support healthcheck.start_interval (Engine 25.0+).
- failure='Docker Engine API >= 1.44 required for healthcheck.start_interval'
+ minimum=(1,48) if require_gw_priority else (1,44)
+ failure=('Docker Engine API >= 1.48 required for source egress gw_priority' if require_gw_priority else
+          'Docker Engine API >= 1.44 required for healthcheck.start_interval')
  try:
   version=json_cmd(docker+['version','--format','{{json .Server.APIVersion}}'],env,failure)
  except (ValueError,OSError,subprocess.SubprocessError):
   raise SystemExit('REFUSE: '+failure) from None
  check(isinstance(version,str) and re.fullmatch(r'[1-9][0-9]*\.(?:0|[1-9][0-9]*)',version) is not None,failure)
- check(tuple(map(int,version.split('.')))>=(1,44),failure)
+ check(tuple(map(int,version.split('.')))>=minimum,failure)
+
+def check_compose_version(docker,env,require_gw_priority=False):
+ failure=('Docker Compose >= 2.33.1 required for source egress gw_priority' if require_gw_priority else
+          'Docker Compose v2 or newer required')
+ try:
+  result=subprocess.run(docker+['compose','version','--short'],env=env,capture_output=True,timeout=20)
+  check(result.returncode==0,failure)
+  version=result.stdout.decode('ascii').strip()
+  match=re.fullmatch(r'v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-desktop\.[0-9]+)?(?:\+[A-Za-z0-9.-]+)?',version)
+  check(match is not None,failure)
+  check(tuple(map(int,match.groups()))>=((2,33,1) if require_gw_priority else (2,0,0)),failure)
+ except (ValueError,OSError,subprocess.SubprocessError):
+  raise SystemExit('REFUSE: '+failure) from None
+
+def check_port_available(lan,port):
+ # Bind only; never listen or send traffic. Both addresses must be available concurrently.
+ try:
+  with socket.socket() as one, socket.socket() as two:
+   one.bind(('127.0.0.1',port))
+   two.bind((str(lan),port))
+  return True
+ except OSError:
+  return False
+
+def inspect_loaded_roles(docker,env,images):
+ ready=[]
+ for role in ('app','worker','pg','valkey'):
+  image=images[role]
+  try:
+   v=subprocess.run(docker+['image','inspect','--platform','linux/amd64',image['ref']],env=env,capture_output=True,timeout=30)
+   if v.returncode: continue
+   entries=json.loads(v.stdout)
+   if not isinstance(entries,list) or len(entries)!=1: continue
+   verify_loaded(entries[0],image,role)
+  except (SystemExit,ValueError,TypeError,AttributeError,KeyError,OSError,subprocess.SubprocessError):
+   continue
+  ready.append(role)
+ return ready
 
 def check_healthcheck_render(model):
  # A parser which silently drops this field is not qualified.
@@ -104,11 +144,9 @@ def check_host(lan,port,net,egress,docker,env,public_port,lan_name):
  for n in [net]+([egress] if egress is not None else []):
   check(not any(n.overlaps(x) for x in occupied),'project subnet conflicts with local network/route')
  # Bind-only availability checks: no TCP listen and no traffic.
- with socket.socket() as one, socket.socket() as two:
-  one.bind(('127.0.0.1',port))
-  two.bind((str(lan),port))
-  if public_port is not None:
-   with socket.socket() as public:public.bind((str(lan),public_port))
+ check(check_port_available(lan,port),'LAN HTTPS port unavailable')
+ if public_port is not None:
+  with socket.socket() as public:public.bind((str(lan),public_port))
 
 def check_tls(tls,names,env):
  check(tls.is_absolute() and tls.is_dir() and not tls.is_symlink() and tls==tls.resolve(),'TLS directory must be a real absolute directory')
@@ -213,7 +251,8 @@ def config():
  env={'PATH':'/usr/bin:/bin','HOME':str(pathlib.Path.home()),'COMPOSE_DISABLE_ENV_FILE':'1','LC_ALL':'C.UTF-8'}
  chain=sum((['-f',str(root/f)] for f in plan),[])
  cmd=docker+['compose','--project-name',a.project_name,'--env-file',str(f)]+chain+['config','--format','json']
- check_daemon_api(docker,env)
+ check_daemon_api(docker,env,enabled)
+ check_compose_version(docker,env,enabled)
  cmp=json_cmd(cmd,env,'effective Compose render unavailable (Compose must support healthcheck.start_interval)')
  check_healthcheck_render(cmp)
  roles={'app':'app','migrate':'app','worker1':'worker','worker2':'worker','permissions':'pg','pg':'pg','valkey':'valkey'}
@@ -275,11 +314,7 @@ def config():
  check(not any(x.get('target')=='/cover-cache' and x.get('source')=='storage' for x in ap.get('volumes',[])),'cache aliases book storage')
  check(stat.S_IMODE((root/'bootstrap-postgres.sh').stat().st_mode)==0o644,'PostgreSQL bootstrap file must be mode 0644')
  if a.check_loaded:
-  for role,image in ids.items():
-   v=subprocess.run(docker+['image','inspect','--platform','linux/amd64',image['ref']],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
-   check(v.returncode==0 and len(entries:=json.loads(v.stdout))==1,'fixed image not pulled: '+role)
-   x=entries[0]
-   verify_loaded(x,image,role)
+  check(set(inspect_loaded_roles(docker,env,ids))==set(ids),'fixed image identity missing or mismatched')
  print('NET_DEFAULT_PREFLIGHT_PASS; no container started')
 if __name__=='__main__':
  a=p.parse_args()

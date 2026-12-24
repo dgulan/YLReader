@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive, fresh-only setup wrapper for the exact YLReader installer."""
+"""YLReader 安装向导（仅全新实例，不覆盖现有安装）。"""
 import argparse
 import base64
 import ipaddress
@@ -29,28 +29,28 @@ class SetupError(ValueError):
 class SetupParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse otherwise echoes untrusted command-line values.
-        super().error("invalid command-line options; use --help (choose only --sha256 or --checksums)")
+        super().error("参数无效，请查看 --help；--sha256 与 --checksums 二选一")
 
 
 def external_digest(path, archive, root):
     """Read the exact ZIP digest from trusted, external release checksums."""
     if path.is_symlink() or not path.is_file() or path.resolve().is_relative_to(root.resolve()):
-        raise SetupError("use a regular, non-symlink SHA256SUMS outside the extracted package")
+        raise SetupError("请使用解包目录之外的普通 SHA256SUMS 文件（不可为符号链接）")
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "r", encoding="utf-8") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise SetupError("checksums must be a regular file")
+            raise SetupError("校验清单必须是普通文件")
         lines = stream.read(65537)
     if len(lines) > 65536:
-        raise SetupError("external SHA256SUMS is too large")
+        raise SetupError("外部 SHA256SUMS 超过大小限制")
     matches = []
     for line in lines.splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  ([^/\\\x00-\x1f\x7f]+)", line)
         if not match or match[2] != match[2].strip() or match[2] in (".", ".."):
-            raise SetupError("invalid external SHA256SUMS line format")
+            raise SetupError("外部 SHA256SUMS 格式无效")
         if match[2] == archive.name:
             matches.append(match[1])
     if len(matches) != 1:
-        raise SetupError("external SHA256SUMS must contain exactly one matching ZIP filename")
+        raise SetupError("外部 SHA256SUMS 必须包含且仅包含一条当前 ZIP 对应校验记录")
     return matches[0]
 
 
@@ -65,13 +65,13 @@ def ask(label, default=None):
     if not value and default is not None:
         return default
     if not value:
-        raise SetupError("required input missing")
+        raise SetupError("缺少必填输入")
     return value
 
 
 def confirm(label):
-    if input(label + " (type YES): ").strip() != "YES":
-        raise SetupError("operator confirmation not supplied")
+    if input(label + " [y/N]：").strip().lower() not in ("y", "yes"):
+        raise SetupError("未确认，安装已取消")
 
 
 def run_step(label, command, extra_env=None):
@@ -80,17 +80,17 @@ def run_step(label, command, extra_env=None):
                             stdin=subprocess.DEVNULL, capture_output=True)
     # Never echo subprocess output containing private .env or Compose data.
     if result.returncode:
-        print(f"{label} failed (exit {result.returncode}); stop and consult INSTALL.md", file=sys.stderr)
-        raise ValueError("qualified entry point failed")
+        print(f"✗ {label}失败（退出码 {result.returncode}）；请核对 INSTALL.md，不要覆盖或删除已有配置。", file=sys.stderr)
+        raise SetupError("安装步骤失败，请按上方阶段名称定位问题")
 
 
 def check_new_directory(path, root):
     if path.exists() or path.is_symlink():
-        raise SetupError("configuration directory already exists; preserve it and consult INSTALL.md")
+        raise SetupError("配置目录已存在，禁止覆盖；请使用 maintain.sh 或另选 --config-dir")
     if (not path.is_absolute() or path != path.resolve() or path.is_relative_to(root) or
             not path.parent.is_dir() or not SAFE_VALUE.fullmatch(str(path)) or
             any((parent / ".git").exists() for parent in path.parents)):
-        raise SetupError("use a new absolute private config directory outside the package and Git worktrees, with an existing parent")
+        raise SetupError("请选择包与 Git 工作树之外的全新绝对私有配置目录，父目录必须存在")
 
 
 def lan_candidates(links, docker_subnets):
@@ -122,7 +122,7 @@ def choose_subnet(occupied):
         for net in ipaddress.IPv4Network(pool).subnets(new_prefix=24):
             if not any(net.overlaps(n) for n in occupied):
                 return net
-    raise SetupError("no free suggested subnet; ask the network administrator")
+    raise SetupError("没有可用的无冲突子网，请联系网络管理员")
 
 
 def checked_net(value, occupied):
@@ -130,7 +130,7 @@ def checked_net(value, occupied):
     if (not preflight.rfc1918(net.network_address) or
             not preflight.rfc1918(net.broadcast_address) or net.prefixlen > 29 or
             any(net.overlaps(n) for n in occupied)):
-        raise SetupError("subnet is not disjoint usable RFC1918 IPv4")
+        raise SetupError("子网必须为无冲突的可用 RFC1918 IPv4")
     return net
 
 
@@ -143,17 +143,17 @@ def password():
 
 def make_config(root, lan, port, origin, tls, net, egress, public):
     if not preflight.rfc1918(ipaddress.IPv4Address(lan)):
-        raise SetupError("LAN address must be RFC1918 IPv4")
+        raise SetupError("局域网地址必须为 RFC1918 IPv4")
     net = checked_net(net, [])
     if net.prefixlen > 28:
-        raise SetupError("private subnet must allow reserved PG/Valkey addresses and migration attachments")
+        raise SetupError("私网子网需容纳固定 PG/Valkey 地址及迁移服务")
     if egress is not None:
         checked_net(egress, [net])
     name, number = preflight.exact_origin(origin)
     if number != preflight.port_number(port):
-        raise SetupError("Origin port must match LAN port")
+        raise SetupError("Origin 端口必须与局域网端口一致")
     if not Path(tls).is_absolute():
-        raise SetupError("absolute TLS directory required")
+        raise SetupError("证书目录必须使用绝对路径")
     values = {key: val for key,val in
               (line.split("=", 1) for line in (root / "env.example").read_text().splitlines()
                if line.startswith("YLREADER_") and "_IMAGE=" in line)}
@@ -172,9 +172,9 @@ def make_config(root, lan, port, origin, tls, net, egress, public):
         pub_name, _ = preflight.exact_origin(pub_origin)
         pub_ip = ipaddress.IPv4Address(pub_name)
         if not pub_ip.is_global or pub_ip.is_multicast or pub_ip.is_reserved:
-            raise SetupError("public Origin requires globally scoped unicast IPv4")
+            raise SetupError("公网 Origin 必须使用全局单播 IPv4")
         if preflight.port_number(host_port) == number or not Path(pub_tls).is_absolute() or Path(tls).resolve() == Path(pub_tls).resolve():
-            raise SetupError("public listener requires a separate port and certificate directory")
+            raise SetupError("公网入口必须使用独立端口和证书目录")
         values.update(YLREADER_V2_PUBLIC_ORIGIN=pub_origin,
                       YLREADER_V2_PUBLIC_HOST_PORT=host_port,
                       YLREADER_V2_PUBLIC_TLS_DIR=pub_tls,
@@ -191,7 +191,7 @@ def make_config(root, lan, port, origin, tls, net, egress, public):
         key = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
     values["YLREADER_HEADER_KEY"] = key
     if not all(SAFE_VALUE.fullmatch(v) for v in values.values()):
-        raise SetupError("configuration value is not in the existing .env grammar")
+        raise SetupError("配置值不符合现有 .env 安全格式")
     return values
 
 
@@ -207,18 +207,18 @@ def local_ca(directory, lan):
     ca.mkdir(mode=0o700)
     tls.mkdir(mode=0o750)
     binary = "/usr/bin/openssl"
-    run_step("Generate private LAN CA", [binary, "req", "-x509", "-newkey", "rsa:3072", "-nodes",
+    run_step("生成私有局域网 CA", [binary, "req", "-x509", "-newkey", "rsa:3072", "-nodes",
         "-days", "3650", "-subj", "/CN=YLReader Private LAN CA",
         "-addext", "basicConstraints=critical,CA:TRUE",
         "-addext", "keyUsage=critical,keyCertSign,cRLSign",
         "-keyout", str(ca/"ca.key"), "-out", str(tls/"ca.pem")])
     csr = ca/"leaf.csr"
-    run_step("Generate LAN certificate key", [binary, "req", "-new", "-newkey", "rsa:2048", "-nodes",
+    run_step("生成局域网证书密钥", [binary, "req", "-new", "-newkey", "rsa:2048", "-nodes",
         "-subj", "/CN=YLReader LAN", "-keyout", str(tls/"key.pem"), "-out", str(csr)])
     ext = ca/"leaf.ext"
     ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
                    f"extendedKeyUsage=serverAuth\nsubjectAltName=IP:{lan},IP:127.0.0.1\n")
-    run_step("Sign LAN certificate", [binary, "x509", "-req", "-in", str(csr),
+    run_step("签发局域网证书", [binary, "x509", "-req", "-in", str(csr),
         "-CA", str(tls/"ca.pem"), "-CAkey", str(ca/"ca.key"),
         "-set_serial", "0x"+secrets.token_hex(16), "-days", "825", "-sha256",
         "-extfile", str(ext), "-out", str(tls/"fullchain.pem")])
@@ -231,101 +231,175 @@ def local_ca(directory, lan):
         path.chmod(0o640)
 
 
+def choose_lan(choices):
+    if not choices:
+        raise SetupError("未检测到合格的活跃 RFC1918 局域网网卡；请检查网卡、IP 与 Docker 网段")
+    if len(choices)==1:
+        return choices[0]
+    for i, address in enumerate(choices,1):
+        print(f"  {i}. {address}")
+    n = ask("请选择局域网 IPv4 编号")
+    if not n.isascii() or not n.isdecimal() or not 1 <= int(n) <= len(choices):
+        raise SetupError("请选择有效的局域网 IPv4 编号")
+    return choices[int(n)-1]
+
+
+def quick_port(lan):
+    if preflight.check_port_available(lan,18443):
+        return "18443"
+    alternative=next((p for p in range(18444,18500) if preflight.check_port_available(lan,p)),None)
+    if alternative is None:
+        raise SetupError("18443–18499 均不可用；请改用高级模式选择端口")
+    print(f"18443 已占用，推荐 {alternative}；请输入端口确认，不自动改端口。")
+    port=ask(f"请输入推荐端口 {alternative} 或其他空闲端口")
+    if not preflight.check_port_available(lan,preflight.port_number(port)):
+        raise SetupError("选定端口不可用，请检查监听端口")
+    return port
+
+
+def doctor(label, fn, guidance):
+    try:
+        result=fn()
+    except (SystemExit,SetupError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+        print("✗ "+label,file=sys.stderr)
+        raise SetupError(guidance) from None
+    print("✓ "+label)
+    return result
+
+
+def occupied_networks(links,routes,nets):
+    docker_subnets=[ipaddress.IPv4Network(i["Subnet"],strict=False) for n in nets
+                    for i in n.get("IPAM",{}).get("Config") or []
+                    if i.get("Subnet") and ":" not in i["Subnet"]]
+    occupied=docker_subnets+[ipaddress.IPv4Network(x["dst"],strict=False) for x in routes
+                              if x.get("dst") not in (None,"default","0.0.0.0/0")]
+    occupied += [ipaddress.IPv4Interface(f"{i['local']}/{i['prefixlen']}").network
+                 for d in links for i in d.get("addr_info",[]) if i.get("local") and ":" not in i["local"]]
+    return docker_subnets,occupied
+
+
 def main():
     os.umask(0o077)
     parser = SetupParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--archive", required=True, type=Path)
     digest = parser.add_mutually_exclusive_group()
-    digest.add_argument("--sha256", help="independently verified ZIP SHA256")
-    digest.add_argument("--checksums", type=Path, help="trusted external SHA256SUMS (outside the extracted package)")
+    digest.add_argument("--sha256", help="独立核验的 ZIP SHA256")
+    digest.add_argument("--checksums", type=Path, help="包外可信 SHA256SUMS")
     parser.add_argument("--project-name", default="ylreader-v2")
     parser.add_argument("--config-dir", type=Path, default=Path("/opt/ylreader-v2-config"))
+    parser.add_argument("--mode", choices=("quick","advanced"))
     a = parser.parse_args()
+    print("YLReader 全新安装 · 装前只读环境体检")
+    if sys.version_info < (3,9):
+        raise SetupError("需要 Python 3.9 或更新版本")
+    print(f"✓ Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
     archive = a.archive.resolve(strict=True)
     if a.checksums is not None:
         sha256 = external_digest(a.checksums, archive, ROOT)
     elif a.sha256 is not None:
         sha256 = a.sha256
     else:
-        sha256 = ask("Trusted external ZIP SHA256 (paste from verified release materials)")
-    preflight.verify_archive(ROOT, archive, sha256)
-    check_new_directory(a.config_dir, ROOT)
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", a.project_name):
-        raise SetupError("invalid project name")
-    # Reuse the exact installer existing-resource gate before creating any config.
-    run_step("Check fresh project ownership", ["/bin/bash","-c",
+        sha256 = ask("请粘贴独立核验的官方 ZIP SHA256")
+    doctor("安装包及可信 SHA256 校验",lambda: preflight.verify_archive(ROOT,archive,sha256),
+           "安装包校验失败，请重新核对官方外层 SHA256SUMS 和完整资产")
+    doctor("新配置目录可用",lambda: check_new_directory(a.config_dir,ROOT),
+           "配置目录已存在或路径不安全；请使用 maintain.sh 或另选 --config-dir")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*",a.project_name):
+        raise SetupError("项目名称无效")
+    doctor("新 Docker 项目无冲突",lambda: run_step("核对新项目资源归属",["/bin/bash","-c",
         'set -euo pipefail; source ./compose-chain.sh; project=$1; fresh_project_guard',
-        "setup-guard", a.project_name])
-    links, routes, nets = preflight.host_inputs(DOCKER, env())
-    docker_subnets = [ipaddress.IPv4Network(i["Subnet"], strict=False) for n in nets
-                      for i in n.get("IPAM",{}).get("Config") or []
-                      if i.get("Subnet") and ":" not in i["Subnet"]]
-    choices = lan_candidates(links,docker_subnets)
-    if not choices:
-        raise SetupError("no qualified LAN IPv4; verify interface and address")
-    lan = ask("LAN IPv4 ("+", ".join(choices)+")", choices[0] if len(choices)==1 else None)
-    if lan not in choices:
-        raise SetupError("select one qualified LAN IPv4")
-    port = ask("LAN HTTPS port", "18443")
-    preflight.port_number(port)
-    origin = "https://"+lan+(":"+port if port!="443" else "")
-    access = ask("Access mode (lan-only or dual)", "lan-only")
-    source = ask("External book sources (enabled or disabled)", "enabled")
-    if access not in ("lan-only","dual") or source not in ("enabled","disabled"):
-        raise SetupError("invalid access/source mode")
-    occupied = docker_subnets + [ipaddress.IPv4Network(x["dst"],strict=False) for x in routes
-                              if x.get("dst") not in (None,"default","0.0.0.0/0")]
-    occupied += [ipaddress.IPv4Interface(f"{i['local']}/{i['prefixlen']}").network
-                 for d in links for i in d.get("addr_info",[]) if i.get("local")]
-    net = checked_net(ask("Private subnet",str(choose_subnet(occupied))),occupied)
-    if net.prefixlen > 28:
-        raise SetupError("private subnet too small for fixed service addresses")
-    egress = str(checked_net(ask("App-only egress subnet",str(choose_subnet(occupied+[net]))),occupied+[net])) if source=="enabled" else None
-    cert = ask("LAN TLS (generate private CA or existing certificate directory: generate/existing)", "generate")
-    if cert == "generate":
-        if os.geteuid()!=0 and 10001 not in os.getgroups() and os.getegid()!=10001:
-            raise SetupError("generated TLS requires administrator or GID 10001; use an existing correctly permissioned certificate directory")
-        tls = str(a.config_dir/"lan-tls")
-        confirm("Generate a private CA; you will independently verify/import its ca.pem on clients, no automatic trust")
-    elif cert == "existing":
-        tls = ask("Existing absolute LAN TLS directory")
-        origin = ask("Existing canonical LAN HTTPS Origin",origin)
+        "setup-guard",a.project_name]),
+        "同名项目已存在或 Docker 不可用；请使用 maintain.sh 或另选 --project-name 与 --config-dir")
+    if not a.mode:
+        print("1. 极速局域网安装（推荐）\n2. 高级自定义安装（端口、子网、证书、双入口及出网设置）")
+        choice=ask("选择模式","1")
+        if choice not in ("1","2"):
+            raise SetupError("请选择 1 或 2")
+        a.mode="quick" if choice=="1" else "advanced"
+    quick=a.mode=="quick"
+    if quick:
+        access,source="lan-only","enabled"
     else:
-        raise SetupError("invalid TLS choice")
-    confirm("I verified LAN routing, Docker direct routing and firewall boundary; private bind alone is not an ACL")
-    public = None
-    if access == "dual":
-        public = (ask("Existing public IPv4 HTTPS Origin"), ask("LAN target port for public forwarding","19443"),
-                  ask("Existing independent public TLS directory"))
-        confirm("I verified separate public TLS and exact isolated forwarding target; setup does not modify router/firewall")
-    values = make_config(ROOT,lan,port,origin,tls,str(net),egress,public)
-    pull = ask("Pull four fixed images via official Docker (first online install: yes; offline with preloaded images: no; choose explicitly)")
-    if pull not in ("yes","no"):
-        raise SetupError("invalid image preparation selection")
-    confirm(f"Fresh install {a.project_name} at {origin}; create {a.config_dir} and start new services only after existing preflight")
+        access=ask("访问模式（lan-only / dual）","lan-only")
+        source=ask("外部书源（enabled / disabled）","enabled")
+        if access not in ("lan-only","dual") or source not in ("enabled","disabled"):
+            raise SetupError("访问或书源模式无效")
+    enabled=source=="enabled"
+    doctor("Docker Engine API "+("≥ 1.48" if enabled else "≥ 1.44"),
+           lambda: preflight.check_daemon_api(DOCKER,env(),enabled),
+           "Docker Engine 不满足要求；出网需 Engine 28.0+ (API 1.48)，关闭出网需 Engine 25.0+ (API 1.44)")
+    doctor("Docker Compose "+("≥ 2.33.1" if enabled else "v2 或更新版本"),
+           lambda: preflight.check_compose_version(DOCKER,env(),enabled),
+           "Compose 版本不合格；出网需 2.33.1+，并必须通过实际渲染检查")
+    doctor("Docker 直连路由安全检查",preflight.direct_routing_guard,
+           "无法确认 Docker 直连路由安全，请检查 daemon 配置与防火墙")
+    links,routes,nets=doctor("宿主机与 Docker 网络盘点",lambda: preflight.host_inputs(DOCKER,env()),
+                            "无法读取本机网络，请检查 Docker 权限与 iproute2")
+    docker_subnets,occupied=occupied_networks(links,routes,nets)
+    lan=choose_lan(lan_candidates(links,docker_subnets))
+    print("✓ 合格局域网 IPv4")
+    port=quick_port(lan) if quick else ask("局域网 HTTPS 端口","18443")
+    preflight.port_number(port)
+    if not quick and not preflight.check_port_available(lan,int(port)):
+        raise SetupError("局域网端口不可用")
+    origin="https://"+lan+(":"+port if port!="443" else "")
+    net=checked_net(str(choose_subnet(occupied)) if quick else ask("私网子网",str(choose_subnet(occupied))),occupied)
+    if net.prefixlen>28:
+        raise SetupError("私网子网过小，无法分配固定服务地址")
+    egress=str(checked_net(str(choose_subnet(occupied+[net])) if quick else ask("App 专用出网子网",str(choose_subnet(occupied+[net]))),occupied+[net])) if enabled else None
+    cert="generate" if quick else ask("局域网 TLS（generate 自动生成 / existing 已有证书）","generate")
+    if cert=="generate":
+        if os.geteuid()!=0 and 10001 not in os.getgroups() and os.getegid()!=10001:
+            raise SetupError("生成证书需管理员或 GID 10001 权限；请改用高级模式提供已有证书")
+        tls=str(a.config_dir/"lan-tls")
+    elif cert=="existing":
+        tls=ask("已有局域网 TLS 绝对目录")
+        origin=ask("已有局域网 HTTPS Origin",origin)
+    else:
+        raise SetupError("证书选项无效")
+    public=None
+    if access=="dual":
+        public=(ask("已有公网 IPv4 HTTPS Origin"),ask("公网转发的局域网目标端口","19443"),
+                ask("独立公网 TLS 绝对目录"))
+    values=make_config(ROOT,lan,port,origin,tls,str(net),egress,public)
+    images=json.loads((ROOT/"IMAGE-IDENTITIES.json").read_text())["images"]
+    ready=doctor("按固定摘要核对本机 linux/amd64 镜像",
+                 lambda: preflight.inspect_loaded_roles(DOCKER,env(),images),
+                 "无法核对镜像，请检查 Docker 权限和固定镜像身份")
+    missing=[role for role in ("app","worker","pg","valkey") if role not in ready]
+    print(f"本地已就绪 {len(ready)}/4，缺失 {len(missing)}/4")
+    plan="全部已就绪（离线不拉取）" if not missing else f"将通过官方 Docker 按固定摘要拉取缺失的 {len(missing)}/4 个镜像"
+    print("\n安装摘要")
+    print(f"模式：{'极速局域网' if quick else '高级自定义'}；项目：{a.project_name}")
+    print(f"局域网访问：{origin}；配置目录：{a.config_dir}；证书目录：{tls}")
+    print(f"私网：{net}；出网：{egress or '关闭'}；书源搜索：{'开启' if enabled else '关闭'}")
+    if public:
+        print(f"公网入口：{public[0]}；转发目标端口：{public[1]}；独立证书目录：{public[2]}")
+        print("请确认独立公网证书和精确转发边界；不会修改路由器或防火墙。")
+    print("镜像："+plan)
+    print("安全确认：私有 IP 绑定不是 ACL；请核对 LAN 路由、Docker 直连路由与防火墙，并在客户端独立核对、手动信任 ca.pem。")
+    confirm("确认执行上述配置并开始安装？")
     a.config_dir.mkdir(mode=0o700)
-    if cert == "generate":
+    if cert=="generate":
         local_ca(a.config_dir,lan)
-    cfg = a.config_dir/".env"
+    cfg=a.config_dir/".env"
     write_config(cfg,values)
     read_config(ROOT,cfg)
-    args = [sys.executable,"-B",str(ROOT/"preflight.py"),"--env-file",str(cfg),
-            "--archive",str(archive),"--sha256",sha256,"--project-name",a.project_name]
-    run_step("Verify generated configuration (no services)",args)
-    if pull == "yes":
-        images = json.loads((ROOT/"IMAGE-IDENTITIES.json").read_text())["images"]
-        for role in ("app","worker","pg","valkey"):
-            run_step("Pull fixed "+role, DOCKER+["pull","--platform","linux/amd64",images[role]["ref"]])
-    run_step("Check loaded fixed image identities",args+["--check-loaded"])
-    run_step("Install using qualified fresh startup chain",
-             ["/bin/bash",str(ROOT/"install-fresh.sh"),a.project_name,str(cfg),str(archive)],
+    args=[sys.executable,"-B",str(ROOT/"preflight.py"),"--env-file",str(cfg),
+          "--archive",str(archive),"--sha256",sha256,"--project-name",a.project_name]
+    run_step("核验生成的配置（不启动服务）",args)
+    for role in missing:
+        run_step("拉取固定镜像 "+role,DOCKER+["pull","--platform","linux/amd64",images[role]["ref"]])
+    run_step("核验四只固定镜像",args+["--check-loaded"])
+    run_step("执行正式全新安装链",["/bin/bash",str(ROOT/"install-fresh.sh"),a.project_name,str(cfg),str(archive)],
              {"YLREADER_INSTALL_SHA256":sha256})
-    run_step("Verify installed App configuration and service status",
-             ["/bin/bash",str(ROOT/"maintain.sh"),a.project_name,str(cfg),"status"])
-    print(f"Ready: {origin}\nInitial login: admin; private seed password is in {cfg} (0600).")
-    if cert=="generate":
-        print(f"Verify and import the LAN CA certificate {Path(tls)/'ca.pem'} on clients before HTTPS login.")
-    print("Read the initial password only in a private local terminal, never in recorded/shared output. Keep configuration and package. See INSTALL.md for maintenance.")
+    run_step("核验服务状态",["/bin/bash",str(ROOT/"maintain.sh"),a.project_name,str(cfg),"status"])
+    print(f"\n安装完成：{origin}\n初始管理员：admin")
+    print(f"密码仅在本机私有终端查看：grep '^YLREADER_SEED_PASSWORD=' {cfg}（0600；不要复制到日志或聊天）")
+    print(f"CA 公共证书：{Path(tls)/'ca.pem'}")
+    print("手机首次访问：1. 安全传输 ca.pem 并核对指纹；2. 按系统要求安装并开启信任；3. 打开访问地址登录。")
+    print(f"维护：bash {ROOT/'maintain.sh'} {a.project_name} {cfg} status|diagnose|recreate-app（任选其一）")
+    print("保留配置与安装包；升级、备份和恢复请参阅 INSTALL.md。")
 
 
 def cli():
@@ -333,21 +407,16 @@ def cli():
         main()
         return 0
     except SetupError as exc:
-        print("REFUSE: " + str(exc), file=sys.stderr)
+        print("安装停止："+str(exc),file=sys.stderr)
     except SystemExit as exc:
-        if isinstance(exc.code, int) or exc.code is None:
+        if isinstance(exc.code,int) or exc.code is None:
             return exc.code or 0
-        # preflight may include an untrusted ZIP member name in its error.
-        if exc.code == "REFUSE: archive SHA256 mismatch":
-            print(exc.code, file=sys.stderr)
-        else:
-            print("REFUSE: archive/package or input verification failed", file=sys.stderr)
-    except (EOFError, KeyboardInterrupt, OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError):
-        # Do not echo untrusted inputs, credentials or subprocess output.
-        pass
-    print("Setup stopped; no automatic cleanup or retry. If configuration exists, preserve it and follow INSTALL.md.",file=sys.stderr)
+        print("安装停止：包、配置或网络校验未通过；请核对 INSTALL.md。",file=sys.stderr)
+    except (EOFError,KeyboardInterrupt,OSError,ValueError,KeyError,zipfile.BadZipFile,subprocess.SubprocessError):
+        print("安装停止：输入、权限或本地环境不符合要求；请核对 INSTALL.md。",file=sys.stderr)
+    print("不会自动清理或重试；如已生成配置，请保留并按文档排查。",file=sys.stderr)
     return 1
 
 
-if __name__ == "__main__":
+if __name__=="__main__":
     sys.exit(cli())
