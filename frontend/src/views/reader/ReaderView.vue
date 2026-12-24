@@ -420,9 +420,6 @@ function jumpOnlyMatch(event: KeyboardEvent) {
   const entry = entries.value.find(row => typeof row.id === 'number' && !row.disabled)
   if (entry && typeof entry.id === 'number') { event.preventDefault(); void changeChapter(entry.id) }
 }
-const immersiveProgressText = computed(() => directoryComplete.value && currentDirectoryPosition.value && readableChapterCount.value > 0
-  ? `第 ${currentDirectoryPosition.value.number}/${readableChapterCount.value} 章 · ${scrollPercent.value}%`
-  : `第 ${index.value + 1} 章 · ${scrollPercent.value}%`)
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
 const status = computed(() => conflict.value ? '进度有冲突' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
 class NewerReadingCheckpoint extends Error {}
@@ -858,15 +855,12 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
         </div>
         <RouterLink to="/bookshelf">返回书架</RouterLink>
       </div>
-      <article ref="article" v-show="!loading && !error && (!recovery || content)" class="reader-article"><span class="reader-kicker">{{ offline ? '离线缓存' : '正文' }} · 第 {{ index + 1 }} 章<template v-if="content?.is_overridden"> · 已单章换源</template></span><h1>{{ title }}</h1><div ref="body" class="chapter-body"><p v-for="(para, i) in paragraphs" :key="i + ':' + para.start" class="chapter-paragraph" :data-start="para.start">{{ para.text }}</p></div><p class="chapter-end">本章完</p>
-        <nav v-if="content" class="chapter-end-nav" aria-label="章末翻章">
-          <button type="button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.prev_chapter_index == null" @click.stop="changeChapter(content!.prev_chapter_index!)">上一章</button>
-          <button type="button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.next_chapter_index == null" @click.stop="changeChapter(content!.next_chapter_index!)">下一章</button>
-          <span v-if="content.next_chapter_index == null">已是最后一章</span>
-        </nav></article>
+      <article ref="article" v-show="!loading && !error && (!recovery || content)" class="reader-article"><span class="reader-kicker">{{ offline ? '离线缓存' : '正文' }} · 第 {{ index + 1 }} 章<template v-if="content?.is_overridden"> · 已单章换源</template></span><h1>{{ title }}</h1><div ref="body" class="chapter-body"><p v-for="(para, i) in paragraphs" :key="i + ':' + para.start" class="chapter-paragraph" :data-start="para.start">{{ para.text }}</p></div><p v-if="content" class="chapter-end">本章完<template v-if="content.next_chapter_index == null"> · 已是最后一章</template></p></article>
     </section>
-    <p v-if="immersive" class="reader-chapter-mark" aria-hidden="true">{{ title }}</p>
-    <p v-if="immersive && chapterProgressVisible" class="reader-immersive-progress" aria-hidden="true">{{ immersiveProgressText }}</p>
+    <p v-if="immersive" class="reader-chapter-mark" aria-hidden="true">
+      <span class="reader-chapter-mark-title">{{ title }}</span>
+      <span v-if="chapterProgressVisible" class="reader-chapter-mark-percent">· {{ scrollPercent }}%</span>
+    </p>
     <section v-if="settingsOpen && !immersive" id="reader-settings" class="reader-settings" aria-label="阅读设置">
       <div class="reader-settings-head"><h2>阅读设置</h2><button ref="settingsClose" type="button" @click="toggleSettings(false)">完成</button></div>
       <div class="reader-settings-scroll"><div class="reader-settings-grid">
@@ -1009,9 +1003,9 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 .reader-utility { display: none; }
 .reader-theme-picker { display: inline-flex; align-items: center; gap: 6px; }
 .reader-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.reader-chapter-mark, .reader-immersive-progress { position: fixed; top: max(10px, env(safe-area-inset-top)); z-index: 15; max-width: calc((100vw - max(14px, env(safe-area-inset-left)) - max(14px, env(safe-area-inset-right)) - 12px) / 2); margin: 0; padding: 2px 0; font-size: 12px; color: var(--reader-ink); opacity: .38; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reader-chapter-mark { left: max(14px, env(safe-area-inset-left)); letter-spacing: 1px; }
-.reader-immersive-progress { right: max(14px, env(safe-area-inset-right)); }
+.reader-chapter-mark { position: fixed; top: max(10px, env(safe-area-inset-top)); left: max(14px, env(safe-area-inset-left)); z-index: 15; display: inline-flex; align-items: baseline; gap: 4px; max-width: calc(100vw - max(14px, env(safe-area-inset-left)) - max(14px, env(safe-area-inset-right))); margin: 0; padding: 2px 0; font-size: 12px; letter-spacing: 1px; color: var(--reader-ink); opacity: .38; pointer-events: none; }
+.reader-chapter-mark-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reader-chapter-mark-percent { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .reader-settings { display: flex; flex-direction: column; max-block-size: min(60dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(12px, env(safe-area-inset-top)))); overflow: hidden; border: 1px solid #8884; border-radius: 16px 16px 0 0; background: var(--reader-bg); font-size: 14px; }
 .reader-settings-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; padding: 6px max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left)); border-bottom: 1px solid #8882; }
 .reader-settings-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
@@ -1050,9 +1044,6 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   .reader-article { padding-top: calc(104px + env(safe-area-inset-top)); }
   .reader-messages { top: calc(104px + env(safe-area-inset-top)); }
 }
-.chapter-end-nav { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px; padding: 0 0 40px; }
-.chapter-end-nav button { min-height: 44px; min-width: 44px; }
-.chapter-end-nav span { color: var(--reader-muted); font-size: 12px; }
 @media (max-width: 650px) {
   .reader-header-actions { gap: 4px; max-width: 100%; min-width: 0; flex-wrap: wrap; }
   .reader-header-actions button { padding-inline: 5px; }
