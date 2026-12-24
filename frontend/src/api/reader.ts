@@ -33,8 +33,10 @@ export const api = {
     request<Model<'SourcePage'>>(`/sources?page=${page}&page_size=100&q=${id(q)}${options?.enabled === undefined ? '' : '&enabled=' + options.enabled}`, { signal: options?.signal }),
   importSources: (data: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite' = 'skip') => request<Model<'ImportResult'>>('/sources/import', { method: 'POST', ...jsonBody({ format: 'legado_json', data, dry_run, conflict_mode }) }),
   importSourcesFromUrl: (url: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite' = 'skip') => request<Model<'ImportResult'>>('/sources/import-url', { method: 'POST', ...jsonBody({ url, dry_run, conflict_mode }) }),
-  search: (keyword: string, signal?: AbortSignal, onGroup?: (group: Model<'SearchGroup'>) => void, onProbe?: (searched: number) => void) => {
-    const path = '/search?keyword=' + id(keyword) + (onGroup && onProbe ? '&scan=true' : '')
+  search: (keyword: string, signal?: AbortSignal, onGroup?: (group: Model<'SearchGroup'>) => void, onProbe?: (searched: number) => void, sourceIds?: readonly string[]) => {
+    const dedup = [...new Set((sourceIds ?? []).map(value => value.trim()).filter(Boolean))]
+    if (dedup.length > 200) throw new RangeError('Too many explicit search sources')
+    const path = '/search?keyword=' + id(keyword) + (onGroup && onProbe ? '&scan=true' : '') + (dedup.length ? '&source_ids=' + dedup.map(id).join(',') : '')
     return onGroup ? requestSearchStream(path, signal, onGroup, onProbe) : request<Model<'SearchResponse'>>(path, { signal })
   },
   addBook: (book: Model<'SearchBook'>) => request<Model<'Book'>>('/books', { method: 'POST', ...jsonBody({ source_id: book.source_id, book_url: book.book_url, name: book.name, author: book.author ?? '', cover_url: book.cover_url ?? null }) }),
