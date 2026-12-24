@@ -2,25 +2,28 @@
 
 YLReader V2 是自托管的私人书房，支持本地 EPUB/TXT、受控在线书源搜索、多账号隔离、书架、阅读进度、书签和移动端阅读。服务由 Go App、Vue 3/TypeScript/PWA、PostgreSQL、Valkey 和两个无网络 Worker 组成。
 
-## v2.0.0-rc.5 · 轻量、阅读体验与稳定性预发行版
+## v2.0.0-rc.6 · 搜书、阅读与极速中文安装预发行
 
-[下载 RC.5 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.5)：`YLReader-v2.0.0-rc.5-linux-amd64-install.zip`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`SHA256SUMS`。非 latest Pre-release，不是 GA；使用独立实测通过的新 App、Worker 固定摘要；PG 16.16 与 Valkey 8.1.13 不变。
+[下载 RC.6 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.6)：`YLReader-v2.0.0-rc.6-linux-amd64-install.zip`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`ylreader-install.py`、`SHA256SUMS`。非 latest Pre-release，NOT_GA_READY。App/Worker 验收 OCI 直接晋升，PG 16.16 和 Valkey 8.1.13 固定，四 Go 二进制与 RC.5 逐字节一致。
 
-向导默认局域网 HTTPS、App 专用书源出网，自动生成独立配置，可生成 LAN 私有 CA。可显式选择已有公网 IPv4 + 端口转发双入口；不自动修改路由器。五常驻容器自动重启，PG/Valkey 私网、双 Worker 无网络。
+### 全新安装 · 中文极速向导
 
-### 下一版本安装体验（本地候选，尚未发布）
-
-新版候选默认 LAN HTTPS、App 专用书源出网，新增中文装前体检及单文件引导。**只有同一正式发布页提供五件资产时**才使用新入口；目前 RC.5 的四件公开资产保持原样，仍按下方旧方式安装。
-
-Linux/amd64；默认出网需 Docker Engine ≥ 28.0（API ≥ 1.48）与 Compose ≥ 2.33.1；关闭出网至少 Engine ≥ 25.0（API ≥ 1.44），Compose 必须实际保留探活字段。需 Python 3、Bash、OpenSSL 与可信管理员 Docker 权限。将 ZIP、IMAGE-IDENTITIES.json、RELEASE-NOTES.md、SHA256SUMS、ylreader-install.py 下载至同一新目录，先独立核对官方外层清单来源及摘要，再执行：
+Linux/amd64，默认 App 书源出网需 Docker Engine ≥ 28.0（API ≥ 1.48）及 Compose ≥ 2.33.1；关闭出网至少 Engine ≥ 25.0（API ≥ 1.44）、Compose v2+，均须实际满足原渲染门禁。Python 3、Bash、OpenSSL、iproute2 与可信管理员 Docker 权限（root 或自行 sudo -i）。下载五件同版本资产到新目录，先独立核对官方外层 SHA256SUMS 来源与摘要，再执行：
 
 ```bash
+set -e
 cd /opt/ylreader-v2-download
 sha256sum -c SHA256SUMS
 python3 -B ylreader-install.py
 ```
 
-单个合格 LAN IP 自动选中；多网卡或端口冲突须明确选择。核对摘要后输入 y/yes 开始，不确认不生成配置或拉取镜像。引导器免 unzip，仅安全解包并委托原安装向导；取消后已解包目录仍保留。已有实例请使用对应维护与备份恢复流程，禁止覆盖；真实 LXC、WAN、Safari 及新版真实新装仍未验证。
+默认 LAN HTTPS 和 App 专用出网，自动准备配置、私有 CA、无冲突网段；多地址/端口冲突需明确选择。最终输入 y/yes 开始，仅拉缺失固定镜像，取消不创建配置、不拉镜像或启动服务（保留已解包目录）。免 unzip；高级模式支持现有证书、独立公网 IPv4+端口转发及关闭出网，不自动修改路由器。客户端独立核对并手动信任 ca.pem，使用中文信息卡片的地址、admin 和私有终端初始密码查看命令登录。不要分享密码或关闭证书验证。
+
+RC.6 新增读屏分区、段落间距、沉浸进度及唯一页尾导航，书源失效过滤、书架与设置体验、搜索排序/历史/选源、LXC 网卡识别及只读自检。五常驻容器自动重启，PG/Valkey 私网、双 Worker 无网络。真实 RC.6 新装、真实 LXC/iPhone/Safari、真实书源、WAN、冷启动与通用升级均 NOT_RUN，不以历史测试冒称通过。已有实例按对应版本备份及独立恢复后切换；不覆盖已有配置或裸 compose up。详见包内 INSTALL.md 与 RELEASE-NOTES.md。
+
+## 历史预发行版：v2.0.0-rc.5
+
+[下载 RC.5 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.5)：`YLReader-v2.0.0-rc.5-linux-amd64-install.zip`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`SHA256SUMS`。原四资产不变，没有单文件引导器，按 RC.5 包内 INSTALL.md/原 setup.py 安装。
 
 ### 全新安装 · 三步
 
