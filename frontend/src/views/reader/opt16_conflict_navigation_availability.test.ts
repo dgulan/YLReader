@@ -16,7 +16,7 @@ const rows: Model<'Chapter'>[] = ['开头', '中段', '结尾'].map((title, at) 
   is_volume: false, is_overridden: false, word_count: 8, url: 'https://conflict.fixture.invalid/' + at,
 }))
 
-async function open(conflicted: boolean, holdNext?: Promise<void>) {
+async function open(conflicted: boolean, holdNext?: Promise<void>, failNext = false) {
   for (const name of ['showModal', 'close'] as const) {
     if (!HTMLDialogElement.prototype[name]) Object.defineProperty(HTMLDialogElement.prototype, name, {
       configurable: true, value(this: HTMLDialogElement) { this.open = name === 'showModal' },
@@ -38,6 +38,7 @@ async function open(conflicted: boolean, holdNext?: Promise<void>) {
   vi.spyOn(api, 'progress').mockResolvedValue(remote)
   vi.spyOn(api, 'content').mockImplementation(async (_, index) => {
     if (index === 2 && holdNext) await holdNext
+    if (index === 2 && failNext) throw new Error("synthetic chapter unavailable")
     return { chapter: rows[index]!, content: rows[index]!.title, cached: false, word_count: 2, source_id: source, is_overridden: false,
     prev_chapter_index: index > 0 ? index - 1 : undefined,
     next_chapter_index: index < 2 ? index + 1 : undefined,
@@ -94,7 +95,7 @@ function keydown(key: string, init: KeyboardEventInit = {}, target: EventTarget 
   target.dispatchEvent(event)
   return event
 }
-it('keyboard chapter navigation and chapter-end buttons use real chapter transitions', async () => {
+it('keyboard and sole footer navigation use real chapter transitions', async () => {
   // jsdom does not implement Range layout; match the existing reader appearance fixture.
   if (!Range.prototype.getBoundingClientRect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
     configurable: true, value: () => new DOMRect(0, 100, 1, 1),
@@ -102,13 +103,14 @@ it('keyboard chapter navigation and chapter-end buttons use real chapter transit
   const { host, apiSave } = await open(false)
   apiSave.mockImplementation(async (_, data, version) => ({ book_id: id, chapter_index: data.chapter_index,
     char_offset: data.char_offset ?? 0, chapter_ratio: data.chapter_ratio ?? 0, version: version + 1 }))
-  const nav = host.querySelector<HTMLElement>('.chapter-end-nav')!
-  expect(nav.getAttribute('aria-label')).toBe('章末翻章')
+  const nav = host.querySelector<HTMLElement>('.reader-footer')!
+  expect(host.querySelector('.chapter-end-nav')).toBeNull()
+  expect(nav.querySelectorAll('button')).toHaveLength(2)
   expect(keydown('ArrowRight').defaultPrevented).toBe(true)
   await vi.waitFor(() => expect(host.querySelector('.chapter-body')?.textContent).toBe('结尾'))
   await vi.waitFor(() => expect(nav.querySelectorAll('button')[0]!.disabled).toBe(false))
   expect(nav.querySelectorAll('button')[1]!.disabled).toBe(true)
-  expect(nav.textContent).toContain('已是最后一章')
+  expect(host.querySelector('.chapter-end')?.textContent).toBe('本章完 · 已是最后一章')
   expect(keydown('ArrowRight').defaultPrevented).toBe(false)
   nav.querySelectorAll('button')[0]!.click()
   await vi.waitFor(() => expect(host.querySelector('.chapter-body')?.textContent).toBe('中段'))
@@ -116,6 +118,8 @@ it('keyboard chapter navigation and chapter-end buttons use real chapter transit
   expect(host.querySelector('.reader-header')?.getAttribute('style') ?? '').not.toContain('display: none')
   expect(keydown('ArrowLeft').defaultPrevented).toBe(true)
   await vi.waitFor(() => expect(host.querySelector('.chapter-body')?.textContent).toBe('开头'))
+  await vi.waitFor(() => expect([...nav.querySelectorAll('button')].map(b => b.disabled)).toEqual([true, false]))
+  expect(host.querySelector('.chapter-end')?.textContent).toBe('本章完')
 })
 it('scrolls within the chapter, avoids controls, modifiers and open dialogs', async () => {
   const { host } = await open(false)
@@ -144,9 +148,10 @@ it('scrolls within the chapter, avoids controls, modifiers and open dialogs', as
   expect(scrollBy).toHaveBeenCalledTimes(2)
   expect(host.querySelector('.chapter-body')?.textContent).toBe('中段')
 })
-it('declines keyboard and chapter-end navigation in progress conflict', async () => {
+it('declines keyboard and sole footer navigation in progress conflict', async () => {
   const { host, apiSave } = await open(true)
-  expect([...host.querySelectorAll<HTMLButtonElement>('.chapter-end-nav button')].map(b => b.disabled)).toEqual([true, true])
+  expect(host.querySelector('.chapter-end-nav')).toBeNull()
+  expect([...host.querySelectorAll<HTMLButtonElement>('.reader-nav-button')].map(b => b.disabled)).toEqual([true, true])
   expect(keydown('ArrowRight').defaultPrevented).toBe(false)
   expect(keydown(' ').defaultPrevented).toBe(false)
   expect(apiSave).not.toHaveBeenCalled()
@@ -218,7 +223,7 @@ it('does not jump on Enter to a unique directory match while conflict is unresol
 function tapFixture(host: HTMLElement) {
   const viewport = host.querySelector<HTMLElement>('.reader-viewport')!
   const scrollBy = vi.fn()
-  Object.defineProperties(viewport, { clientHeight: { value: 1000 }, scrollHeight: { value: 2000 }, scrollBy: { value: scrollBy } })
+  Object.defineProperties(viewport, { clientHeight: { value: 1000 }, scrollHeight: { value: 2000, configurable: true }, scrollBy: { value: scrollBy } })
   vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 375, 1000))
   const tap = async (x: number, y: number, target: Element = viewport) => {
     target.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y }))
@@ -305,16 +310,85 @@ it('ignores a tap while loading and the trailing synthetic click after a complet
   await tap(180, 900); expect(scrollBy).toHaveBeenCalledWith({ top: 850, behavior: 'auto' })
 })
 
-it('shows an inert immersive chapter fraction and updates it on scroll', async () => {
+it('shows one inert title and inline percentage, and reveals the sole footer only at the bottom', async () => {
   const { host } = await open(false)
   const { viewport, tap } = tapFixture(host)
-  expect(host.querySelector('.reader-immersive-progress')).toBeNull()
-  viewport.scrollTop = 500; viewport.dispatchEvent(new Event('scroll'))
+  const footer = host.querySelector<HTMLElement>('.reader-footer')!
+  const mark = () => host.querySelector<HTMLElement>('.reader-chapter-mark')
+  const percent = () => mark()?.querySelector('.reader-chapter-mark-percent')?.textContent
+  async function scrollTo(top: number) {
+    viewport.scrollTop = top; viewport.dispatchEvent(new Event('scroll')); await nextTick()
+  }
+  expect(mark()).toBeNull()
+  await scrollTo(500)
   await tap(180, 500)
-  const badge = host.querySelector('.reader-immersive-progress')!
-  expect(badge.getAttribute('aria-hidden')).toBe('true')
-  expect(badge.textContent).toBe('第 2/3 章 · 50%')
+  expect(mark()?.getAttribute('aria-hidden')).toBe('true')
+  expect(mark()?.querySelector('.reader-chapter-mark-title')?.textContent).toBe('中段')
+  expect(percent()).toBe('· 50%')
+  expect(host.querySelector('.reader-immersive-progress')).toBeNull()
+  expect(host.querySelector('.chapter-end-nav')).toBeNull()
+  expect(footer.style.display).toBe('none')
+  await scrollTo(976)
+  expect(footer.style.display).not.toBe('none')
+  await scrollTo(1000)
+  expect(percent()).toBe('· 100%')
+  expect(footer.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow')).toBe('100')
+  await scrollTo(900)
+  expect(footer.style.display).toBe('none')
+  await tap(180, 500)
+  expect(mark()).toBeNull()
+  expect(footer.style.display).not.toBe('none')
+})
+
+it.each(['long', 'short', 'error'])('auto-shown footer navigates safely, hides during loading and resets for %s', async mode => {
+  if (!Range.prototype.getBoundingClientRect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+    configurable: true, value: () => new DOMRect(0, 100, 1, 1),
+  })
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  const { host, apiSave } = await open(false, hold, mode === 'error')
+  apiSave.mockImplementation(async (_, data, version) => ({ book_id: id, chapter_index: data.chapter_index,
+    char_offset: data.char_offset ?? 0, chapter_ratio: data.chapter_ratio ?? 0, version: version + 1 }))
+  const { viewport, tap, settings } = tapFixture(host)
+  const footer = host.querySelector<HTMLElement>('.reader-footer')!
+  const buttons = () => [...footer.querySelectorAll<HTMLButtonElement>('button')]
+  const percent = () => host.querySelector('.reader-chapter-mark-percent')
+  let scrollHeight = 2000
+  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => scrollHeight })
+  await tap(180, 500)
   viewport.scrollTop = 1000; viewport.dispatchEvent(new Event('scroll')); await nextTick()
-  expect(badge.textContent).toBe('第 2/3 章 · 100%')
-  await tap(180, 500); expect(host.querySelector('.reader-immersive-progress')).toBeNull()
+  expect(footer.style.display).not.toBe('none')
+  expect(buttons().map(b => b.disabled)).toEqual([false, false])
+  buttons()[1]!.click()
+  try {
+    await vi.waitFor(() => expect(viewport.getAttribute('aria-busy')).toBe('true'))
+    expect(footer.style.display).toBe('none')
+    expect(percent()).toBeNull()
+    expect(buttons().map(b => b.disabled)).toEqual([true, true])
+    if (mode === 'short') scrollHeight = 1000 // geometry of the incoming short chapter, before restore
+  } finally { release() }
+  await vi.waitFor(() => expect(viewport.getAttribute('aria-busy')).toBe('false'))
+  if (mode === 'error') {
+    expect(host.querySelector('.reader-state[role=alert]')).not.toBeNull()
+    expect(percent()).toBeNull()
+    expect(footer.style.display).toBe('none')
+    return
+  }
+  await vi.waitFor(() => expect(host.querySelector('.chapter-body')?.textContent).toBe('结尾'))
+  expect(viewport.scrollTop).toBe(0)
+  expect(host.querySelector('.chapter-end')?.textContent).toBe('本章完 · 已是最后一章')
+  if (mode === 'long') {
+    expect(footer.style.display).toBe('none')
+    expect(percent()?.textContent).toBe('· 0%')
+    scrollHeight = 1000
+    viewport.dispatchEvent(new Event('scroll')); await nextTick()
+  } // Short incoming content shows the footer immediately, without a scroll event.
+  expect(footer.style.display).not.toBe('none')
+  expect(percent()?.textContent).toBe('· 100%')
+  expect(buttons().map(b => b.disabled)).toEqual([false, true])
+  buttons()[0]!.click()
+  await vi.waitFor(() => expect(host.querySelector('.chapter-body')?.textContent).toBe('中段'))
+  await vi.waitFor(() => expect(settings.disabled).toBe(false))
+  expect(footer.style.display).not.toBe('none')
+  expect(buttons().map(b => b.disabled)).toEqual([false, false])
 })

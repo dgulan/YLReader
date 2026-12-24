@@ -211,6 +211,7 @@ watch(sourceId, () => {
 .json-format { min-height: var(--settings-control); margin: 0; border: 1px solid #8885; border-radius: 6px; background: transparent; color: inherit; padding: 6px 12px; cursor: pointer; }
 .json-format:disabled { opacity: .45; cursor: default; }
 .editor-actions { gap: 8px; }
+.button-row :deep(.el-button + .el-button) { margin-left: 0; }
 .debug-rule-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%; min-width: 0; }
 .debug-rule-row :deep(.el-input) { flex: 1 1 180px; min-width: 0; }
 .debug-rule-row button { margin: 0; flex-shrink: 0; }

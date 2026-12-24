@@ -476,10 +476,12 @@ it('applies paragraph gap and indentation, preserves the reading anchor and pers
   await vi.waitFor(() => expect(setting('点击翻屏 左右')?.getAttribute('aria-pressed')).toBe('true'))
 })
 
-it('uses the chapter-index fallback without a false partial-directory total in immersion', async () => {
+it('shows the actual chapter title and percentage without a false partial-directory total in immersion', async () => {
   await setup({ initial: pos(10, 0, 3), reportedTotal: 20 })
   await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
   const viewport = host!.querySelector<HTMLElement>('.reader-viewport')!
   viewport.click()
-  await vi.waitFor(() => expect(host!.querySelector('.reader-immersive-progress')?.textContent).toBe('第 11 章 · 100%'))
+  await vi.waitFor(() => expect(host!.querySelector('.reader-chapter-mark-title')?.textContent).toBe('可读目录条目 10'))
+  expect(host!.querySelector('.reader-chapter-mark-percent')?.textContent).toBe('· 100%')
+  expect(host!.querySelector('.reader-immersive-progress')).toBeNull()
 })
