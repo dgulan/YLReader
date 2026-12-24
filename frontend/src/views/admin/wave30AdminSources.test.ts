@@ -484,3 +484,100 @@ it('refuses batch actions until an existing single toggle or delete finishes', a
   await settle()
   expect(update).toHaveBeenCalledTimes(1)
 })
+
+describe('SOURCE-UX-01 current-page groups and failure governance', () => {
+  const select = (label: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
+  const change = async (label: string, value: string) => {
+    const el = select(label)
+    el.value = value
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+  }
+  const names = () => [...host.querySelectorAll('.source-name')].map(el => el.textContent?.trim())
+  const rows = () => [
+    makeSource('a', { book_source_group: 'A', failure_count: 2, weight: 10, version: 7 }),
+    makeSource('b', { book_source_group: 'A', failure_count: 5, weight: 1, enabled: false }),
+    makeSource('c', { book_source_group: 'B', failure_count: 5, weight: 10 }),
+    makeSource('d', { book_source_group: 'A', weight: 7 }),
+    makeSource('local', { book_source_group: 'A', failure_count: 9, book_source_type: 3 }),
+    makeSource('blank', { book_source_group: '  ' }),
+    makeSource('literal', { book_source_group: '未分组' }),
+  ]
+  it('distinguishes ungrouped from literal name, narrows selection, and resets a vanished group after page/refresh', async () => {
+    const items = rows()
+    const { sourcesSpy } = await mountAdmin(items, 150)
+    expect([...select('当前页书源分组').options].map(o => o.value)).toEqual(['all','group:A','group:B','ungrouped','group:未分组'])
+    buttonByText('多选')!.click(); await nextTick()
+    buttonByText('全选本页')!.click(); await nextTick()
+    await change('当前页书源分组','ungrouped')
+    expect(names()).toEqual(['书源 blank'])
+    expect(host.querySelector('.selection-summary')?.textContent).toContain('已选 1')
+    await change('当前页书源分组','group:未分组')
+    expect(names()).toEqual(['书源 literal'])
+    expect(host.querySelector('.selection-summary')?.textContent).toContain('已选 0')
+    sourcesSpy.mockResolvedValueOnce({items:[items[2]!],total:150,page:2,page_size:100})
+    host.querySelector<HTMLButtonElement>('#sources-next-page')!.click()
+    await vi.waitFor(() => expect(names()).toEqual(['书源 c']))
+    expect(select('当前页书源分组').value).toBe('all')
+    await change('当前页书源分组','group:B')
+    sourcesSpy.mockResolvedValueOnce({items:[items[0]!],total:150,page:2,page_size:100})
+    buttonByText('刷新')!.click()
+    await vi.waitFor(() => expect(names()).toEqual(['书源 a']))
+    expect(select('当前页书源分组').value).toBe('all')
+  })
+  it('shows failure badges only for nonbuiltin failures and sorts/filters the loaded page without requests', async () => {
+    const {sourcesSpy} = await mountAdmin(rows(),150)
+    expect([...host.querySelectorAll('.source-failures')].map(el=>el.textContent?.trim())).toEqual(['失败 2 次','失败 5 次','失败 5 次'])
+    await change('当前页书源排序','failures_desc')
+    expect(names()).toEqual(['书源 b','书源 c','书源 a','书源 d','书源 local','书源 blank','书源 literal'])
+    await change('当前页失败筛选','repeated')
+    expect(names()).toEqual(['书源 b','书源 c'])
+    await change('当前页书源排序','weight_desc')
+    expect(names()).toEqual(['书源 c','书源 b'])
+    await change('当前页书源状态','enabled')
+    expect(names()).toEqual(['书源 c'])
+    expect(sourcesSpy).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('150 个')
+  })
+  it('selects exactly enabled visible failed sources, makes no writes until explicit batch disable, and uses version guards', async () => {
+    const items=rows()
+    const update=vi.spyOn(api,'updateSource').mockResolvedValue({...items[0]!,enabled:false,version:8})
+    const del=vi.spyOn(api,'deleteSource')
+    const {sourcesSpy}=await mountAdmin(items)
+    await change('当前页书源分组','group:A')
+    await change('当前页失败筛选','repeated')
+    expect(buttonByText('选中本页失败源')!.disabled).toBe(true)
+    await change('当前页失败筛选','failing')
+    buttonByText('选中本页失败源')!.click(); await nextTick()
+    expect(host.querySelector('.selection-summary')?.textContent).toContain('已选 1 / 本页可选 2')
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="选择 书源 a"]')?.checked).toBe(true)
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="选择 书源 b"]')?.checked).toBe(false)
+    expect(update).not.toHaveBeenCalled(); expect(del).not.toHaveBeenCalled()
+    sourcesSpy.mockResolvedValue({items:[{...items[0]!,enabled:false,version:8}, ...items.slice(1)],total:items.length,page:1,page_size:100})
+    buttonByText('批量禁用')!.click()
+    await vi.waitFor(() => expect(host.textContent).toContain('已禁用 1 个'))
+    expect(update.mock.calls).toEqual([['a',{enabled:false,version:7}]])
+    expect(del).not.toHaveBeenCalled()
+    expect(buttonByText('选中本页失败源')!.disabled).toBe(true)
+  })
+  it('resets all page preferences and selection on account change and logout', async () => {
+    const {sourcesSpy}=await mountAdmin(rows())
+    await change('当前页书源分组','group:A')
+    await change('当前页失败筛选','failing')
+    await change('当前页书源状态','enabled')
+    await change('当前页书源排序','weight_desc')
+    buttonByText('选中本页失败源')!.click(); await nextTick()
+    expect(host.querySelector('.selection-summary')?.textContent).toContain('已选 1')
+    const replacement = makeSource('replacement')
+    sourcesSpy.mockResolvedValue({items:[replacement],total:1,page:1,page_size:100})
+    login('owner-b')
+    await vi.waitFor(() => expect(names()).toEqual(['书源 replacement']))
+    expect(['当前页书源分组','当前页失败筛选','当前页书源状态','当前页书源排序'].map(l=>select(l).value)).toEqual(['all','all','all','default'])
+    expect(host.querySelector('.selection-summary')).toBeNull()
+    await change('当前页失败筛选','failing')
+    setSession(null); await nextTick()
+    expect(select('当前页失败筛选').value).toBe('all')
+    expect(names()).toEqual([])
+    expect(buttonByText('选中本页失败源')!.disabled).toBe(true)
+  })
+})

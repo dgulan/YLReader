@@ -6,7 +6,11 @@ import { useRouter } from 'vue-router'
 import { api } from '@/api/reader'
 import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import { useSourceImport } from './sourceImport'
-import { buildSourceCreate, deleteSelectedSources, exportSourcesBundle } from './sourceManage'
+import {
+  buildSourceCreate, deleteSelectedSources, exportSourcesBundle, sourcePageGroups,
+  sourceFailureCount, filterSourcePage, enabledFailedSourceIds,
+  type SourceStatusFilter, type SourceFailureFilter, type SourcePageSort,
+} from './sourceManage'
 const router = useRouter()
 const sources = ref<Model<'SourcePage'>>(), page = ref(1)
 const { text, sourceUrl, fileLabel, dryRun, result, busy, error, canPreview, canPreviewUrl, canCommitText, canCommitUrl, readFile, importText, importUrl } = useSourceImport(load, async report => {
@@ -24,10 +28,16 @@ const creating = ref(false), exporting = ref(false), showCreate = ref(false), ma
 const draft = reactive({ url: '', name: '', group: '默认', type: 0, enabled: true, enabledExplore: true, weight: 0, rules: '{}', header: '{}' })
 const filterText = ref(''), filter = ref(''), selecting = ref(false), deleting = ref(false), loading = ref(false)
 const selected = ref<string[]>([]), toggling = reactive(new Set<string>())
-const statusFilter = ref<'all' | 'enabled' | 'disabled'>('all'), batchUpdating = ref(false)
+const statusFilter = ref<SourceStatusFilter>('all'), batchUpdating = ref(false)
+const groupFilter = ref('all'), failureFilter = ref<SourceFailureFilter>('all'), pageSort = ref<SourcePageSort>('default')
 const bulkStatus = ref(''), bulkError = ref('')
-const visibleSources = computed(() => (sources.value?.items ?? []).filter(source =>
-  statusFilter.value === 'all' || (source.book_source_type !== 3 && source.enabled === (statusFilter.value === 'enabled'))))
+const groupOptions = computed(() => sourcePageGroups(sources.value?.items ?? []))
+watch(groupOptions, groups => {
+  if (groupFilter.value !== 'all' && !groups.some(group => group.value === groupFilter.value)) groupFilter.value = 'all'
+}, { flush: 'sync' })
+const visibleSources = computed(() => filterSourcePage(
+  sources.value?.items ?? [], statusFilter.value, groupFilter.value, failureFilter.value, pageSort.value))
+const failedSelectionIds = computed(() => enabledFailedSourceIds(visibleSources.value))
 const selectable = computed(() => visibleSources.value.filter(source => source.book_source_type !== 3))
 watch(selectable, rows => {
   const visible = new Set(rows.map(source => source.id))
@@ -58,6 +68,9 @@ function onSessionChanged() {
   activeUpdateGen++
   batchUpdating.value = false
   statusFilter.value = 'all'
+  groupFilter.value = 'all'
+  failureFilter.value = 'all'
+  pageSort.value = 'default'
   sources.value = undefined
   loadedSessionGen = -1
   loading.value = false
@@ -133,6 +146,12 @@ function setSelected(id: string, checked: boolean) {
   selected.value = checked ? [...new Set([...selected.value, id])] : selected.value.filter(value => value !== id)
 }
 function selectAll() { if (!batchUpdating.value) selected.value = allSelected.value ? [] : selectable.value.map(source => source.id) }
+function selectFailedSources() {
+  if (disposed || !getSession() || loadedSessionGen !== sessionGeneration || loading.value ||
+      deleting.value || batchUpdating.value || togglingAny.value || !failedSelectionIds.value.length) return
+  selecting.value = true
+  selected.value = [...failedSelectionIds.value]
+}
 function domain(value: string) {
   try { return new URL(value).hostname } catch { return '' }
 }
@@ -328,11 +347,33 @@ onBeforeUnmount(() => {
         <ElInput v-model="filterText" aria-label="筛选书源" placeholder="按书源名称或网址筛选" maxlength="100" clearable :disabled="deleting || batchUpdating" @clear="applyFilter" />
         <ElButton native-type="submit" :loading="loading" :disabled="deleting || batchUpdating">筛选</ElButton>
       </form>
-      <label class="source-status-filter">仅筛选当前页：
-        <select v-model="statusFilter" aria-label="当前页书源状态" :disabled="deleting || batchUpdating || loading">
-          <option value="all">全部</option><option value="enabled">已启用</option><option value="disabled">已禁用</option>
-        </select>
-      </label>
+      <p class="source-page-scope muted">以下筛选、排序及勾选仅作用于当前已加载页（每页最多 100 个）。</p>
+      <div class="source-page-filters">
+        <label class="source-status-filter">状态
+          <select v-model="statusFilter" aria-label="当前页书源状态" :disabled="deleting || batchUpdating || loading">
+            <option value="all">全部</option><option value="enabled">已启用</option><option value="disabled">已禁用</option>
+          </select>
+        </label>
+        <label class="source-status-filter">分组
+          <select v-model="groupFilter" aria-label="当前页书源分组" :disabled="deleting || batchUpdating || loading">
+            <option value="all">全部分组</option>
+            <option v-for="group in groupOptions" :key="group.value" :value="group.value">{{ group.label }}</option>
+          </select>
+        </label>
+        <label class="source-status-filter">失败次数
+          <select v-model="failureFilter" aria-label="当前页失败筛选" :disabled="deleting || batchUpdating || loading">
+            <option value="all">全部</option><option value="failing">仅失败</option><option value="repeated">多次失败（≥3）</option>
+          </select>
+        </label>
+        <label class="source-status-filter">排序
+          <select v-model="pageSort" aria-label="当前页书源排序" :disabled="deleting || batchUpdating || loading">
+            <option value="default">默认顺序</option><option value="failures_desc">失败最多</option><option value="weight_desc">权重最高</option>
+          </select>
+        </label>
+        <div class="source-tools">
+          <ElButton :disabled="!failedSelectionIds.length || loading || togglingAny || deleting || batchUpdating" @click="selectFailedSources">选中本页失败源</ElButton>
+        </div>
+      </div>
       <div v-if="selecting" class="selection-bar">
         <p class="selection-summary muted" role="status">已选 {{ selected.length }} / 本页可选 {{ selectable.length }} 个（仅当前页）</p>
         <div class="button-row source-tools">
@@ -355,6 +396,7 @@ onBeforeUnmount(() => {
               <div class="source-headline">
                 <strong class="source-name" :title="source.book_source_name">{{ source.book_source_name }}</strong>
                 <span class="source-status" :class="{ enabled: source.enabled && source.book_source_type !== 3, builtin: source.book_source_type === 3 }">{{ sourceStatusLabel(source) }}</span>
+                <span v-if="sourceFailureCount(source) > 0" class="source-failures">失败 {{ sourceFailureCount(source) }} 次</span>
               </div>
               <small class="source-meta" :title="source.book_source_url">{{ [domain(source.book_source_url), source.book_source_group].filter(Boolean).join(' · ') || '未分组' }}</small>
             </div>
@@ -397,6 +439,11 @@ onBeforeUnmount(() => {
   .source-actions { justify-content: flex-end; padding-top: 4px; border-top: 1px dashed #e7e9e1; }
   .source-tools :deep(.el-button), .source-actions :deep(.el-button) { min-height: 44px; }
 }
-.source-status-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-.source-status-filter select { min-height: 44px; font: inherit; }
+.source-page-scope { margin: 8px 0 0; font-size: 13px; }
+.source-page-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0; min-width: 0; }
+.source-status-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
+.source-status-filter select { min-height: 44px; font: inherit; min-width: 0; max-width: 100%; }
+.source-page-filters .source-tools { max-width: 100%; }
+.source-page-filters .source-tools :deep(.el-button) { max-width: 100%; white-space: normal; }
+.source-failures { padding: 1px 6px; border-radius: 999px; font-size: 12px; line-height: 1.5; background: #f6e8d9; color: #805028; }
 </style>
