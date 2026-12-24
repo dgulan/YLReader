@@ -20,11 +20,21 @@ import { loadChapter, preloadChapters, type ChapterRequest } from './chapterLoad
 import { loadBookBootstrap } from './bookBootstrap'
 import { singleFlight, watchPageCheckpoint } from './checkpoint'
 import { withDeadline, RequestDeadlineError } from '@/api/deadline'
-import { detectHorizontalSwipe, type TouchPoint } from './touchNavigation'
+import { detectHorizontalSwipe, detectTapZoneAction, type TouchPoint } from './touchNavigation'
 import { rememberCacheJob } from '@/views/admin/cacheTask'
 import { cacheRange, chapterPercent, clampLineHeight, loadLineHeight, saveLineHeight } from './lineHeight'
-import { readerWidths, loadReaderWidth, saveReaderWidth, loadDayTheme, saveDayTheme, type ReaderWidth, type DayTheme } from './readerControls'
+import { readerWidths, loadReaderWidth, saveReaderWidth, loadDayTheme, saveDayTheme, type ReaderWidth, type DayTheme, tapZones, loadTapZone, saveTapZone, type TapZone, paragraphGaps, loadParagraphGap, saveParagraphGap, type ParagraphGap, loadParagraphIndent, saveParagraphIndent } from './readerControls'
 const readerWidth = ref(loadReaderWidth())
+const tapZone = ref(loadTapZone())
+const paragraphGap = ref(loadParagraphGap())
+const paragraphIndent = ref(loadParagraphIndent())
+function changeTapZone(mode: TapZone) { tapZone.value = mode; saveTapZone(mode) }
+function changeParagraphGap(gap: ParagraphGap) {
+  void changeAppearance(() => { paragraphGap.value = gap; saveParagraphGap(gap) })
+}
+function changeParagraphIndent(indent: boolean) {
+  void changeAppearance(() => { paragraphIndent.value = indent; saveParagraphIndent(indent) })
+}
 function changeWidth(width: ReaderWidth) {
   void changeAppearance(() => { readerWidth.value = width; saveReaderWidth(width) })
 }
@@ -95,11 +105,18 @@ async function cacheChapters(count: number | 'all') {
     if (current()) pendingCaches.value.delete(key)
   }
 }
-function toggleToolbar(event: MouseEvent) {
-  const target = event.target as HTMLElement | null
-  if (target?.closest('a,button,select,input') || window.getSelection?.()?.toString().trim()) return
+let suppressTapUntil = 0
+function onReaderTap(event: MouseEvent) {
+  const target = event.target instanceof Element ? event.target : null
+  const selection = window.getSelection?.()
+  if (target?.closest('a,button,select,input,label,summary,textarea,[contenteditable]:not([contenteditable="false"])') ||
+      (selection && !selection.isCollapsed) || Date.now() < suppressTapUntil) return
   if (settingsOpen.value) { void toggleSettings(false); return }
-  immersive.value = !immersive.value
+  const el = viewport.value
+  if (!el || booting.value || loading.value || restoring.value || conflict.value || !content.value || error.value) return
+  const action = detectTapZoneAction(tapZone.value, { x: event.clientX, y: event.clientY }, el.getBoundingClientRect())
+  if (action === 'toggle-toolbar') immersive.value = !immersive.value
+  else el.scrollBy({ top: Math.round(el.clientHeight * 0.85) * (action === 'prev-page' ? -1 : 1), behavior: 'auto' })
 }
 const route = useRoute(), router = useRouter(), config = useReaderConfig()
 const owner = getSession()?.user.id ?? ''
@@ -210,6 +227,8 @@ let touchStart: TouchPoint | null = null
 function onTouchStart(event: TouchEvent) {
   if (event.touches.length !== 1) { touchStart = null; return }
   const t = event.touches[0]!
+  // A new deliberate touch is not the trailing click from the previous swipe.
+  suppressTapUntil = 0
   touchStart = { x: t.clientX, y: t.clientY, time: Date.now() }
 }
 function onTouchEnd(event: TouchEvent) {
@@ -218,8 +237,12 @@ function onTouchEnd(event: TouchEvent) {
   const hasSelection = Boolean(window.getSelection?.()?.toString().trim())
   const dir = detectHorizontalSwipe(touchStart, { x: t.clientX, y: t.clientY, time: Date.now() }, hasSelection)
   touchStart = null
-  if (dir === 'next' && content.value?.next_chapter_index != null) void changeChapter(content.value.next_chapter_index)
-  else if (dir === 'prev' && content.value?.prev_chapter_index != null) void changeChapter(content.value.prev_chapter_index)
+  const chapter = dir === 'next' ? content.value?.next_chapter_index : dir === 'prev' ? content.value?.prev_chapter_index : undefined
+  if (chapter != null) {
+    // Ignore the synthetic click that may follow a completed chapter swipe.
+    suppressTapUntil = Date.now() + 450
+    void changeChapter(chapter)
+  }
 }
 const uncertain = ref(false), reviewing = ref(false)
 const directory = ref<{ revealSelected(): void }>()
@@ -397,6 +420,9 @@ function jumpOnlyMatch(event: KeyboardEvent) {
   const entry = entries.value.find(row => typeof row.id === 'number' && !row.disabled)
   if (entry && typeof entry.id === 'number') { event.preventDefault(); void changeChapter(entry.id) }
 }
+const immersiveProgressText = computed(() => directoryComplete.value && currentDirectoryPosition.value && readableChapterCount.value > 0
+  ? `第 ${currentDirectoryPosition.value.number}/${readableChapterCount.value} 章 · ${scrollPercent.value}%`
+  : `第 ${index.value + 1} 章 · ${scrollPercent.value}%`)
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
 const status = computed(() => conflict.value ? '进度有冲突' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
 class NewerReadingCheckpoint extends Error {}
@@ -783,7 +809,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', cacheSession
 onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; stopCheckpoint(); clearTimeout(timer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
 </script>
 <template>
-  <main class="reader" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), '--reader-family': fontAppearance.family.value, '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight, '--reader-max-width': readerWidths[readerWidth].pixels + 'px', '--reader-footer-height': footerHeight ? footerHeight + 'px' : undefined }">
+  <main class="reader" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), '--reader-family': fontAppearance.family.value, '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight, '--reader-para-gap': paragraphGaps[paragraphGap].value, '--reader-text-indent': paragraphIndent ? '2em' : '0', '--reader-max-width': readerWidths[readerWidth].pixels + 'px', '--reader-footer-height': footerHeight ? footerHeight + 'px' : undefined }">
     <header v-show="!immersive" class="reader-header">
       <RouterLink to="/bookshelf" aria-label="返回书架">← 书架</RouterLink>
       <span class="reader-book-title">{{ book?.name ?? '阅读器' }}</span>
@@ -822,7 +848,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       <h3 v-if="previewContent">{{ previewContent.chapter.title }}</h3>
       <pre v-if="previewContent">{{ previewContent.content }}</pre>
     </section>
-    <section ref="viewport" class="reader-viewport" :aria-busy="loading || restoring" aria-label="章节阅读区" tabindex="0" @scroll="scroll" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @click="toggleToolbar">
+    <section ref="viewport" class="reader-viewport" :aria-busy="loading || restoring" aria-label="章节阅读区" tabindex="0" @scroll="scroll" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @click="onReaderTap">
       <div v-if="loading" class="reader-state" role="status">正在翻开这一页…</div>
       <div v-else-if="error" class="reader-state" role="alert">
         <p>{{ error }}</p>
@@ -840,6 +866,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
         </nav></article>
     </section>
     <p v-if="immersive" class="reader-chapter-mark" aria-hidden="true">{{ title }}</p>
+    <p v-if="immersive && chapterProgressVisible" class="reader-immersive-progress" aria-hidden="true">{{ immersiveProgressText }}</p>
     <section v-if="settingsOpen && !immersive" id="reader-settings" class="reader-settings" aria-label="阅读设置">
       <div class="reader-settings-head"><h2>阅读设置</h2><button ref="settingsClose" type="button" @click="toggleSettings(false)">完成</button></div>
       <div class="reader-settings-scroll"><div class="reader-settings-grid">
@@ -862,6 +889,24 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
           <span class="reader-setting-label">栏宽</span>
           <div class="reader-setting-actions" aria-label="正文栏宽">
             <button v-for="(preset, key) in readerWidths" :key="key" type="button" :aria-pressed="readerWidth === key" :class="{ active: readerWidth === key }" :disabled="config.loading || loading || restoring" @click="changeWidth(key)">{{ preset.label }}</button>
+          </div>
+        </div>
+        <div class="reader-setting-group">
+          <span class="reader-setting-label">段间距</span>
+          <div class="reader-setting-actions" aria-label="段间距">
+            <button v-for="(preset, key) in paragraphGaps" :key="key" type="button" :aria-label="'段间距 ' + preset.label" :aria-pressed="paragraphGap === key" :class="{ active: paragraphGap === key }" :disabled="config.loading || loading || restoring" @click="changeParagraphGap(key)">{{ preset.label }}</button>
+          </div>
+        </div>
+        <div class="reader-setting-group">
+          <span class="reader-setting-label">首行缩进</span>
+          <div class="reader-setting-actions">
+            <button type="button" aria-label="首行缩进" :aria-pressed="paragraphIndent" :class="{ active: paragraphIndent }" :disabled="config.loading || loading || restoring" @click="changeParagraphIndent(!paragraphIndent)">{{ paragraphIndent ? '开启' : '关闭' }}</button>
+          </div>
+        </div>
+        <div class="reader-setting-group">
+          <span class="reader-setting-label">点击翻屏</span>
+          <div class="reader-setting-actions" aria-label="点击翻屏">
+            <button v-for="(label, key) in tapZones" :key="key" type="button" :aria-label="'点击翻屏 ' + label" :aria-pressed="tapZone === key" :class="{ active: tapZone === key }" @click="changeTapZone(key)">{{ label }}</button>
           </div>
         </div>
         </section>
@@ -929,7 +974,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 .reader[data-theme=day] { --reader-bg: #fbfbf7; --reader-ink: #303930; --reader-muted: #7c897c; }.reader[data-theme=night] { --reader-bg: #1d2422; --reader-ink: #c6cfc7; --reader-muted: #849187; }.reader[data-theme=green] { --reader-bg: #dce8d8; --reader-ink: #334831; --reader-muted: #778d72; }.reader[data-theme=paper] { --reader-bg: rgb(246, 241, 231); --reader-ink: #423c30; --reader-muted: #8b816d; }
 .reader button,.reader select { background: transparent; color: inherit; border: 1px solid #8884; border-radius: 5px; padding: 7px 12px; cursor: pointer; font-size: 12px; }.reader button:disabled { opacity: .35; cursor: default; }.reader-header { display: flex; justify-content: space-between; align-items: center; gap: 20px; height: 64px; flex-shrink: 0; padding: 0 32px; border-bottom: 1px solid #8882; font-size: 13px; }.reader-header button,.reader-header a { flex-shrink: 0; white-space: nowrap; }.reader-header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.reader-viewport { overflow-y: auto; flex: 1; min-height: 0; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; scroll-behavior: auto; }
 .reader { overscroll-behavior-y: contain; }
-.immersive-restore { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); z-index: 20; background: var(--reader-bg); opacity: .9; }.cache-picker { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; font-size: 12px; }.reader-progress { color: var(--reader-muted); font-size: 12px; white-space: nowrap; }.reader-article { width: min(100%, var(--reader-max-width, 800px)); padding: 54px 42px 70px; margin: auto; }.reader-kicker { color: var(--reader-muted); font-size: 11px; letter-spacing: 2px; }.reader h1 { font-family: var(--reader-family, system-ui); font-size: 29px; line-height: 1.5; margin: 20px 0 42px; }.chapter-body { font-family: var(--reader-family, system-ui); font-size: var(--reader-size); line-height: var(--reader-line-height, 1.7); overflow-wrap: anywhere; word-break: normal; margin: 0; }.chapter-paragraph { text-indent: 2em; margin: 0 0 0.9em; }.chapter-paragraph:last-child { margin-bottom: 0; }.chapter-end { text-align: center; font-size: 12px; color: var(--reader-muted); padding: 40px; }.reader-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 14px 28px; border-top: 1px solid #8882; flex-shrink: 0; font-size: 10px; }.reader-options,.reader-nav { display: flex; align-items: center; gap: 8px; }.reader-options label { display: flex; align-items: center; gap: 8px; }.reader-nav { margin: auto; }.reader-status { color: var(--reader-muted); }.reader-state { text-align: center; padding: 90px 24px; }.reader-state a { display: block; margin: 20px; }.reader-notice,.reader-conflict { padding: 12px 24px; margin: 0; font-size: 12px; background: #b9842720; }.reader-conflict p { margin: 0 0 8px; }.reader-conflict button { margin-right: 12px; }.toc-dialog { width: min(520px,95vw); border: 1px solid #8884; border-radius: 10px; color: var(--reader-ink); background: var(--reader-bg); padding: 18px; }.toc-dialog::backdrop { background: #10282077; }.toc-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }.toc-heading h2 { font-size: 18px; font-weight: 500; }
+.immersive-restore { position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom)); z-index: 20; background: var(--reader-bg); opacity: .9; }.cache-picker { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; white-space: nowrap; font-size: 12px; }.reader-progress { color: var(--reader-muted); font-size: 12px; white-space: nowrap; }.reader-article { width: min(100%, var(--reader-max-width, 800px)); padding: 54px 42px 70px; margin: auto; }.reader-kicker { color: var(--reader-muted); font-size: 11px; letter-spacing: 2px; }.reader h1 { font-family: var(--reader-family, system-ui); font-size: 29px; line-height: 1.5; margin: 20px 0 42px; }.chapter-body { font-family: var(--reader-family, system-ui); font-size: var(--reader-size); line-height: var(--reader-line-height, 1.7); overflow-wrap: anywhere; word-break: normal; margin: 0; }.chapter-paragraph { text-indent: var(--reader-text-indent, 2em); margin: 0 0 var(--reader-para-gap, 0.9em); }.chapter-paragraph:last-child { margin-bottom: 0; }.chapter-end { text-align: center; font-size: 12px; color: var(--reader-muted); padding: 40px; }.reader-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 14px 28px; border-top: 1px solid #8882; flex-shrink: 0; font-size: 10px; }.reader-options,.reader-nav { display: flex; align-items: center; gap: 8px; }.reader-options label { display: flex; align-items: center; gap: 8px; }.reader-nav { margin: auto; }.reader-status { color: var(--reader-muted); }.reader-state { text-align: center; padding: 90px 24px; }.reader-state a { display: block; margin: 20px; }.reader-notice,.reader-conflict { padding: 12px 24px; margin: 0; font-size: 12px; background: #b9842720; }.reader-conflict p { margin: 0 0 8px; }.reader-conflict button { margin-right: 12px; }.toc-dialog { width: min(520px,95vw); border: 1px solid #8884; border-radius: 10px; color: var(--reader-ink); background: var(--reader-bg); padding: 18px; }.toc-dialog::backdrop { background: #10282077; }.toc-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }.toc-heading h2 { font-size: 18px; font-weight: 500; }
 @media(max-width:650px) { .reader-header { height: 54px; padding: 0 18px; }.reader-article { padding: 32px 22px 50px; }.reader-footer { padding: 10px 14px max(10px,env(safe-area-inset-bottom)); gap: 10px; }.reader-nav { margin: auto; }.reader-status { width: 1px; height: 1px; text-align: left; }.reader h1 { font-size: 25px; margin-bottom: 28px; } }
 .reader { color-scheme: light; }
 .reader[data-theme=night] { color-scheme: dark; }
@@ -964,7 +1009,9 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 .reader-utility { display: none; }
 .reader-theme-picker { display: inline-flex; align-items: center; gap: 6px; }
 .reader-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.reader-chapter-mark { position: fixed; top: max(10px, env(safe-area-inset-top)); left: max(14px, env(safe-area-inset-left)); z-index: 15; max-width: 55vw; margin: 0; padding: 2px 0; font-size: 12px; letter-spacing: 1px; color: var(--reader-ink); opacity: .38; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reader-chapter-mark, .reader-immersive-progress { position: fixed; top: max(10px, env(safe-area-inset-top)); z-index: 15; max-width: calc((100vw - max(14px, env(safe-area-inset-left)) - max(14px, env(safe-area-inset-right)) - 12px) / 2); margin: 0; padding: 2px 0; font-size: 12px; color: var(--reader-ink); opacity: .38; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reader-chapter-mark { left: max(14px, env(safe-area-inset-left)); letter-spacing: 1px; }
+.reader-immersive-progress { right: max(14px, env(safe-area-inset-right)); }
 .reader-settings { display: flex; flex-direction: column; max-block-size: min(60dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(12px, env(safe-area-inset-top)))); overflow: hidden; border: 1px solid #8884; border-radius: 16px 16px 0 0; background: var(--reader-bg); font-size: 14px; }
 .reader-settings-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; padding: 6px max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left)); border-bottom: 1px solid #8882; }
 .reader-settings-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
