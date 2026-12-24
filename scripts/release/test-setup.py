@@ -70,7 +70,7 @@ class SetupTest(unittest.TestCase):
                 argv=["setup.py","--mode","quick","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
                 with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[{"dst":"10.253.0.0/24"}],[])), patch.object(setup.preflight,"check_daemon_api"), patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","pg","valkey"]), patch.object(setup.os,"geteuid",return_value=0), patch.object(setup,"local_ca") as ca, patch.object(setup,"run_step") as run, patch("builtins.input",return_value=answer) as ask, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                     status=setup.cli()
-                ask.assert_called_once()
+                self.assertEqual(ask.call_count, 5 if answer in ("","任意") else 1)
                 if answer.lower() not in ("y","yes"):
                     self.assertEqual(status,1)
                     self.assertFalse(cfg.exists())
@@ -83,6 +83,8 @@ class SetupTest(unittest.TestCase):
                     self.assertEqual((access,source),("lan-only","enabled"))
                     self.assertEqual(values["YLREADER_V2_SUBNET"],"10.253.1.0/24")
                     self.assertEqual(values["YLREADER_V2_EGRESS_SUBNET"],"10.253.2.0/24")
+                    self.assertIn("容器自动隔离网段，已避开宿主机局域网",output.getvalue())
+                    self.assertEqual([c.kwargs.get("stream",False) for c in run.call_args_list],[c.args[0].startswith("拉取固定镜像") for c in run.call_args_list])
                     pulls=[c.args[1] for c in run.call_args_list if c.args[0].startswith("拉取固定镜像")]
                     self.assertEqual(pulls,[setup.DOCKER+["pull","--platform","linux/amd64",identities["images"]["worker"]["ref"]]])
                     self.assertIn("安装完成",output.getvalue())
@@ -120,10 +122,10 @@ class SetupTest(unittest.TestCase):
             shutil.copyfile(ROOT/"env.example",pkg/"env.example")
             shutil.copyfile(ROOT.parent/"locks/image-identities.json",pkg/"IMAGE-IDENTITIES.json")
             archive=base/"fixture.zip"; archive.write_bytes(b"fixture"); cfg=base/"cfg"
-            argv=["setup.py","--mode","advanced","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
+            argv=["setup.py","--mode","advanced","--source-mode","disabled","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
             links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
-            # access, source, port, private subnet, TLS choice/dir/origin, public origin/port/dir, final confirmation
-            replies=["dual","disabled","","","existing","/tmp/lan-tls","","https://8.8.8.8:24443","","/tmp/public-tls","YES"]
+            # access, port, private subnet, TLS choice/dir/origin, public origin/port/TLS choice/dir, final confirmation
+            replies=["dual","","","existing","/tmp/lan-tls","","https://8.8.8.8:24443","","existing","/tmp/public-tls","YES"]
             with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api") as api, patch.object(setup.preflight,"check_compose_version") as compose, patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","worker","pg","valkey"]), patch.object(setup,"run_step") as run, patch("builtins.input",side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
                 setup.main()
             self.assertFalse(api.call_args.args[-1]); self.assertFalse(compose.call_args.args[-1])
@@ -220,11 +222,83 @@ class SetupTest(unittest.TestCase):
             setup.make_config(ROOT, "192.168.1.2", "18443", "https://192.168.1.2:18443", "/tmp/tls", "10.253.1.0/29", None, None)
 
     def test_confirmation_is_explicit(self):
-        with patch("builtins.input",return_value=""):
-            with self.assertRaises(ValueError):
-                setup.confirm("boundary")
-        with patch("builtins.input",return_value="YES"):
-            setup.confirm("boundary")
+        for replies, accepted, calls in ((["","invalid","Y"],True,3), (["","n"],False,2),
+                ([""]*5,False,5), ([EOFError()],False,1), (["YES"],True,1)):
+            with self.subTest(replies=replies), patch("builtins.input",side_effect=replies) as prompt, contextlib.redirect_stdout(io.StringIO()):
+                if accepted:
+                    setup.confirm("boundary")
+                else:
+                    with self.assertRaisesRegex(setup.SetupError,"未确认，安装已取消"):
+                        setup.confirm("boundary")
+                self.assertEqual(prompt.call_count,calls)
+
+    def test_pull_progress_only_for_public_fixed_pull(self):
+        ref=json.loads((ROOT.parent/"locks/image-identities.json").read_text())["images"]["app"]["ref"]
+        cmd=setup.DOCKER+["pull","--platform","linux/amd64",ref]
+        with patch.object(setup.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run, contextlib.redirect_stdout(io.StringIO()):
+            setup.run_step("拉取",cmd,stream=True)
+            self.assertFalse(run.call_args.kwargs.get("capture_output",False))
+            self.assertEqual(run.call_args.kwargs.get("stdin"),subprocess.DEVNULL)
+            setup.run_step("核验",["ignored"])
+            self.assertTrue(run.call_args.kwargs["capture_output"])
+
+    def test_real_openssl_public_ca(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)
+            with patch.object(setup.os,"chown") as chown:
+                setup.local_ca(base,"192.168.10.2")
+                setup.public_ca(base,"8.8.8.8")
+            tls=base/"public-tls"; ca=base/"public-private-ca"
+            self.assertEqual(ca.stat().st_mode&0o777,0o700)
+            self.assertEqual((ca/"ca.key").stat().st_mode&0o777,0o600)
+            self.assertEqual(tls.stat().st_mode&0o777,0o750)
+            self.assertEqual({p.name for p in tls.iterdir()},{"ca.pem","fullchain.pem","key.pem"})
+            for item in tls.iterdir():
+                self.assertEqual(item.stat().st_mode&0o777,0o640)
+                chown.assert_any_call(item,-1,10001)
+            chown.assert_any_call(tls,-1,10001)
+            self.assertNotEqual((tls/"ca.pem").read_bytes(),(base/"lan-tls/ca.pem").read_bytes())
+            for ip,status in (("8.8.8.8",0),("8.8.4.4",1),("127.0.0.1",1)):
+                result=subprocess.run(["/usr/bin/openssl","verify","-no-CAfile","-no-CApath","-no-CAstore","-CAfile",str(tls/"ca.pem"),"-purpose","sslserver","-verify_ip",ip,str(tls/"fullchain.pem")],capture_output=True)
+                self.assertEqual(result.returncode==0,status==0,result.stderr)
+            days=subprocess.check_output(["/usr/bin/openssl","x509","-in",str(tls/"fullchain.pem"),"-noout","-dates"],text=True).splitlines()
+            import datetime
+            start,end=[datetime.datetime.strptime(x.split("=",1)[1],"%b %d %H:%M:%S %Y %Z") for x in days]
+            self.assertEqual((end-start).days,397)
+            key=subprocess.check_output(["/usr/bin/openssl","pkey","-in",str(tls/"key.pem"),"-pubout"])
+            cert=subprocess.check_output(["/usr/bin/openssl","x509","-in",str(tls/"fullchain.pem"),"-pubkey","-noout"])
+            self.assertEqual(key,cert)
+
+    def test_advanced_dual_generate_and_cancel(self):
+        for answer in ("n","y"):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as tmp:
+                base=Path(tmp); pkg=base/"pkg"; pkg.mkdir()
+                shutil.copyfile(ROOT/"env.example",pkg/"env.example")
+                shutil.copyfile(ROOT.parent/"locks/image-identities.json",pkg/"IMAGE-IDENTITIES.json")
+                archive=base/"fixture.zip"; archive.write_bytes(b"fixture"); cfg=base/"cfg"
+                argv=["setup.py","--mode","advanced","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
+                links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
+                replies=["dual","","","","generate","https://8.8.8.8:24443","","generate","",answer]
+                out=io.StringIO()
+                with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api") as api, patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","worker","pg","valkey"]), patch.object(setup.os,"geteuid",return_value=0), patch.object(setup,"local_ca") as lan_ca, patch.object(setup,"public_ca",create=True) as pub_ca, patch.object(setup,"run_step") as run, patch("builtins.input",side_effect=replies) as prompt, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                    code=setup.cli()
+                self.assertNotIn("外部书源（enabled / disabled）",str(prompt.call_args_list))
+                self.assertTrue(api.call_args.args[-1])
+                if answer=="n":
+                    self.assertEqual(code,1)
+                    self.assertFalse(cfg.exists()); lan_ca.assert_not_called(); pub_ca.assert_not_called()
+                    self.assertEqual(run.call_count,1)
+                else:
+                    self.assertEqual(code,0,out.getvalue()); lan_ca.assert_called_once_with(cfg,"192.168.10.2")
+                    pub_ca.assert_called_once_with(cfg,"8.8.8.8")
+                    values,access,source,_=install_plan.read_config(pkg,cfg/".env")
+                    self.assertEqual((access,source),("dual","enabled"))
+                    self.assertEqual(values["YLREADER_V2_PUBLIC_TLS_DIR"],str(cfg/"public-tls"))
+                    self.assertIn(str(cfg/"public-tls/ca.pem"),out.getvalue())
+                    self.assertIn("容器自动隔离网段",out.getvalue())
+                    for k,v in values.items():
+                        if k.endswith("_PASSWORD") or k=="YLREADER_HEADER_KEY":
+                            self.assertNotIn(v,out.getvalue())
 
     def test_existing_config_directory_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -247,8 +321,8 @@ class SetupTest(unittest.TestCase):
                 archive=base/"candidate.zip"; archive.write_bytes(b"fixture")
                 config=base/"cfg"
                 calls=[]
-                def step(label, command, extra_env=None):
-                    calls.append((label, command, extra_env))
+                def step(label, command, extra_env=None, stream=False):
+                    calls.append((label, command, extra_env, stream))
                 links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
                 def reply(label,default=None):
                     if label.startswith("局域网 TLS"):
@@ -271,6 +345,7 @@ class SetupTest(unittest.TestCase):
                 v.assert_called_once_with(pkg,archive,"a"*64)
                 labels=[x[0] for x in calls]
                 self.assertEqual(labels,["核对新项目资源归属","核验生成的配置（不启动服务）"]+([f"拉取固定镜像 {i}" for i in ("app","worker","pg","valkey")] if pull=="yes" else [])+["核验四只固定镜像","执行正式全新安装链","核验服务状态"])
+                self.assertEqual([x[3] for x in calls],[x[0].startswith("拉取固定镜像") for x in calls])
                 self.assertIn("--check-loaded",calls[-3][1])
                 for command in (calls[1][1],calls[-3][1]):
                     self.assertEqual(command[command.index("--sha256")+1],"a"*64)
@@ -419,7 +494,7 @@ class SetupTest(unittest.TestCase):
 
 class MaintainTest(unittest.TestCase):
     """Run actual maintain.sh with a fail-closed synthetic compose/Docker adapter."""
-    def run_fixture(self, action="diagnose", drift="", *, bad_sums=False, symlink=False):
+    def run_fixture(self, action="diagnose", drift="", *, bad_sums=False, symlink=False, extra=(), health="healthy", duplicate=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             cfg = root / "private.env"
@@ -434,7 +509,8 @@ class MaintainTest(unittest.TestCase):
                 argument = root / "link.env"
                 argument.symlink_to(cfg)
             shutil.copyfile(ROOT / "maintain.sh", root / "maintain.sh")
-            chain = r"""chain_init(){
+            chain = r"""sleep(){ SECONDS=$((SECONDS+91)); }
+chain_init(){
   [[ $1 == synthetic-project && $2 == "$FIXTURE_CFG" ]] || return 2
   project=$1
   labels=("$PWD/compose.yaml" "$PWD/compose.source-egress.yaml")
@@ -444,6 +520,11 @@ c(){
   printf 'c %s\n' "$*" >> "$FIXTURE_TRACE"
   case "$*" in
     'ps --all --quiet app') printf 'aaaaaaaaaaaa\n';;
+    'ps --all --quiet pg') printf 'cccccccccccc\n';;
+    'ps --all --quiet valkey') printf 'dddddddddddd\n';;
+    'ps --all --quiet worker1') printf 'bbbbbbbbbbbb\n';;
+    'ps --all --quiet worker2') if [[ $FIXTURE_DUPLICATE == yes ]]; then printf 'eeeeeeeeeeee\nffffffffffff\n'; else printf 'eeeeeeeeeeee\n'; fi;;
+    'stop app worker1 worker2 valkey pg'|'down') :;;
     'config --hash app') printf 'app %064d\n' 1;;
     'ps --all') printf 'SYNTHETIC STATUS\n';;
     'ps --all --format table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}') printf 'SERVICE STATE HEALTH EXIT CODE\napp running healthy 0\n';;
@@ -460,6 +541,8 @@ d(){
       '{{index .Config.Labels "com.docker.compose.config-hash"}}')
         [[ $5 == aaaaaaaaaaaa ]] || return 99
         if [[ $FIXTURE_DRIFT == hash ]]; then printf '%064d\n' 2; else printf '%064d\n' 1; fi;;
+      '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}')
+        if [[ $5 == cccccccccccc && $FIXTURE_HEALTH != healthy ]]; then printf 'running unhealthy\n'; else printf 'running healthy\n'; fi;;
       'Service={{index .Config.Labels "com.docker.compose.service"}} Status={{.State.Status}} Health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} RestartCount={{.RestartCount}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}')
         case "$5" in
           aaaaaaaaaaaa) printf 'Service=app Status=running Health=healthy RestartCount=2 OOMKilled=false ExitCode=0\n';;
@@ -468,6 +551,8 @@ d(){
         esac;;
       *) return 99;;
     esac
+  elif [[ "$*" == 'container start cccccccccccc' || "$*" == 'container start dddddddddddd' || "$*" == 'container start bbbbbbbbbbbb eeeeeeeeeeee' || "$*" == 'container start aaaaaaaaaaaa' ]]; then
+    :
   elif [[ "$*" == 'container ls -a --quiet --filter label=com.docker.compose.project=synthetic-project' ]]; then
     printf 'aaaaaaaaaaaa\nbbbbbbbbbbbb\n'
   elif [[ "$*" == 'volume ls --format {{.Name}} --filter label=com.docker.compose.project=synthetic-project' ]]; then
@@ -484,9 +569,9 @@ d(){
                 with (root / "compose-chain.sh").open("a") as f:
                     f.write("# checksum mismatch\n")
             trace = root / "trace"
-            proc = subprocess.run(["/bin/bash", str(root / "maintain.sh"), "synthetic-project", str(argument), action],
+            proc = subprocess.run(["/bin/bash", str(root / "maintain.sh"), "synthetic-project", str(argument), action,*extra],
                                   cwd=root, env={"PATH": "/usr/bin:/bin", "HOME": str(root), "LC_ALL": "C",
-                                                 "FIXTURE_CFG": str(cfg), "FIXTURE_TRACE": str(trace), "FIXTURE_DRIFT": drift},
+                                                 "FIXTURE_CFG": str(cfg), "FIXTURE_TRACE": str(trace), "FIXTURE_DRIFT": drift, "FIXTURE_HEALTH": health, "FIXTURE_DUPLICATE": "yes" if duplicate else "no"},
                                   text=True, capture_output=True, timeout=10)
             result = proc.stdout + proc.stderr
             for secret in values:
@@ -534,6 +619,48 @@ d(){
         self.assertEqual(code, 0, out)
         self.assertIn("SYNTHETIC STATUS", out)
         self.assertNotIn("d container ls", trace)
+
+    def test_em1_stop(self):
+        code,out,trace=self.run_fixture(action="stop")
+        self.assertEqual(code,0,out)
+        self.assertEqual([x for x in trace.splitlines() if x.startswith("c stop")],["c stop app worker1 worker2 valkey pg"])
+
+    def test_em1_start_only_existing_containers_in_order(self):
+        code,out,trace=self.run_fixture(action="start")
+        self.assertEqual(code,0,out)
+        operations=[x for x in trace.splitlines() if x.startswith("d container start") or ".State.Status" in x]
+        self.assertEqual([x.split()[-1] for x in operations],["cccccccccccc","cccccccccccc","dddddddddddd","dddddddddddd","eeeeeeeeeeee","aaaaaaaaaaaa","aaaaaaaaaaaa"])
+        self.assertIn("d container start bbbbbbbbbbbb eeeeeeeeeeee",operations)
+        self.assertNotIn("c up",trace); self.assertNotIn("migrate",trace); self.assertNotIn("permissions",trace)
+
+    def test_em1_start_failure_and_ambiguous_identity(self):
+        code,out,trace=self.run_fixture(action="start",health="unhealthy")
+        self.assertNotEqual(code,0); self.assertIn("d container start cccccccccccc",trace)
+        self.assertNotIn("d container start dddddddddddd",trace)
+        code,out,trace=self.run_fixture(action="start",duplicate=True)
+        self.assertNotEqual(code,0); self.assertNotIn("d container start",trace)
+
+    def test_em1_uninstall_confirmation_and_retention(self):
+        for action,extra in (("uninstall",()),("uninstall",("--wrong",)),("uninstall",("--confirm-uninstall","extra")),("stop",("--confirm-uninstall",))):
+            code,out,trace=self.run_fixture(action=action,extra=extra)
+            self.assertEqual(code,2); self.assertEqual(trace,"")
+        code,out,trace=self.run_fixture(action="uninstall",extra=("--confirm-uninstall",))
+        self.assertEqual(code,0,out)
+        self.assertEqual([x for x in trace.splitlines() if x.startswith("c down")],["c down"])
+        for v in ("pg","cache","storage","cover_cache","ipc1","ipc2"):
+            self.assertIn("synthetic-project_"+v,out)
+        self.assertIn("配置",out); self.assertIn("证书",out)
+        for bad in ("--volumes","--rmi","prune","volume rm","c down -v"):
+            self.assertNotIn(bad,trace)
+
+    def test_em1_mutating_actions_refuse_existing_guards(self):
+        for action,extra in (("stop",()),("start",()),("uninstall",("--confirm-uninstall",))):
+            for args in ({"drift":"chain"},{"drift":"hash"},{"bad_sums":True},{"symlink":True}):
+                with self.subTest(action=action,args=args):
+                    code,out,trace=self.run_fixture(action=action,extra=extra,**args)
+                    self.assertNotEqual(code,0)
+                    for bad in ("c stop","d container start","c down"):
+                        self.assertNotIn(bad,trace)
 
 
 class PayloadLockTest(unittest.TestCase):
