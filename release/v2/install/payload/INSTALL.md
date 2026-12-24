@@ -1,8 +1,8 @@
-# YLReader v2.0.0-rc.5 · 安装向导（Linux/amd64）
+# YLReader v2.0.0-rc.6 · 安装向导（Linux/amd64）
 
-**非 latest Pre-release，真实 LAN 向导新装限定通过，不是 GA。** 采用已验收新 App/Worker 镜像，固定 PG 16.16 与 Valkey 8.1.13，保留 RC.3/RC.4 网络与数据安全契约，不是覆盖升级包。RC.2–RC.4 原资产不变。
+**非 latest Pre-release / NOT_GA_READY。** App/Worker 由 RC6-BUILD-01 冻结 OCI 直接晋升，PG 16.16 与 Valkey 8.1.13 固定；本版真实新装尚未运行，不是覆盖升级包。RC.1–RC.5 原资产不变。
 
-## 1. 全新安装：可信单文件引导（安装体验候选，尚未发布）
+## 1. 全新安装：可信单文件引导（RC.6）
 
 准备 Linux/amd64、Python 3、Bash、OpenSSL、iproute2 和可信管理员 Docker 权限（root 或自行 sudo -i）。默认书源出网要求 Docker Engine ≥ 28.0（Daemon API ≥ 1.48）、Compose ≥ 2.33.1；关闭出网至少 Engine ≥ 25.0（API ≥ 1.44）及能够实际渲染探活字段的 Compose v2 或更新版本。仍必须通过实际 healthcheck.start_interval 与 gw_priority 渲染核验。旧 NAS/Docker 不合格时明确拒绝，不自动升级或降低门禁。
 
@@ -44,7 +44,7 @@ python3 -B setup.py --archive /opt/ylreader-v2-download/<精确ZIP文件名> --c
 PROJECT=ylreader-v2
 CONFIG=/opt/ylreader-v2-config/.env
 INSTALL_DIR=/opt/ylreader-v2-install
-ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-rc.5-linux-amd64-install.zip
+ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-rc.6-linux-amd64-install.zip
 SHA='替换为独立核验的64位ZIP摘要'
 python3 preflight.py --project-name "$PROJECT" --env-file "$CONFIG" --archive "$ZIP" --sha256 "$SHA" --check-loaded
 YLREADER_INSTALL_SHA256="$SHA" bash install-fresh.sh "$PROJECT" "$CONFIG" "$ZIP"
@@ -67,7 +67,7 @@ bash maintain.sh "$PROJECT" "$CONFIG" start-app
 bash maintain.sh "$PROJECT" "$CONFIG" recreate-app
 ```
 
-**候选只读状态自检**（仅供包含新 maintain.sh 且校验匹配的对应安装包使用；公开 RC.5 原包仍使用 status）：
+**RC.6 只读状态自检**（仅供包含新 maintain.sh 且校验匹配的对应安装包使用；公开 RC.5 原包仍使用 status）：
 
 ```bash
 bash maintain.sh "$PROJECT" "$CONFIG" diagnose
@@ -79,7 +79,7 @@ bash maintain.sh "$PROJECT" "$CONFIG" diagnose
 
 ## 3. 已有实例的升级、备份和恢复
 
-**RC.5 更新 App 与 Worker，未取得任意旧版通用原地升级资格。** 不要在已安装的实例直接覆盖本 ZIP、配置或镜像引用。公开 RC.2、私有 fix、旧 F6/COVER 现场的实际配置链与 RC.5 安装包可能不同，不能拿 `install-fresh.sh` 直接覆盖。没有经 RC.5 验收的一键原地升级；既有实例采用保留旧项目的配对备份及独立恢复路径：
+**RC.6 更新 App 与 Worker，未取得任意旧版通用原地升级资格。** 不要在已安装的实例直接覆盖本 ZIP、配置或镜像引用。公开 RC.2、私有 fix、旧 F6/COVER 现场的实际配置链与 RC.6 安装包可能不同，不能拿 `install-fresh.sh` 直接覆盖。没有经 RC.6 验收的一键原地升级；既有实例采用保留旧项目的配对备份及独立恢复路径：
 
 **备份/迁出前四步核对（速查，详见下列步骤及 BACKUP-RECOVERY.md）**：
 
@@ -93,7 +93,7 @@ bash maintain.sh "$PROJECT" "$CONFIG" diagnose
 3. 按该文档的恢复步骤建立新项目、新配置、新网络、新目标 PG/Valkey/Worker 与独立书库，迁移目标但**不要启动 App 或执行 seed 初始化**。新配置可使用本包 `compose-chain.sh` 的持久模式选择；不能直接运行会启动 App 的 `install-fresh.sh` 作为恢复入口。从版本匹配的维护环境执行 `/backup v2-restore`，以明确目标 DB UUID、独立书库身份和 Valkey run_id 完成恢复；恢复环境的最小权限、密钥挂载、容量和依赖必须先核定。保持目标不对公网开放。
 4. 独立核验数据、对象摘要、用户名/密码、书架、进度、书签、合法搜索以及 HTTPS 就绪，确认目标非 pending 后才能切换入口。保持原项目/配置/卷及独立备份不动。若恢复、账号、数据或网络异常，保持目标隔离、继续原服务；回执不明不自动重试，不直接切换旧卷。新写入后旧切面不能视为无损回退。
 
-这是沿用已经存在的 Format 2 版本化备份/恢复和迁移原则，不是 RC.5 已取得所有旧版/现场原地升级资格；实际旧版切换仍须逐实例独立验证。历史 App-only 工具只针对其明确合格的版本及 Compose 链，不拿来改变安装网络。V1/Format 1 不直接兼容。
+这是沿用已经存在的 Format 2 版本化备份/恢复和迁移原则，不是 RC.6 已取得所有旧版/现场原地升级资格；实际旧版切换仍须逐实例独立验证。历史 App-only 工具只针对其明确合格的版本及 Compose 链，不拿来改变安装网络。V1/Format 1 不直接兼容。
 
 ## 4. 卸载：默认保留全部数据
 
@@ -114,4 +114,4 @@ bash maintain.sh "$PROJECT" "$CONFIG" status
 
 ## 5. 资格边界
 
-RC.5 为非 latest Pre-release；真实 LAN 向导新装12秒，真实 Chrome 桌面及模拟375px 八项 UX、账号隔离、阅读、App 停启重建的精确进度和书签限定通过。新 App 与 Worker 公开摘要等价验证通过，PG/Valkey 固定，既有网络隔离和数据恢复合同保留。稳态探活15s、启动期2s；同 VM 有界空闲采样 CPU 6.89%→1.30%（降约81.2%），平均内存136.88 MiB，OOM=0。真实手机/Safari、本轮真实书源和现场 Worker 崩溃/断电未测。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。
+RC.6 为非 latest Pre-release，真实新版新装、LXC、iPhone/Safari、真实书源、WAN 与升级仍 NOT_RUN；以下为 RC.5 历史证据：真实 LAN 向导新装12秒，真实 Chrome 桌面及模拟375px 八项 UX、账号隔离、阅读、App 停启重建的精确进度和书签限定通过。RC.5 当时 App 与 Worker 公开摘要等价验证通过，PG/Valkey 固定，既有网络隔离和数据恢复合同保留。稳态探活15s、启动期2s；同 VM 有界空闲采样 CPU 6.89%→1.30%（降约81.2%），平均内存136.88 MiB，OOM=0。真实手机/Safari、本轮真实书源和现场 Worker 崩溃/断电未测。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。
