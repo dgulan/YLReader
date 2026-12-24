@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Only App maintenance for the installation created from this exact package/chain.
 set -euo pipefail
-if [[ $# != 3 ]]; then
-  echo 'Usage: bash maintain.sh PROJECT PRIVATE_ENV {status|stop-app|start-app|recreate-app}' >&2; exit 2
-fi
-case $3 in status|stop-app|start-app|recreate-app) ;; *) exit 2;; esac
+usage(){ echo 'Usage: bash maintain.sh PROJECT PRIVATE_ENV {status|diagnose|stop-app|start-app|recreate-app}' >&2; exit 2; }
+if [[ $# != 3 ]]; then usage; fi
+case $3 in status|diagnose|stop-app|start-app|recreate-app) ;; *) usage;; esac
 [[ ! -L $2 ]] || exit 2
 private_env=$(realpath -e -- "$2")
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
@@ -21,6 +20,19 @@ active=$(d container inspect --format '{{index .Config.Labels "com.docker.compos
 [[ $active =~ ^[a-f0-9]{64}$ && $hash == "app $active" ]] || { echo 'App config diverged; needs a separately validated migration' >&2; exit 1; }
 case $3 in
   status) c ps --all ;;
+  diagnose)
+    printf 'Chain: %s\n' "$expected"
+    # Project service status only; omit command lines and environment values.
+    c ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}'
+    ids=$(d container ls -a --quiet --filter "label=com.docker.compose.project=$project")
+    while IFS= read -r id; do
+      [[ -n $id ]] || continue
+      [[ $id =~ ^[a-f0-9]{12,64}$ ]] || { echo 'Invalid project container identity' >&2; exit 1; }
+      d container inspect --format 'Service={{index .Config.Labels "com.docker.compose.service"}} Status={{.State.Status}} Health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} RestartCount={{.RestartCount}} OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}' "$id"
+    done <<< "$ids"
+    printf 'Volumes:\n'
+    d volume ls --format '{{.Name}}' --filter "label=com.docker.compose.project=$project"
+    ;;
   stop-app) c stop app ;;
   start-app)
     d container start "$app" >/dev/null

@@ -6,6 +6,8 @@
 
 准备 Linux/amd64、Docker Engine >= 25.0（Daemon API >= 1.44）、支持 gw_priority 与 healthcheck.start_interval 的 Docker Compose v2、Python 3、Bash、OpenSSL、unzip；可信管理员终端有 Docker 管理权限。先核对主机资源、LAN 路由、防火墙和隔离边界。不要在现有实例目录运行。
 
+**PVE Debian LXC（本地候选说明，尚未发布或在真实 LXC 上动态验收）**：向导允许独立的容器主网卡（例如内核显示为非网桥从属 veth 的 eth0），仍拒绝宿主机/网桥侧 veth 端口和 Docker 网段。LXC 内需安装符合上方要求的官方 Docker CE Engine >= 25.0 与 Compose v2，并能通过既有 RFC1918、子网、TLS 及 preflight.py 门禁；不改变 PVE 网络或宿主权限。已发布 RC.5 原 ZIP 不包含此候选修复，不直接覆盖现有安装。
+
 **1. 校验并解包。** 把 RC.5 ZIP 与三个配套文件放入新目录 `/opt/ylreader-v2-download`（下例固定路径）。先从可信渠道独立确认外层 SHA256SUMS 的来源与摘要。进入管理员 Bash 终端（root，普通用户先执行 `sudo -i`），在同一终端完成以下步骤，不使用已有实例目录：
 
 ```bash
@@ -91,11 +93,26 @@ bash maintain.sh "$PROJECT" "$CONFIG" start-app
 bash maintain.sh "$PROJECT" "$CONFIG" recreate-app
 ```
 
+**候选只读状态自检**（仅供包含新 maintain.sh 且校验匹配的对应安装包使用；公开 RC.5 原包仍使用 status）：
+
+```bash
+bash maintain.sh "$PROJECT" "$CONFIG" diagnose
+```
+
+自检复用 status 前置门禁，显示已验证的 Compose 链、服务健康、重启次数、OOM/退出状态以及当前项目受管卷名称；不打印配置秘密或业务日志，不修改服务或卷。
+
 此入口验证安装时 Compose 链与 App 配置哈希，只维护 App，不重复迁移、不拉取/构建、不重建 PG、Valkey、Worker。不能用来改变网络模式或升级旧版；如需停止整个本实例，先确认项目和数据、停写并排空任务，使用同一 `compose-chain.sh`（见下方卸载的括号子 shell）执行 `c stop`。日常 App 启停使用上面的维护入口。
 
 ## 3. 已有实例的升级、备份和恢复
 
 **RC.5 更新 App 与 Worker，未取得任意旧版通用原地升级资格。** 不要在已安装的实例直接覆盖本 ZIP、配置或镜像引用。公开 RC.2、私有 fix、旧 F6/COVER 现场的实际配置链与 RC.5 安装包可能不同，不能拿 `install-fresh.sh` 直接覆盖。没有经 RC.5 验收的一键原地升级；既有实例采用保留旧项目的配对备份及独立恢复路径：
+
+**备份/迁出前四步核对（速查，详见下列步骤及 BACKUP-RECOVERY.md）**：
+
+- 从原版本匹配的安装目录运行 diagnose（支持该命令时，否则使用 status 并独立核对卷身份），核对项目、Compose 链、服务与受管卷。
+- 停止新写入，排空在途任务，停用所有使用同一数据库和书库的 App。
+- 按 BACKUP-RECOVERY.md 生成同切面配对备份，安全保管 32 字节归档密钥与书源 keyring，完成认证读回与容量核验。
+- 保留原项目、配置与卷不动，目标隔离恢复与业务验通后才切换；不是无条件一键升级。
 
 1. 从旧版安装目录确认实际固定镜像、项目名、全部有序 Compose 文件、卷和数据库实例身份、配置与证书；停止新写入，排空在途工作，并停止使用该数据库与书库卷的所有 App。
 2. **使用旧版匹配的维护/备份入口**，按 `BACKUP-RECOVERY.md` 中的实际 `/backup v2-id`、`v2-library-seal`、`v2-create`、`v2-inspect` 生成加密 Format 2 应用归档和同切面的独立书库副本/清单，保管32字节归档密钥与书源 keyring。默认4 GiB 明文/分段暂存预算，不是完整书库容量。未经认证读回或容量不足，停在旧版，恢复原服务。

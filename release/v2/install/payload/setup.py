@@ -96,10 +96,14 @@ def check_new_directory(path, root):
 def lan_candidates(links, docker_subnets):
     result = []
     for dev in links:
+        kind = dev.get("linkinfo", {}).get("info_kind")
         if ("UP" not in dev.get("flags", []) or "LOOPBACK" in dev.get("flags", []) or
                 dev.get("link_type") != "ether" or
-                dev.get("linkinfo", {}).get("info_kind") in
-                {"bridge", "veth", "tun", "tap", "macvlan", "ipvlan", "wireguard"}):
+                kind in {"bridge", "tun", "tap", "macvlan", "ipvlan", "wireguard"}):
+            continue
+        # A standalone LXC eth0 can be a veth. Keep host/bridge-side veth ports excluded.
+        ifname = dev.get("ifname")
+        if kind == "veth" and (dev.get("master") or not ifname or ifname.startswith("veth")):
             continue
         for info in dev.get("addr_info", []):
             if info.get("scope") != "global" or info.get("tentative") or info.get("deprecated"):
