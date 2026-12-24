@@ -62,7 +62,7 @@ async function reset() { try { await ElMessageBox.confirm('恢复默认主题和
 .account-facts dt { color: #576459; min-width: 4.5em; }
 .account-facts dd { margin: 0; overflow-wrap: anywhere; }
 @media (max-width: 450px) {
-  .account-security .button-row { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  :is(.account-security, .settings-tools) .button-row { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .appearance-controls { display: grid; grid-template-columns: minmax(0,1fr); }
 }
 @media (min-width: 900px) {

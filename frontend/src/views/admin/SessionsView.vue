@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, inject } from 'vue'
+import { routerKey } from 'vue-router'
 import { errorText, getSessionGeneration, listDevices, revokeDevice, sessionEvents, sessionSnapshot } from '@/api/client'
+const router = inject(routerKey, null)
+function goSettings(event: MouseEvent) {
+  if (!router || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  void router.push('/settings')
+}
 type Device = Awaited<ReturnType<typeof listDevices>>[number]
 const devices=ref<Device[]>([]), busy=ref(false), error=ref(''), more=ref(false)
 const device=ref(sessionSnapshot().device), askAll=ref(false)
@@ -40,6 +47,7 @@ onMounted(()=>void load())
 </script>
 <template>
   <main class="page-width settings-density sessions-page">
+    <a href="/settings" class="muted back-link" @click="goSettings">← 阅读设置</a>
     <h1>登录设备</h1>
     <section class="surface" aria-label="登录设备列表">
       <p class="device-help muted">撤销设备后，该设备需要重新登录。</p>
@@ -50,7 +58,7 @@ onMounted(()=>void load())
             <div class="device-kind"><strong>{{ d.id===active ? '当前设备' : '其他设备' }}</strong><span>{{ d.persistent?'保持登录':'临时会话' }}</span></div>
             <time :datetime="d.expires_at" class="device-expiry">到期 {{ expiry(d.expires_at) }}</time>
           </div>
-          <button type="button" :disabled="busy" :aria-label="d.id===active ? '撤销当前设备' : '撤销此设备'" @click="revoke(d.id)">撤销</button>
+          <button class="danger-action" type="button" :disabled="busy" :aria-label="d.id===active ? '撤销当前设备' : '撤销此设备'" @click="revoke(d.id)">撤销</button>
         </li>
       </ul>
       <p v-else-if="busy" role="status">正在读取登录设备…</p>
@@ -58,9 +66,9 @@ onMounted(()=>void load())
       <div class="device-actions">
         <button type="button" :disabled="busy" @click="load()">刷新</button>
         <button v-if="more" type="button" :disabled="busy" @click="load(true)">加载下一页</button>
-        <button v-if="!askAll" type="button" :disabled="busy" @click="askAll=true">退出所有设备</button>
+        <button v-if="!askAll" class="danger-action" type="button" :disabled="busy" @click="askAll=true">退出所有设备</button>
         <template v-else>
-          <button type="button" :disabled="busy" @click="revoke()">确认退出所有设备</button>
+          <button class="danger-action" type="button" :disabled="busy" @click="revoke()">确认退出所有设备</button>
           <button type="button" :disabled="busy" @click="askAll=false">取消</button>
         </template>
       </div>
@@ -79,5 +87,9 @@ onMounted(()=>void load())
 .device-kind span, .device-expiry { font-size: .875rem; color: #576459; }
 .device-expiry { font-variant-numeric: tabular-nums; }
 .device-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sessions-page button { min-height: var(--settings-control); max-width: 100%; padding: 6px 12px; border: 1px solid #d6dcd3; border-radius: 6px; background: #edf1ec; color: #24382f; cursor: pointer; }
+.sessions-page .danger-action { color: #a44233; }
+.sessions-page button:disabled { opacity: .45; cursor: default; }
+.sessions-page :is(button,a):focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
 @media (max-width: 550px) { .device-row-info { display: grid; gap: 2px; } }
 </style>
