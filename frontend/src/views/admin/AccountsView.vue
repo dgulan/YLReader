@@ -1,8 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch, inject } from 'vue'
+import { routerKey } from 'vue-router'
 import { ApiError, changePasswordSession, getSessionGeneration, jsonBody, renameSession, request } from '@/api/client'
 import { useUser } from '@/stores/user'
 import { passwordChecks, passwordRules, validManagedPassword as valid } from './managedPassword'
+const router = inject(routerKey, null)
+function goSettings(event: MouseEvent) {
+  if (!router || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  void router.push('/settings')
+}
 type Account={id:string;username:string;disabled:boolean}
 const user=useUser()
 const admin=computed(()=>user.user?.role==='admin')
@@ -100,7 +107,8 @@ onMounted(()=>{if(admin.value)void load()})
 </script>
 <template>
  <main class="page-width settings-density accounts-page">
-  <h1>账号与安全</h1>
+  <a href="/settings" class="muted back-link" @click="goSettings">← 阅读设置</a>
+    <h1>账号与安全</h1>
   <p v-if="user.user">当前用户名：<strong>{{user.user.username}}</strong> · {{admin ? '管理员' : '普通用户'}}</p>
   <p role="status" v-if="message">{{message}}</p>
   <form class="surface account-form" @submit.prevent="change">
@@ -141,8 +149,8 @@ onMounted(()=>{if(admin.value)void load()})
    <ul v-else class="account-list">
     <li v-for="row in users" :key="row.id"><div><strong>{{row.username}}</strong><span class="account-meta">普通用户 · {{row.disabled?'已停用':'可用'}}</span></div><button type="button" :aria-label="(row.disabled?'恢复 ':'停用 ')+row.username" :disabled="busy" @click="toggle(row)">{{row.disabled?'恢复':'停用'}}</button></li>
    </ul>
-   <button type="button" :disabled="busy" @click="load()">从第一页刷新</button>
-   <button v-if="cursor" type="button" :disabled="busy" @click="load(cursor)">下一页</button>
+   <div class="button-row"><button type="button" :disabled="busy" @click="load()">从第一页刷新</button>
+   <button v-if="cursor" type="button" :disabled="busy" @click="load(cursor)">下一页</button></div>
   </section>
  </main>
 </template>
@@ -153,7 +161,12 @@ onMounted(()=>{if(admin.value)void load()})
 .account-form label:not(.show-password) { display: grid; gap: 4px; }
 
 .account-form input:not([type=checkbox]) { min-width: 0; width: 100%; }
-.accounts-page button { white-space: normal; }
+.accounts-page button { white-space: normal; min-height: var(--settings-control); max-width: 100%; padding: 6px 12px; border: 1px solid #d6dcd3; border-radius: 6px; background: #edf1ec; color: #24382f; cursor: pointer; }
+.account-form input:not([type=checkbox]) { min-height: var(--settings-control); border: 1px solid #d6dcd3; border-radius: 6px; padding: 6px 10px; background: #fff; color: #24382f; }
+.account-form > button { background: #315d4d; border-color: #315d4d; color: white; }
+.account-list button { color: #a44233; }
+.accounts-page button:disabled { opacity: .45; cursor: default; }
+.accounts-page :is(button,input,a):focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
 .show-password { min-height: var(--settings-control); display: flex; gap: 8px; align-items: center; cursor: pointer; }
 .account-list { padding: 0; display: grid; gap: 8px; list-style: none; }
 .account-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; overflow-wrap: anywhere; gap: 8px; padding: 8px; border-block-end: 1px solid #8883; }
@@ -163,7 +176,7 @@ onMounted(()=>{if(admin.value)void load()})
 .account-form p { margin: 0; }
 @media (min-width: 800px) {
   .accounts-page { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-  .accounts-page > :is(h1,p,section) { grid-column: 1 / -1; }
+  .accounts-page > :is(a,h1,p,section) { grid-column: 1 / -1; }
   .accounts-page > form { max-width: none; }
 }
 </style>
