@@ -423,3 +423,63 @@ it('one-click day/night restores scroll and a normal day theme via existing pref
   quick().click(); await vi.waitFor(() => expect(current()).toBe('green'))
   expect(localStorage.getItem('yreader.reader.day_theme:' + owner)).toBe('green')
 })
+
+
+it('applies paragraph gap and indentation, preserves the reading anchor and persists the device preferences', async () => {
+  localStorage.setItem('yreader.reader.para_gap', 'invalid')
+  localStorage.setItem('yreader.reader.para_indent', 'invalid')
+  localStorage.setItem('yreader.reader.tap_zone', 'invalid')
+  const { content } = await setup({ initial: pos(0,0,3) })
+  const setting = (name: string) => host!.querySelector<HTMLButtonElement>('button[aria-label="' + name + '"]')!
+  const css = (name: string) => host!.querySelector<HTMLElement>('.reader')!.style.getPropertyValue(name)
+  await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
+  expect(css('--reader-para-gap')).toBe('0.9em'); expect(css('--reader-text-indent')).toBe('2em')
+  const viewport = host!.querySelector<HTMLElement>('.reader-viewport')!
+  const paragraph = host!.querySelector<HTMLElement>('.chapter-paragraph')!
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0,0,375,1000))
+  vi.spyOn(paragraph, 'getBoundingClientRect').mockReturnValue(new DOMRect(0,0,375,1000))
+  // Deterministic synthetic geometry: changing typography moves the same code point,
+  // so restoration must change scrollTop rather than losing the point.
+  vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function (this: Range) {
+    const shift = (css('--reader-para-gap') === '1.4em' ? 12 : 0) + (css('--reader-text-indent') === '0' ? 6 : 0)
+    return new DOMRect(0, 24 + this.startOffset * 12 + shift - viewport.scrollTop, 1, 1)
+  })
+  viewport.scrollTop = 36 // code point 3 is at the reading threshold
+  const patch = vi.spyOn(api, 'patchSettings')
+  byLabel('设置')!.click()
+  await vi.waitFor(() => expect(setting('段间距 宽松')).not.toBeNull())
+  expect(setting('段间距 适中').getAttribute('aria-pressed')).toBe('true')
+  expect(setting('首行缩进').getAttribute('aria-pressed')).toBe('true')
+  expect(setting('点击翻屏 关闭').getAttribute('aria-pressed')).toBe('true')
+  setting('段间距 宽松').click()
+  await vi.waitFor(() => expect(viewport.scrollTop).toBe(48))
+  await vi.waitFor(() => expect(setting('首行缩进').disabled).toBe(false))
+  expect(css('--reader-para-gap')).toBe('1.4em')
+  setting('首行缩进').click()
+  await vi.waitFor(() => expect(viewport.scrollTop).toBe(54))
+  await vi.waitFor(() => expect(setting('段间距 紧凑').disabled).toBe(false))
+  expect(css('--reader-text-indent')).toBe('0')
+  setting('段间距 紧凑').click()
+  await vi.waitFor(() => expect(viewport.scrollTop).toBe(42))
+  await vi.waitFor(() => expect(setting('首行缩进').disabled).toBe(false))
+  expect(css('--reader-para-gap')).toBe('0.5em')
+  setting('点击翻屏 左右').click()
+  expect(localStorage.getItem('yreader.reader.para_gap')).toBe('compact')
+  expect(localStorage.getItem('yreader.reader.para_indent')).toBe('false')
+  expect(localStorage.getItem('yreader.reader.tap_zone')).toBe('horizontal')
+  expect(content.mock.calls[0]?.[1]).toBe(0)
+  expect(patch).not.toHaveBeenCalled()
+  close(); await setup({ initial: pos(0,0,3) })
+  await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
+  expect(css('--reader-para-gap')).toBe('0.5em'); expect(css('--reader-text-indent')).toBe('0')
+  byLabel('设置')!.click()
+  await vi.waitFor(() => expect(setting('点击翻屏 左右')?.getAttribute('aria-pressed')).toBe('true'))
+})
+
+it('uses the chapter-index fallback without a false partial-directory total in immersion', async () => {
+  await setup({ initial: pos(10, 0, 3), reportedTotal: 20 })
+  await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
+  const viewport = host!.querySelector<HTMLElement>('.reader-viewport')!
+  viewport.click()
+  await vi.waitFor(() => expect(host!.querySelector('.reader-immersive-progress')?.textContent).toBe('第 11 章 · 100%'))
+})

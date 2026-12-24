@@ -16,7 +16,7 @@ const rows: Model<'Chapter'>[] = ['开头', '中段', '结尾'].map((title, at) 
   is_volume: false, is_overridden: false, word_count: 8, url: 'https://conflict.fixture.invalid/' + at,
 }))
 
-async function open(conflicted: boolean) {
+async function open(conflicted: boolean, holdNext?: Promise<void>) {
   for (const name of ['showModal', 'close'] as const) {
     if (!HTMLDialogElement.prototype[name]) Object.defineProperty(HTMLDialogElement.prototype, name, {
       configurable: true, value(this: HTMLDialogElement) { this.open = name === 'showModal' },
@@ -36,11 +36,13 @@ async function open(conflicted: boolean) {
   } as Model<'Book'>)
   vi.spyOn(api, 'chapters').mockResolvedValue({ book_id: id, source_id: source, total: 3, items: rows })
   vi.spyOn(api, 'progress').mockResolvedValue(remote)
-  vi.spyOn(api, 'content').mockImplementation(async (_, index) => ({
-    chapter: rows[index]!, content: rows[index]!.title, cached: false, word_count: 2, source_id: source, is_overridden: false,
+  vi.spyOn(api, 'content').mockImplementation(async (_, index) => {
+    if (index === 2 && holdNext) await holdNext
+    return { chapter: rows[index]!, content: rows[index]!.title, cached: false, word_count: 2, source_id: source, is_overridden: false,
     prev_chapter_index: index > 0 ? index - 1 : undefined,
     next_chapter_index: index < 2 ? index + 1 : undefined,
-  }))
+    }
+  })
   const apiSave = vi.spyOn(api, 'saveProgress')
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/bookshelf', name: 'bookshelf', component: { render: () => h('div') } },
@@ -59,7 +61,7 @@ async function open(conflicted: boolean) {
 }
 afterEach(() => {
   app?.unmount(); host?.remove(); app = undefined; host = undefined
-  setSession(null); vi.unstubAllGlobals(); vi.restoreAllMocks()
+  setSession(null); localStorage.removeItem('yreader.reader.tap_zone'); window.getSelection()?.removeAllRanges(); vi.unstubAllGlobals(); vi.restoreAllMocks()
 })
 
 describe('TestOPT16ConflictNavigationAvailability', () => {
@@ -210,4 +212,109 @@ it('does not jump on Enter to a unique directory match while conflict is unresol
   keydown('Enter',{},search); await nextTick()
   expect(dialog.open).toBe(true); expect(host.querySelector('.chapter-body')?.textContent).toBe('中段')
   expect(apiSave).not.toHaveBeenCalled()
+})
+
+
+function tapFixture(host: HTMLElement) {
+  const viewport = host.querySelector<HTMLElement>('.reader-viewport')!
+  const scrollBy = vi.fn()
+  Object.defineProperties(viewport, { clientHeight: { value: 1000 }, scrollHeight: { value: 2000 }, scrollBy: { value: scrollBy } })
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 375, 1000))
+  const tap = async (x: number, y: number, target: Element = viewport) => {
+    target.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y }))
+    await nextTick()
+  }
+  const immersive = () => !!host.querySelector('.reader-chapter-mark')
+  const setting = (name: string) => host.querySelector<HTMLButtonElement>('button[aria-label="' + name + '"]')!
+  const settings = host.querySelector<HTMLButtonElement>('.reader-settings-toggle')!
+  return { viewport, scrollBy, tap, immersive, setting, settings }
+}
+
+it('applies both tap zones, preserves default click and settings-close priority, and suppresses interactive/selection taps', async () => {
+  const { host } = await open(false)
+  const { viewport, scrollBy, tap, immersive, setting, settings } = tapFixture(host)
+  await tap(180, 900); expect(immersive()).toBe(true)
+  await tap(180, 900); expect(immersive()).toBe(false)
+  settings.click(); await nextTick()
+  expect(setting('点击翻屏 关闭').getAttribute('aria-pressed')).toBe('true')
+  setting('点击翻屏 上下').click(); await nextTick()
+  expect(setting('点击翻屏 上下').getAttribute('aria-pressed')).toBe('true')
+  await tap(180, 900)
+  expect(host.querySelector('#reader-settings')).toBeNull()
+  expect(immersive()).toBe(false); expect(scrollBy).not.toHaveBeenCalled()
+  await tap(180, 100); await tap(180, 900)
+  expect(scrollBy.mock.calls).toEqual([[{ top: -850, behavior: 'auto' }], [{ top: 850, behavior: 'auto' }]])
+  const label = document.createElement('label'); const span = document.createElement('span'); label.append(span); viewport.append(label)
+  await tap(180, 900, span)
+  const button = document.createElement('button'); viewport.append(button)
+  await tap(180, 900, button)
+  const range = document.createRange(); range.selectNodeContents(host.querySelector('.chapter-body')!)
+  window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range)
+  expect(window.getSelection()!.isCollapsed).toBe(false)
+  await tap(180, 900)
+  expect(scrollBy).toHaveBeenCalledTimes(2)
+  window.getSelection()!.removeAllRanges()
+  await tap(180, 500); expect(immersive()).toBe(true)
+  await tap(180, 500); expect(immersive()).toBe(false)
+  settings.click(); await nextTick(); setting('点击翻屏 左右').click(); await nextTick()
+  await tap(350, 500) // close settings instead of paging
+  await tap(20, 500); await tap(350, 500)
+  expect(scrollBy.mock.calls.slice(-2)).toEqual([[{ top: -850, behavior: 'auto' }], [{ top: 850, behavior: 'auto' }]])
+  await tap(180, 500); expect(immersive()).toBe(true)
+  expect(localStorage.getItem('yreader.reader.tap_zone')).toBe('horizontal')
+})
+
+it('ignores tap zone paging during unresolved progress conflict', async () => {
+  localStorage.setItem('yreader.reader.tap_zone', 'vertical')
+  const { host, apiSave } = await open(true)
+  const { tap, scrollBy, immersive } = tapFixture(host)
+  await tap(180, 900); await tap(180, 500)
+  expect(scrollBy).not.toHaveBeenCalled(); expect(immersive()).toBe(false); expect(apiSave).not.toHaveBeenCalled()
+})
+
+it('ignores a tap while loading and the trailing synthetic click after a completed swipe', async () => {
+  localStorage.setItem('yreader.reader.tap_zone', 'vertical')
+  if (!Range.prototype.getBoundingClientRect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+    configurable: true, value: () => new DOMRect(0, 100, 1, 1),
+  })
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  const { host, apiSave } = await open(false, hold)
+  apiSave.mockImplementation(async (_, data, version) => ({ book_id: id, chapter_index: data.chapter_index,
+    char_offset: data.char_offset ?? 0, chapter_ratio: data.chapter_ratio ?? 0, version: version + 1 }))
+  const { viewport, tap, scrollBy, immersive, settings } = tapFixture(host)
+  let now = Date.now()
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const touch = (name: string, prop: string, x: number) => {
+    const event = new Event(name, { bubbles: true })
+    Object.defineProperty(event, prop, { value: [{ clientX: x, clientY: 500 }] })
+    viewport.dispatchEvent(event)
+  }
+  touch('touchstart', 'touches', 250); now += 100
+  touch('touchend', 'changedTouches', 100)
+  try {
+    await vi.waitFor(() => expect(viewport.getAttribute('aria-busy')).toBe('true'))
+    await tap(180, 900); expect(scrollBy).not.toHaveBeenCalled()
+  } finally { release() }
+  await vi.waitFor(() => expect(settings.disabled).toBe(false))
+  await vi.waitFor(() => expect(host.querySelector('.chapter-body')?.textContent).toBe('结尾'))
+  await tap(180, 500); expect(immersive()).toBe(false)
+  await tap(180, 900); expect(scrollBy).not.toHaveBeenCalled()
+  // A fresh tap is not suppressed by the previous swipe's bounded guard.
+  touch('touchstart', 'touches', 180); now += 50; touch('touchend', 'changedTouches', 180)
+  await tap(180, 900); expect(scrollBy).toHaveBeenCalledWith({ top: 850, behavior: 'auto' })
+})
+
+it('shows an inert immersive chapter fraction and updates it on scroll', async () => {
+  const { host } = await open(false)
+  const { viewport, tap } = tapFixture(host)
+  expect(host.querySelector('.reader-immersive-progress')).toBeNull()
+  viewport.scrollTop = 500; viewport.dispatchEvent(new Event('scroll'))
+  await tap(180, 500)
+  const badge = host.querySelector('.reader-immersive-progress')!
+  expect(badge.getAttribute('aria-hidden')).toBe('true')
+  expect(badge.textContent).toBe('第 2/3 章 · 50%')
+  viewport.scrollTop = 1000; viewport.dispatchEvent(new Event('scroll')); await nextTick()
+  expect(badge.textContent).toBe('第 2/3 章 · 100%')
+  await tap(180, 500); expect(host.querySelector('.reader-immersive-progress')).toBeNull()
 })
