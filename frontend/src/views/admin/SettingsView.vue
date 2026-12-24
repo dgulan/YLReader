@@ -8,7 +8,7 @@ import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
 import { useAccountProfile } from './settingsProfile'
 const config = useReaderConfig()
 const fontAppearance = useReaderDeviceAppearance()
-const account = useAccountProfile()
+const account = useAccountProfile({reloadOnSessionChange:true})
 function formatTime(raw?: string | null) {
   if (!raw) return '—'
   const d = new Date(raw)
@@ -23,8 +23,7 @@ async function reset() { try { await ElMessageBox.confirm('恢复默认主题和
     <section class="surface account-security" aria-labelledby="account-security-heading">
       <h2 id="account-security-heading">账号与安全</h2>
       <div class="button-row">
-        <RouterLink class="security-link" to="/settings/accounts">修改密码</RouterLink>
-        <RouterLink class="security-link" to="/settings/accounts#change-username">修改用户名</RouterLink>
+        <RouterLink class="security-link" to="/settings/accounts">修改账号与密码</RouterLink>
         <RouterLink class="security-link" to="/settings/sessions">登录设备管理</RouterLink>
         <RouterLink v-if="account.profile.value?.role === 'admin'" class="security-link" to="/settings/accounts#ordinary-accounts">普通账号管理</RouterLink>
       </div>
