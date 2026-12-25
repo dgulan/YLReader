@@ -326,9 +326,7 @@ func runVariant(v2 bool) error {
 			log.Error("isolated sandbox configuration unavailable")
 			return err
 		}
-		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
-		err = sb.Probe(probeCtx)
-		probeCancel()
+		err = probeSandboxStartup(ctx, sb.Probe, 5*time.Second, 150*time.Millisecond)
 		if err != nil {
 			log.Error("isolated sandbox workers unavailable")
 			return err
@@ -375,7 +373,7 @@ func runVariant(v2 bool) error {
 			api.YreaderJobsTotal.WithLabelValues(jobType, status).Inc()
 		})
 	wp.SetExecuteFunc(jobSvc.ExecuteJob)
-	wp.Start(shutdownCtx)
+	wp.Start(ctx)
 	defer func() {
 		shutdownTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -539,4 +537,30 @@ func (s sandboxFetcher) Do(ctx context.Context, method, rawURL string, body []by
 		return nil, err
 	}
 	return resp.Body, nil
+}
+
+// probeSandboxStartup bounds the isolated worker readiness check.
+func probeSandboxStartup(ctx context.Context, probe func(context.Context) error, timeout, interval time.Duration) error {
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var last error
+	for {
+		if err := probeCtx.Err(); err != nil {
+			if last != nil {
+				return last
+			}
+			return err
+		}
+		last = probe(probeCtx)
+		if last == nil {
+			return probeCtx.Err()
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-probeCtx.Done():
+			timer.Stop()
+			return last
+		case <-timer.C:
+		}
+	}
 }

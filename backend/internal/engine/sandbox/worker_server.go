@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -68,9 +69,20 @@ func ServeWorker(ctx context.Context, path string, terminate func()) error {
 		return ErrWorkerUnavailable
 	}
 	defer cleanup()
+	return serveWorkerListener(ctx, listener, hello, terminate)
+}
+
+// ServeWorker admits only after workerIsolation. Bound accepted connections
+// independently of JS evaluation, so a hello-only Probe never takes the JS slot.
+func serveWorkerListener(parent context.Context, listener net.Listener, hello workerHello, terminate func()) error {
+	ctx, cancel := context.WithCancel(parent)
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	programs := newProgramCache(DefaultProgramCacheEntries, DefaultProgramCacheBytes)
+	connSlots := make(chan struct{}, 8)
+	evalSlot := make(chan struct{}, 1)
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -79,7 +91,17 @@ func ServeWorker(ctx context.Context, path string, terminate func()) error {
 			}
 			return ErrWorkerUnavailable
 		}
-		serveWorkerSessionCached(ctx, conn, hello, terminate, programs)
+		select {
+		case connSlots <- struct{}{}:
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-connSlots }()
+				serveWorkerSessionWithSlot(ctx, conn, hello, terminate, programs, evalSlot)
+			}()
+		default:
+			conn.Close()
+		}
 	}
 }
 
@@ -88,18 +110,53 @@ func serveWorkerSession(parent context.Context, conn net.Conn, hello workerHello
 }
 
 func serveWorkerSessionCached(parent context.Context, conn net.Conn, hello workerHello, terminate func(), programs *programCache) {
+	serveWorkerSessionWithSlot(parent, conn, hello, terminate, programs, nil)
+}
+
+func serveWorkerSessionWithSlot(parent context.Context, conn net.Conn, hello workerHello, terminate func(), programs *programCache, evalSlot chan struct{}) {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(parent, DefaultScriptTimeout)
 	defer cancel()
 	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+		handshake := time.Now().Add(2 * time.Second)
+		if deadline.Before(handshake) {
+			handshake = deadline
+		}
+		_ = conn.SetDeadline(handshake)
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	if writeWorkerFrame(conn, wireHello, 0, hello) != nil {
 		return
 	}
-	f, err := readWorkerFrame(conn, func(k byte, s uint32) bool { return k == wireEval && s == 0 })
+	admitted := false
+	defer func() {
+		if admitted {
+			<-evalSlot
+		}
+	}()
+	f, err := readWorkerFrame(conn, func(k byte, s uint32) bool {
+		if k != wireEval || s != 0 {
+			return false
+		}
+		// readWorkerFrame validates the header before this callback. Acquire
+		// before it allocates a potentially large Eval body; waiting connections
+		// cannot multiply the worker's original input memory allowance.
+		if evalSlot != nil {
+			select {
+			case evalSlot <- struct{}{}:
+				admitted = true
+			case <-ctx.Done():
+				return false
+			}
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		deadline, _ := ctx.Deadline()
+		_ = conn.SetDeadline(deadline)
+		return true
+	})
 	if err != nil {
 		return
 	}
