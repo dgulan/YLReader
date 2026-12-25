@@ -26,6 +26,127 @@ import install_plan
 
 
 class SetupTest(unittest.TestCase):
+
+    def test_eu3_ask_defaults_and_bounded_required(self):
+        with patch("builtins.input",return_value="") as prompt:
+            self.assertEqual(setup.ask("端口","18443"),"18443")
+            self.assertIn("[默认：18443]",prompt.call_args.args[0])
+        for replies, expected in ((["","  ","value"],"value"), ([""]*3,None), ([EOFError()],None)):
+            with self.subTest(replies=replies), patch("builtins.input",side_effect=replies) as prompt, contextlib.redirect_stdout(io.StringIO()):
+                if expected:
+                    self.assertEqual(setup.ask("required"),expected)
+                else:
+                    with self.assertRaisesRegex(setup.SetupError,"缺少必填输入"):
+                        setup.ask("required")
+                self.assertEqual(prompt.call_count,len(replies))
+
+    def test_eu3_public_origin_reprompts(self):
+        for replies, expected in ((["","192.168.1.1","https://8.8.8.8:8510"],"https://8.8.8.8:8510"),
+                                  (["https://192.168.1.1","https://224.1.2.3","https://8.8.8.8/path"],None),
+                                  (["https://[::1]","http://8.8.8.8","https://8.8.8.8:0"],None),
+                                  ([EOFError()],None)):
+            with self.subTest(replies=replies), patch("builtins.input",side_effect=replies) as prompt, contextlib.redirect_stdout(io.StringIO()):
+                if expected:
+                    self.assertEqual(setup.ask_public_origin(), expected)
+                else:
+                    with self.assertRaisesRegex(setup.SetupError,"公网访问地址格式无效"):
+                        setup.ask_public_origin()
+                self.assertEqual(prompt.call_count,len(replies))
+
+    def run_eu3_fixture(self, mode, replies, *, busy=(), tls_check=None, real_certs=False):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            base=Path(tmp); pkg=base/"pkg"; pkg.mkdir()
+            shutil.copyfile(ROOT/"env.example",pkg/"env.example")
+            shutil.copyfile(ROOT.parent/"locks/image-identities.json",pkg/"IMAGE-IDENTITIES.json")
+            archive=base/"fixture.zip"; archive.write_bytes(b"fixture"); cfg=base/"cfg"
+            (base/"empty-tls").mkdir()
+            argv=["setup.py","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
+            if mode: argv += ["--mode",mode]
+            links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
+            for name,value in {"ROOT":pkg}.items(): stack.enter_context(patch.object(setup,name,value))
+            stack.enter_context(patch.object(sys,"argv",argv))
+            for name,value in {"verify_archive":None,"host_inputs":(links,[{"dst":"10.253.0.0/24"}],[]),
+                               "check_daemon_api":None,"check_compose_version":None,"direct_routing_guard":None,
+                               "inspect_loaded_roles":["app","worker","pg","valkey"]}.items():
+                stack.enter_context(patch.object(setup.preflight,name,return_value=value))
+            stack.enter_context(patch.object(setup.preflight,"check_port_available",side_effect=lambda lan,port: port not in busy))
+            if tls_check is not None:
+                stack.enter_context(patch.object(setup.preflight,"check_tls",side_effect=tls_check))
+            stack.enter_context(patch.object(setup.os,"geteuid",return_value=0))
+            stack.enter_context(patch.object(setup.os,"chown"))
+            if not real_certs:
+                stack.enter_context(patch.object(setup,"local_ca"))
+                stack.enter_context(patch.object(setup,"public_ca"))
+            # Real OpenSSL optionally runs for generated certificates; every other subprocess is mocked.
+            original=setup.run_step; calls=[]
+            def step(label, command, extra_env=None, stream=False):
+                calls.append(label)
+                if real_certs and command[0]=="/usr/bin/openssl":
+                    return original(label,command,extra_env,stream)
+            stack.enter_context(patch.object(setup,"run_step",side_effect=step))
+            prompts=[]; answers=iter(replies)
+            def reply(label):
+                self.assertFalse(cfg.exists(),"configuration must not exist before final confirmation")
+                prompts.append(label)
+                answer=next(answers)
+                return str(answer).replace("{base}",str(base))
+            stack.enter_context(patch("builtins.input",side_effect=reply))
+            out=io.StringIO(); stack.enter_context(contextlib.redirect_stdout(out)); stack.enter_context(contextlib.redirect_stderr(out))
+            code=setup.cli()
+            self.assertEqual(list(answers),[],"unexpected unused answers")
+            values=None
+            if cfg.exists() and (cfg/".env").exists():
+                values,_,_,_=install_plan.read_config(pkg,cfg/".env")
+                for key,val in values.items():
+                    if key.endswith("_PASSWORD") or key=="YLREADER_HEADER_KEY":
+                        self.assertNotIn(val,out.getvalue())
+            if code:
+                self.assertFalse(cfg.exists(),"early refusal must not leave partial config")
+                self.assertEqual(calls,["核对新项目资源归属"])
+            if real_certs and code==0:
+                self.assertTrue((cfg/"lan-tls/ca.pem").is_file())
+                self.assertTrue((cfg/"public-tls/ca.pem").is_file())
+                self.assertNotEqual((cfg/"lan-tls/ca.pem").read_bytes(),(cfg/"public-tls/ca.pem").read_bytes())
+                self.assertIn(str(cfg/"lan-tls/ca.pem"),out.getvalue())
+                self.assertIn(str(cfg/"public-tls/ca.pem"),out.getvalue())
+            return code,prompts,values,out.getvalue()
+
+    def test_eu3_dual_quick_menu_defaults(self):
+        code,prompts,values,out=self.run_eu3_fixture(None,["2","https://8.8.8.8:8510","","","yes"],real_certs=True)
+        self.assertEqual(code,0,out)
+        self.assertEqual(len(prompts),5)
+        self.assertIn("[默认：1]",prompts[0]); self.assertIn("公网访问地址",prompts[1])
+        self.assertIn("[默认：19443]",prompts[2]); self.assertIn("[默认：generate]",prompts[3])
+        self.assertEqual(values["YLREADER_V2_SUBNET"],"10.253.1.0/24")
+        self.assertEqual(values["YLREADER_V2_EGRESS_SUBNET"],"10.253.2.0/24")
+        self.assertEqual(values["YLREADER_V2_PUBLIC_HOST_PORT"],"19443")
+
+    def test_eu3_advanced_auto_or_custom_subnets(self):
+        for answers, net, egress in ((["","","","","y"],"10.253.1.0/24","10.253.2.0/24"),
+                                     (["","","y","10.250.50.0/24","10.250.51.0/24","","y"],"10.250.50.0/24","10.250.51.0/24")):
+            with self.subTest(answers=answers):
+                code,prompts,values,out=self.run_eu3_fixture("advanced",answers)
+                self.assertEqual(code,0,out)
+                self.assertEqual(values["YLREADER_V2_SUBNET"],net)
+                self.assertEqual(values["YLREADER_V2_EGRESS_SUBNET"],egress)
+                self.assertEqual(any("私网子网" in item for item in prompts),answers[2]=="y")
+
+    def test_eu3_existing_tls_refused_before_confirm(self):
+        for path in ("{base}/missing-tls","{base}/empty-tls"):
+            for mode,answers,label in (
+                ("advanced",["","","","existing",path,""],"已有局域网 TLS"),
+                ("dual",["https://8.8.8.8:8510","","existing",path],"已有公网 TLS")):
+                with self.subTest(mode=mode,path=path):
+                    code,prompts,_,out=self.run_eu3_fixture(mode,answers)
+                    self.assertEqual(code,1); self.assertIn(label,out)
+                    self.assertNotIn("确认执行",str(prompts))
+
+    def test_eu3_public_port_conflict_or_busy_before_cert(self):
+        for port,busy in (("18443",()),("19443",(19443,))):
+            code,prompts,_,out=self.run_eu3_fixture("dual",["https://8.8.8.8:8510",port],busy=busy)
+            self.assertEqual(code,1); self.assertIn("端口",out)
+            self.assertEqual(len(prompts),2)
+
     def test_ed2_version_matrix(self):
         for require, version, ok in ((True,"1.44",False),(True,"1.47",False),
                                      (True,"1.48",True),(False,"1.44",True),(False,"1.43",False)):
@@ -70,7 +191,7 @@ class SetupTest(unittest.TestCase):
                 argv=["setup.py","--mode","quick","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
                 with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[{"dst":"10.253.0.0/24"}],[])), patch.object(setup.preflight,"check_daemon_api"), patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","pg","valkey"]), patch.object(setup.os,"geteuid",return_value=0), patch.object(setup,"local_ca") as ca, patch.object(setup,"run_step") as run, patch("builtins.input",return_value=answer) as ask, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                     status=setup.cli()
-                self.assertEqual(ask.call_count, 5 if answer in ("","任意") else 1)
+                self.assertEqual(ask.call_count, 3 if answer in ("","任意") else 1)
                 if answer.lower() not in ("y","yes"):
                     self.assertEqual(status,1)
                     self.assertFalse(cfg.exists())
@@ -124,9 +245,9 @@ class SetupTest(unittest.TestCase):
             archive=base/"fixture.zip"; archive.write_bytes(b"fixture"); cfg=base/"cfg"
             argv=["setup.py","--mode","advanced","--source-mode","disabled","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
             links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
-            # access, port, private subnet, TLS choice/dir/origin, public origin/port/TLS choice/dir, final confirmation
+            # access, port, auto subnet choice, TLS choice/dir/origin, public origin/port/TLS choice/dir, final confirmation
             replies=["dual","","","existing","/tmp/lan-tls","","https://8.8.8.8:24443","","existing","/tmp/public-tls","YES"]
-            with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api") as api, patch.object(setup.preflight,"check_compose_version") as compose, patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","worker","pg","valkey"]), patch.object(setup,"run_step") as run, patch("builtins.input",side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api") as api, patch.object(setup.preflight,"check_compose_version") as compose, patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","worker","pg","valkey"]), patch.object(setup.preflight,"check_tls"), patch.object(setup,"run_step") as run, patch("builtins.input",side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
                 setup.main()
             self.assertFalse(api.call_args.args[-1]); self.assertFalse(compose.call_args.args[-1])
             values,access,source,_=install_plan.read_config(pkg,cfg/".env")
@@ -223,7 +344,7 @@ class SetupTest(unittest.TestCase):
 
     def test_confirmation_is_explicit(self):
         for replies, accepted, calls in ((["","invalid","Y"],True,3), (["","n"],False,2),
-                ([""]*5,False,5), ([EOFError()],False,1), (["YES"],True,1)):
+                ([""]*3,False,3), ([EOFError()],False,1), (["YES"],True,1)):
             with self.subTest(replies=replies), patch("builtins.input",side_effect=replies) as prompt, contextlib.redirect_stdout(io.StringIO()):
                 if accepted:
                     setup.confirm("boundary")
@@ -278,7 +399,7 @@ class SetupTest(unittest.TestCase):
                 archive=base/"fixture.zip"; archive.write_bytes(b"fixture"); cfg=base/"cfg"
                 argv=["setup.py","--mode","advanced","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
                 links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
-                replies=["dual","","","","generate","https://8.8.8.8:24443","","generate","",answer]
+                replies=["dual","","","generate","https://8.8.8.8:24443","","generate",answer]
                 out=io.StringIO()
                 with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api") as api, patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","worker","pg","valkey"]), patch.object(setup.os,"geteuid",return_value=0), patch.object(setup,"local_ca") as lan_ca, patch.object(setup,"public_ca",create=True) as pub_ca, patch.object(setup,"run_step") as run, patch("builtins.input",side_effect=replies) as prompt, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                     code=setup.cli()
@@ -340,7 +461,7 @@ class SetupTest(unittest.TestCase):
                     sums=base/"SHA256SUMS"
                     sums.write_text("a"*64+"  candidate.zip\n"+"b"*64+"  IMAGE-IDENTITIES.json\n")
                     argv += ["--checksums",str(sums)]
-                with patch.object(setup,"ROOT",pkg), patch.object(sys,"argv",argv), patch.object(setup.preflight,"verify_archive") as v, patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api"), patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=[] if pull=="yes" else ["app","worker","pg","valkey"]), patch.object(setup,"ask",side_effect=reply), patch.object(setup,"confirm"), patch.object(setup,"run_step",side_effect=step), contextlib.redirect_stdout(buf):
+                with patch.object(setup,"ROOT",pkg), patch.object(sys,"argv",argv), patch.object(setup.preflight,"verify_archive") as v, patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api"), patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=[] if pull=="yes" else ["app","worker","pg","valkey"]), patch.object(setup.preflight,"check_tls"), patch.object(setup,"ask",side_effect=reply), patch.object(setup,"confirm"), patch.object(setup,"run_step",side_effect=step), contextlib.redirect_stdout(buf):
                     setup.main()
                 v.assert_called_once_with(pkg,archive,"a"*64)
                 labels=[x[0] for x in calls]
