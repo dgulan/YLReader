@@ -36,6 +36,14 @@ func (l *LocalFS) Root() string { return l.root }
 
 // validateKey 拒绝绝对路径、上跳与 NUL，防止越出 root。
 func validateKey(key string) error {
+	if key == "" || strings.ContainsAny(key, "\x00\\") || strings.HasPrefix(key, "/") {
+		return ErrInvalidKey
+	}
+	for _, part := range strings.Split(key, "/") {
+		if part == ".." || part == "." {
+			return ErrInvalidKey
+		}
+	}
 	cleanKey := filepath.Clean(key)
 	if cleanKey == "." || cleanKey == "" ||
 		strings.HasPrefix(cleanKey, "/") || strings.HasPrefix(cleanKey, `\`) ||
@@ -224,6 +232,9 @@ func (l *LocalFS) DeletePrefix(ctx context.Context, prefix string) error {
 	var dirs []string
 	walkErr := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
 			return err
 		}
 		if cerr := ctx.Err(); cerr != nil {
@@ -233,7 +244,10 @@ func (l *LocalFS) DeletePrefix(ctx context.Context, prefix string) error {
 			dirs = append(dirs, p)
 			return nil
 		}
-		return os.Remove(p)
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
 	})
 	if walkErr != nil {
 		return walkErr

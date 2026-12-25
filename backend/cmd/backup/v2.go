@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -44,6 +45,30 @@ func runV2(ctx context.Context, args []string, out, errs io.Writer) int {
 	defer stop()
 	ctx, cancel := context.WithTimeout(signalCtx, duration)
 	defer cancel()
+	if verb == "v2-library-check" {
+		valid := filepath.IsAbs(o.Storage) && filepath.Clean(o.Storage) == o.Storage
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name != "storage" && f.Name != "timeout" {
+				valid = false
+			}
+		})
+		if !valid {
+			fmt.Fprintln(errs, "invalid v2 library-check arguments")
+			return 2
+		}
+		report, e := backup.CheckLibrary(ctx, o.Storage)
+		if e != nil {
+			fmt.Fprintln(errs, "v2 library-check storage unavailable")
+			return 3
+		}
+		if json.NewEncoder(out).Encode(report) != nil {
+			return 3
+		}
+		if !report.OK {
+			return 4
+		}
+		return 0
+	}
 	o.DSN = os.Getenv("DATABASE_URL")
 	o.ValkeyURL = os.Getenv("VALKEY_URL")
 	var e error
@@ -113,7 +138,7 @@ func runV2(ctx context.Context, args []string, out, errs io.Writer) int {
 		var staged *backup.AppOperationError
 		if errors.As(e, &staged) {
 			fmt.Fprintln(errs, staged)
-		} else if e == backup.ErrV2Auth || e == backup.ErrV2Format || e == backup.ErrV2Target || e == backup.ErrAppBudget || e == backup.ErrObjectReferences || e == backup.ErrHeaderKeyring || e == backup.ErrHeaderDecrypt {
+		} else if e == backup.ErrV2Auth || e == backup.ErrV2Format || e == backup.ErrV2Target || e == backup.ErrAppBudget || e == backup.ErrObjectReferences || e == backup.ErrHeaderKey || e == backup.ErrHeaderKeyring || e == backup.ErrHeaderDecrypt {
 			fmt.Fprintln(errs, e)
 		} else if errors.Is(e, os.ErrExist) {
 			fmt.Fprintln(errs, "archive or report already exists; never overwritten")

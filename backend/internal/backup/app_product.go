@@ -52,6 +52,9 @@ func appStageErr(e error) error {
 	if errors.Is(e, ErrObjectReferences) {
 		return ErrObjectReferences
 	}
+	if errors.Is(e, ErrHeaderKey) {
+		return ErrHeaderKey
+	}
 	if errors.Is(e, ErrHeaderKeyring) {
 		return ErrHeaderKeyring
 	}

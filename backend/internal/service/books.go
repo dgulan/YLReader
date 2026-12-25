@@ -472,6 +472,22 @@ var coverContentTypes = map[string]bool{
 	"image/x-icon": true, "image/vnd.microsoft.icon": true,
 }
 
+// coverExtensionForMediaType derives a storage-safe suffix from the shared
+// raster whitelist, never from an untrusted EPUB href or filename.
+func coverExtensionForMediaType(mediaType string) (string, bool) {
+	if !coverContentTypes[mediaType] {
+		return "", false
+	}
+	switch mediaType {
+	case "image/jpeg", "image/jpg":
+		return "jpg", true
+	case "image/x-icon", "image/vnd.microsoft.icon":
+		return "ico", true
+	default:
+		return strings.TrimPrefix(mediaType, "image/"), true
+	}
+}
+
 // WithImportedCovers enables authenticated cover reads from the v2 local store.
 func (s *BookService) WithImportedCovers(enabled bool) *BookService {
 	s.localCovers = enabled
