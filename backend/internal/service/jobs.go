@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yreader/backend/internal/engine/fetcher"
+	"yreader/backend/internal/engine/parser"
 	"yreader/backend/internal/engine/sandbox"
 	"yreader/backend/internal/pkg/cache"
 	"yreader/backend/internal/repository"
@@ -485,6 +486,26 @@ func (c *jobCache) SetEX(ctx context.Context, key string, value []byte, ttl time
 
 var errJobEffectUnconfirmed = errors.New("job side effect could not be confirmed")
 
+// Classify only known source/rule failures, not ambiguous database/cache effects.
+func isJobSourceRuleError(err error) bool {
+	return errors.Is(err, sandbox.ErrRuleExecution) ||
+		errors.Is(err, sandbox.ErrUnsupportedRule) ||
+		errors.Is(err, sandbox.ErrSandboxTimeout) ||
+		errors.Is(err, sandbox.ErrSandboxOutputLimit) ||
+		errors.Is(err, sandbox.ErrSandboxPanic) ||
+		errors.Is(err, parser.ErrRuleSyntax) ||
+		errors.Is(err, repository.ErrInvalidArgument) ||
+		errors.Is(err, fetcher.ErrUnsafeURL) ||
+		errors.Is(err, fetcher.ErrSSRFBlocked) ||
+		errors.Is(err, fetcher.ErrRateLimit) ||
+		errors.Is(err, fetcher.ErrUpstreamError) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+func isJobSourceTimeout(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, sandbox.ErrSandboxTimeout)
+}
+
 func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxChapters int) error {
 	job := x.job
 	if s.content == nil || s.content.ft == nil {
@@ -579,9 +600,30 @@ func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxC
 			if err := checkJobExecution(ctx, s.jobs, s.pool, x); err != nil {
 				return err
 			}
+			latestSrc, err := s.sources.Get(ctx, s.pool, job.UserID, sourceID)
+			if ctx.Err() != nil {
+				return s.stopExecution(ctx, x, true)
+			}
+			if errors.Is(err, repository.ErrNotFound) || (err == nil && !latestSrc.Enabled) {
+				return s.failJob(ctx, x, "content_unavailable", "target source removed or disabled")
+			}
+			if err != nil {
+				return err
+			}
 			fetch.failure = nil
 			failure := content.WarmChapterForSource(ctx, job.UserID, bookID, src, chapter)
-			if (observedHealth != nil && observedHealth.uncertain) || (observedCache != nil && observedCache.uncertain) {
+			if observedCache != nil && observedCache.uncertain {
+				return errJobEffectUnconfirmed
+			}
+			if observedHealth != nil && observedHealth.uncertain {
+				// A source deleted during this chapter can invalidate the health
+				// foreign key. Confirm deletion before making a terminal write.
+				if ctx.Err() == nil {
+					_, readErr := s.sources.Get(ctx, s.pool, job.UserID, sourceID)
+					if errors.Is(readErr, repository.ErrNotFound) {
+						return s.failJob(ctx, x, "content_unavailable", "target source removed or disabled")
+					}
+				}
 				return errJobEffectUnconfirmed
 			}
 			if ctx.Err() != nil {
@@ -591,9 +633,9 @@ func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxC
 			switch {
 			case failure == nil:
 				succeeded++
-			case fetch.failure != nil && errors.Is(fetch.failure, context.DeadlineExceeded):
+			case isJobSourceTimeout(failure) || isJobSourceTimeout(fetch.failure):
 				sourceTimeouts++
-			case fetch.failure != nil || errors.As(failure, &httpFailure) || errors.Is(failure, sandbox.ErrRuleExecution):
+			case fetch.failure != nil || errors.As(failure, &httpFailure) || isJobSourceRuleError(failure):
 				// A source failure does not stop attempts at other chapters.
 			default:
 				return failure
@@ -658,13 +700,17 @@ func (s *JobService) executeTOCRefresh(ctx context.Context, x *jobExecution) err
 	}
 	if err != nil {
 		if fetch.failure != nil && errors.Is(err, fetch.failure) {
-			if errors.Is(fetch.failure, context.DeadlineExceeded) {
+			if isJobSourceTimeout(fetch.failure) {
 				return s.failJob(ctx, x, "source_timeout", "source request timed out")
 			}
 			return s.failJob(ctx, x, "source_request_failed", "toc refresh failed")
 		}
 		var httpFailure *fetcher.HTTPStatusError
-		if errors.As(err, &httpFailure) || errors.Is(err, sandbox.ErrRuleExecution) {
+		if isJobSourceTimeout(err) {
+			return s.failJob(ctx, x, "source_timeout", "source request timed out")
+		}
+		if errors.As(err, &httpFailure) || isJobSourceRuleError(err) ||
+			errors.Is(err, repository.ErrNotFound) || errors.Is(err, ErrNoMatchingSource) || errors.Is(err, ErrRelocationFailed) {
 			return s.failJob(ctx, x, "source_request_failed", "toc refresh failed")
 		}
 		return err

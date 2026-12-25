@@ -149,11 +149,10 @@ func (wp *WorkerPool) deadline() time.Time {
 
 func jobControlContext(ctx context.Context, maxTime time.Duration, stopAt time.Time, detached bool) (context.Context, context.CancelFunc) {
 	deadline := earlier(time.Now().Add(maxTime), stopAt)
-	if parent, ok := ctx.Deadline(); ok {
-		deadline = earlier(deadline, parent)
-	}
 	if detached {
 		ctx = context.WithoutCancel(ctx)
+	} else if parent, ok := ctx.Deadline(); ok {
+		deadline = earlier(deadline, parent)
 	}
 	return context.WithDeadline(ctx, deadline)
 }
