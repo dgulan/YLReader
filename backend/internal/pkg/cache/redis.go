@@ -63,6 +63,9 @@ func (r *Redis) Get(ctx context.Context, key string) ([]byte, error) {
 		if _, err := readFull(br, buf); err != nil {
 			return nil, err
 		}
+		if buf[n] != '\r' || buf[n+1] != '\n' {
+			return nil, fmt.Errorf("redis: malformed bulk terminator")
+		}
 		return buf[:n], nil
 	default:
 		return nil, fmt.Errorf("redis: unexpected reply %q", line)
@@ -91,6 +94,9 @@ func (r *Redis) SetEX(ctx context.Context, key string, value []byte, ttl time.Du
 	if len(line) > 0 && line[0] == '-' {
 		return fmt.Errorf("redis: %s", line[1:])
 	}
+	if line != "+OK" {
+		return fmt.Errorf("redis: unexpected SETEX reply")
+	}
 	return nil
 }
 
@@ -117,6 +123,9 @@ func (r *Redis) Keys(ctx context.Context, pattern string) ([]string, error) {
 		n, err := strconv.Atoi(line[1:])
 		if err != nil {
 			return nil, fmt.Errorf("redis: bad array length %q", line[1:])
+		}
+		if n < 0 {
+			return nil, nil
 		}
 		out := make([]string, 0, n)
 		for i := 0; i < n; i++ {
@@ -215,6 +224,9 @@ func readBulk(br *bufio.Reader) (string, error) {
 	buf := make([]byte, n+2)
 	if _, err := readFull(br, buf); err != nil {
 		return "", err
+	}
+	if buf[n] != '\r' || buf[n+1] != '\n' {
+		return "", fmt.Errorf("redis: malformed bulk terminator")
 	}
 	return string(buf[:n]), nil
 }

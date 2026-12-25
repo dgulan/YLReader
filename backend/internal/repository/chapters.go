@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"time"
 
@@ -103,6 +104,9 @@ func (r *ChapterRepository) insertBatch(ctx context.Context, q Querier, rows []C
 		)
 	}
 	_, err := q.Exec(ctx, string(sql), args...)
+	if isUniqueViolation(err) {
+		return fmt.Errorf("%w: %w", ErrDuplicate, err)
+	}
 	return err
 }
 
