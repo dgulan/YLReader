@@ -800,7 +800,7 @@ class PayloadLockTest(unittest.TestCase):
     def test_payload_lock_all_19_source_bytes_and_git_modes(self):
         repo = ROOT.parents[3]
         rows = (ROOT.parent / "locks/payload-sha256.tsv").read_text().splitlines()
-        self.assertEqual(len(rows), 19)
+        self.assertEqual(len(rows), 20)
         names = set()
         for row in rows:
             digest, mode, name, path = row.split("\t")

@@ -51,11 +51,11 @@ class LauncherContract(unittest.TestCase):
             spec.loader.exec_module(self.launcher)
         self.sides={"ylreader-install.py":script.read_bytes(),"IMAGE-IDENTITIES.json":b"fixture", "RELEASE-NOTES.md":b"notes"}
         for n,b in self.sides.items(): (self.download/n).write_bytes(b)
-        self.files=self.sides|{"setup.py":b"synthetic setup", "install-fresh.sh":b"script","maintain.sh":b"maintenance"}
+        self.files=self.sides|{"setup.py":b"synthetic setup", "upgrade.py":b"synthetic upgrade", "install-fresh.sh":b"script","maintain.sh":b"maintenance"}
         self.files.update({f"fixture-{n}.txt":b"synthetic" for n in range(13)})
         self.archive=self.download/ZIP
         self.args=SimpleNamespace(directory=self.download,archive=None,install_dir=self.target,
-                                  project_name=PROJECT, config_dir=self.base/"config",mode="quick")
+                                  project_name=PROJECT, config_dir=self.base/"config",mode="quick",upgrade=False)
         self.build()
 
     def build(self, extra=None, alter=None, bad_inner=False):
@@ -103,6 +103,30 @@ class LauncherContract(unittest.TestCase):
            "--checksums",str(self.download/"SHA256SUMS"),"--project-name",PROJECT,"--config-dir",str(self.base/"config"),"--mode","quick"],cwd=self.target)
         self.assertEqual((self.target/"install-fresh.sh").stat().st_mode&0o777,0o755)
         self.assertEqual((self.target/"setup.py").stat().st_mode&0o777,0o644)
+
+    def test_upgrade_delegation_and_old_directory_refusal(self):
+        self.args.upgrade=True
+        self.args.mode=None
+        with patch.object(self.launcher.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(self.invoke(),0)
+            self.assertEqual(run.call_args.args[0], [sys.executable,"-B",str(self.target/"upgrade.py"),
+                "--archive",str(self.archive),"--checksums",str(self.download/"SHA256SUMS"),
+                "--project-name",PROJECT,"--config-dir",str(self.base/"config")])
+        (self.target/"upgrade.py").unlink()
+        before=self.existing_snapshot()
+        with patch.object(self.launcher.subprocess,"run") as run:
+            with self.assertRaisesRegex(ValueError,"全新的 --install-dir"):
+                self.invoke()
+            run.assert_not_called()
+        self.assertEqual(self.existing_snapshot(),before)
+
+    def test_upgrade_mode_conflict(self):
+        with patch.object(sys,"argv",["ylreader-install.py","--upgrade","--mode","quick"]), \
+                patch.object(self.launcher.subprocess,"run") as run:
+            with self.assertRaises(SystemExit) as e:
+                self.launcher.main()
+            self.assertEqual(e.exception.code,2)
+            run.assert_not_called()
 
     def test_launcher_missing_or_multiple_archives(self):
         other=self.download/"YLReader-v9-linux-amd64-install.zip"
@@ -286,10 +310,10 @@ class InstallContract(unittest.TestCase):
         mod=importlib.util.module_from_spec(spec)
         with patch.object(sys,"dont_write_bytecode",True): spec.loader.exec_module(mod)
         target=self.scratch/"launcher-extraction"
-        a=SimpleNamespace(directory=self.out,archive=None,install_dir=target,project_name=PROJECT,config_dir=None,mode="quick")
+        a=SimpleNamespace(directory=self.out,archive=None,install_dir=target,project_name=PROJECT,config_dir=None,mode="quick",upgrade=False)
         with patch.object(mod.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
             self.assertEqual(mod.launch(a,script),0)
-        self.assertEqual(len(list(target.iterdir())),20)
+        self.assertEqual(len(list(target.iterdir())),21)
         self.assertEqual({p.name:p.read_bytes() for p in target.iterdir()},{p.name:p.read_bytes() for p in self.pkg.iterdir()})
         run.assert_called_once()
 

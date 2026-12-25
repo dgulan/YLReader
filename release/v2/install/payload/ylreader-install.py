@@ -81,7 +81,7 @@ def validated_members(raw, sidecars):
             require(total <= LIMIT, "ZIP 解压体积超过 2 MiB")
         require(z.testzip() is None, "ZIP CRC 校验失败")
         data = {i.filename: (z.read(i), stat.S_IMODE(i.external_attr >> 16)) for i in z.infolist()}
-    require(len(data) == 20 and {"SHA256SUMS", "setup.py", *SIDECARS} <= set(data), "ZIP 成员数量或必要成员不匹配")
+    require(len(data) == 21 and {"SHA256SUMS", "setup.py", "upgrade.py", *SIDECARS} <= set(data), "ZIP 成员数量或必要成员不匹配")
     inner = sums(data["SHA256SUMS"][0], set(data)-{"SHA256SUMS"})
     require(all(sha(data[n][0]) == digest for n,digest in inner.items()), "ZIP 内层校验失败")
     require(all(data[n][0] == value for n,value in sidecars.items()), "ZIP 与外部侧件不同版本")
@@ -119,7 +119,9 @@ def launch(a, self_path):
     st = destination.lstat()
     require(stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700 and
             st.st_uid == os.geteuid(), "安装目录必须是当前用户所有的 0700 普通目录")
-    require(set(p.name for p in destination.iterdir()) == set(data), "解包目录成员不完全一致；禁止覆盖或清理")
+    require(set(p.name for p in destination.iterdir()) == set(data),
+            "安装目录已有其他版本；轻量升级请指定全新的 --install-dir（不要覆盖旧安装目录）"
+            if a.upgrade else "解包目录成员不完全一致；禁止覆盖或清理")
     for name,(content,mode) in data.items():
         target=destination/name
         st=target.lstat()
@@ -128,7 +130,7 @@ def launch(a, self_path):
                 "解包目录成员内容、权限或类型不一致；禁止覆盖或清理")
     if existing:
         print("检测到同版本已核验解包目录，直接续跑安装向导（不覆写已有文件）。", flush=True)
-    cmd=[sys.executable,"-B",str(destination/"setup.py"),"--archive",str(archive),"--checksums",str(checksum)]
+    cmd=[sys.executable,"-B",str(destination/("upgrade.py" if a.upgrade else "setup.py")),"--archive",str(archive),"--checksums",str(checksum)]
     for flag,value in (("--project-name",a.project_name),("--config-dir",a.config_dir),("--mode",a.mode)):
         if value is not None:
             cmd.extend((flag,str(value)))
@@ -144,7 +146,9 @@ def main():
     p.add_argument("--install-dir",type=Path,default=Path("/opt/ylreader-v2-install"))
     p.add_argument("--project-name")
     p.add_argument("--config-dir",type=Path)
-    p.add_argument("--mode",choices=("quick","dual","advanced"))
+    choice=p.add_mutually_exclusive_group()
+    choice.add_argument("--mode",choices=("quick","dual","advanced"))
+    choice.add_argument("--upgrade",action="store_true",help="同代固定摘要原地升级（新安装目录）")
     try:
         return launch(p.parse_args(),Path(__file__).absolute())
     except Refusal as exc:
