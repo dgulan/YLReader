@@ -106,3 +106,30 @@ describe('neighbor preloading', () => {
     expect(load).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('cache preference after an offline bootstrap', () => {
+  it('opens the matching cached chapter without a network call', async () => {
+    const { request, io } = fixture()
+    expect(await loadChapter({ ...request, preferCache: true }, io)).toEqual({ result: content, cached: true })
+    expect(io.fetch).not.toHaveBeenCalled(); expect(io.write).not.toHaveBeenCalled()
+  })
+  it.each(['miss', 'read-error'])('uses the original network path when cache is %s', async kind => {
+    const { request, io } = fixture()
+    if (kind === 'read-error') io.read.mockRejectedValueOnce(new Error('storage unavailable'))
+    else io.read.mockResolvedValueOnce(undefined as unknown as typeof content)
+    expect(await loadChapter({ ...request, preferCache: true }, io)).toEqual({ result: content, cached: false })
+    expect(io.fetch).toHaveBeenCalledTimes(1)
+  })
+  it('ignores cache preference for explicit refresh', async () => {
+    const { request, io } = fixture()
+    expect((await loadChapter({ ...request, preferCache: true, refresh: true }, io)).cached).toBe(false)
+    expect(io.read).not.toHaveBeenCalled(); expect(io.fetch).toHaveBeenCalledExactlyOnceWith(request.bookId, request.index, request.signal, true)
+  })
+  it('discards cache completion after cancellation before starting a network request', async () => {
+    const { request, io, controller } = fixture(), pending = deferred<typeof content>()
+    io.read.mockReturnValueOnce(pending.promise)
+    const work = loadChapter({ ...request, preferCache: true }, io)
+    controller.abort(); pending.resolve(content)
+    await expect(work).rejects.toMatchObject({ name: 'AbortError' }); expect(io.fetch).not.toHaveBeenCalled()
+  })
+})

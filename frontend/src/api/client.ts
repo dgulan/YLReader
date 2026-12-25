@@ -1,3 +1,4 @@
+import { RequestDeadlineError } from './deadline'
 import type { components } from './schemaV2'
 import { BrowserSessionV2, BrowserSessionError, clearLegacyBrowserCredentialKeys, type BrowserAccountV2 } from './browserSessionV2'
 // Legacy token shape is a compile-time fixture for historical tests only.
@@ -262,6 +263,7 @@ export async function requestBookCover(bookId: string, signal: AbortSignal): Pro
 }
 export function jsonBody(data: unknown): RequestInit { return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } }
 export function errorText(error: unknown) {
+  if (error instanceof RequestDeadlineError) return '网络连接超时，请检查信号后重试'
   if (error instanceof ApiError) {
     const messages: Record<string, string> = {
       import_timeout: '导入处理超时，结果尚未确认。请先刷新书架，必要时重新选择同一文件。',
