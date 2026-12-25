@@ -1,28 +1,20 @@
-# YLReader v2.0.0-rc.6 · 搜书、阅读与极速安装预发行
+# YLReader v2.0.0-rc.7 · 轻量升级、移动阅读与简易安装预发行
 
-**非 latest Pre-release / NOT_GA_READY。** 推荐新的 Linux/amd64 实例试用，不是通用原地升级包。直接晋升 RC6-BUILD-01 已独立审定的 App/Worker 冻结 OCI 原件（零重建、零重压缩），匿名远端 manifest、config、5+1 DiffIDs 与原件一致。4 个 Go 二进制与 RC.5 逐字节一致；PG 16.16 与 Valkey 8.1.13 固定不变。历史 RC.1–RC.5 和 latest v1.1.4 不变。
+**非 latest Pre-release / NOT_GA_READY。** 本版直接晋升 RC7-BUILD-01 单次离线构建并独立审定的冻结 OCI，零重建、零重压缩。匿名远端 manifest、config、5+1 DiffIDs 及压缩层摘要与原件一致。PG 16.16 与 Valkey 8.1.13 保持固定，历史 RC.1–RC.6 及 latest = v1.1.4 不变。
 
-## 八组体验改善（九个独立合入批次）
+## 自 RC.6 以来的主要改善（PR #26–#38）
 
-- 阅读（READER-UX-03/04）：可选点击屏幕分区翻屏（默认关闭）、段距与首行缩进、沉浸章节标题与低干扰百分比；去除重复章末导航，保留唯一底部翻章入口。
-- 书源管理（SOURCE-UX-01）：当前页分组过滤、失败次数与排序、仅当前可见已启用失败非内置源的安全批量选择。
-- 运维（OPS-UX-01）：允许合格 LXC 独立 veth 主网卡，继续拒绝宿主侧 veth；只读 diagnose 显示受管服务、卷和健康，真实 LXC 尚未验证。
-- 书架（SHELF-UX-01）：登录保留提示和移动端标题/触点调整。
-- 书架（SHELF-UX-02）：紧凑章节/进度显示、完整标题及移动发现布局。
-- 设置（SETTINGS-UX-01）：书源编辑与调试操作布局、账号/会话入口，窄屏按钮间距修正。
-- 搜索（SEARCH-UX-01）：相关度排序、账号隔离的最近搜索、过滤及快捷阅读。
-- 搜索（SEARCH-UX-02）：显式健康/分组/单源搜索范围与原有全源路径区分；不改变后端合同。
+- 运维：整栈安全启停、保留六具名卷的显式卸载、状态自检，以及备份/恢复指引。
+- 账号：用户名与密码统一确认及原子更新，失败不部分提交，保留账号/会话隔离与安全门禁。
+- 阅读与设置：阅读页、书签、目录章节检索、设置与会话操作的定向细节优化；弱网等待有界、可复用已缓存章节，避免无谓重复请求。
+- 移动端：书源管理与书架紧凑布局、关键操作与窄屏触点改善，防止过期弹窗操作；合成 Chrome 几何验证通过，尚非真实手机弱网验收。
+- 安装：同版本已校验的私有解包目录安全续跑，中文默认值与确认提示，极速 LAN-only、双入口与高级自定义三档向导；按原 TLS/Origin 合同校验证书，拒绝覆盖既有配置和项目。
+- 同代轻量升级与回退：新增 `--upgrade` 入口及 `upgrade.py --rollback`。严格核对原 Compose 链和资源身份、固定 PG/Valkey 摘要与只读 schema-v2 check；只更新 App/Worker，原子备份并切换 0600 .env，保留密码、网络、证书和六具名卷。需要数据库迁移、网络合同变化或不兼容时拒绝，改走 Format 2 配对备份及独立恢复。**不是所有版本的通用原地升级保证。**
 
-## 新装体验（EASY-DEPLOY-02）
+## 使用与资格边界
 
-下载同页五件资产：YLReader-v2.0.0-rc.6-linux-amd64-install.zip、IMAGE-IDENTITIES.json、RELEASE-NOTES.md、ylreader-install.py、SHA256SUMS。独立核对官方外层 SHA256SUMS 来源与摘要，执行 sha256sum -c SHA256SUMS，然后 python3 -B ylreader-install.py。标准库引导器核验自身与 ZIP/侧件、安全解包并委托向导；免 unzip。中文只读体检、合格单 LAN IP 自动选择、端口冲突明确确认、配置/证书/网段自动准备、最终 y/yes 一次确认，仅拉缺失固定摘要镜像。高级模式保留已有证书、dual 与外部书源禁用选项。
+下载同页五件资产：YLReader-v2.0.0-rc.7-linux-amd64-install.zip、ylreader-install.py、IMAGE-IDENTITIES.json、RELEASE-NOTES.md、SHA256SUMS。独立核对可信 SHA256SUMS 的来源和摘要，再执行 `sha256sum -c SHA256SUMS`、`python3 -B ylreader-install.py`。同代升级请先完成备份，严格按 INSTALL.md 以新安装目录、实际原项目名及原配置目录执行 `--upgrade`。不使用裸 compose up 覆盖旧实例。
 
-默认 App 出网要求 Docker Engine ≥28.0（API ≥1.48）、Compose ≥2.33.1；disabled 至少 Engine ≥25.0（API ≥1.44）、Compose v2+ 且实际保留探活字段。版本与实际渲染均为硬门禁。不自动升级 Docker，不覆盖旧项目、配置或卷。不自动改路由器、防火墙、客户端信任；用户独立核对公共 ca.pem。五常驻自动重启、PG/Valkey 私网、双 Worker 无网络、认证/TLS/Origin/SSRF/数据契约不变。
+Linux/amd64；默认 App 出网需 Docker Engine ≥28.0（API ≥1.48）、Compose ≥2.33.1；disabled 至少 API ≥1.44、Compose v2+。两种模式均须通过实际渲染门禁。五常驻自动重启、PG/Valkey 私网、双 Worker 无网络、认证/TLS/Origin/SSRF 不变。不会自动配置防火墙、路由器或客户端 CA 信任。
 
-## 本次验证与限制
-
-RC6 离线单次构建及 OCI 身份、前端已验产物、原四 Go 二进制匹配；相关前端与安装工程独立审计通过，setup 31/31、installer 16/16、完整 CI、19/19 内层摘要和外部五资产确定性验证。真实 RC.6 从单文件引导器开始的新装、真实 LXC、iPhone/Safari/WebKit、真实书源、WAN、冷启动和通用原地升级仍为 NOT_RUN；不将 RC.5 动态或历史单源烟测冒称 RC.6 验收。历史 RC.5 隔离 VM 实测 LAN 向导新装 12 秒、Chrome 桌面及模拟 375px、精确进度/书签停启重建通过，空闲 CPU 同 VM 有界 6.89%→1.30%，均只适用于历史测量。
-
-保留所有既有风险：高争用域书源/相对 XPath、Firefox 辅助式 PWA 回退、真实公网及完整出网矩阵、现场 Worker 崩溃、冷启动、混合版本升级未验证。早期供应链审查仅限相应历史固定制品，不代表 RC.6 新镜像重新扫描或零风险。Format 2 应用备份默认明文及暂存预算 4 GiB，书库需独立配对保护；同盘恢复不等于灾备。已有实例按对应版本备份、独立恢复、验证后切换，禁止直接覆盖；详见 INSTALL.md 与 BACKUP-RECOVERY.md。
-
-正式统计 64/60/322/139/406 不变，NOT_GA_READY。
+本轮离线升级测试 16/16、向导 46/46、安装包定向测试 21/21。历史隔离 VM、LAN/Chrome、单源实测仍仅作其原限定版本证据。真实 RC.7 LXC 新装/升级与回退、真实 iPhone 弱网/Safari、公网、全量真实书源及冷启动未完成正式验收（NOT_RUN）。不将合成或离线测试冒称实机通过。保留既有风险；Format 2 默认明文/暂存预算 4 GiB，书库需独立配对保护；同盘恢复不等于灾备。正式统计 64/60/322/139/406 不变。
