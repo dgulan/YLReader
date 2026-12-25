@@ -24,6 +24,10 @@ const { text, sourceUrl, fileLabel, dryRun, result, busy, error, canPreview, can
     return true
   } catch { return false }
 })
+const showImport = ref(false)
+watch([busy, dryRun, result, error, fileLabel], values => {
+  if (values.some(Boolean)) showImport.value = true
+})
 const creating = ref(false), exporting = ref(false), showCreate = ref(false), manageNotice = ref(''), manageError = ref(''), listError = ref('')
 const draft = reactive({ url: '', name: '', group: '默认', type: 0, enabled: true, enabledExplore: true, weight: 0, rules: '{}', header: '{}' })
 const filterText = ref(''), filter = ref(''), selecting = ref(false), deleting = ref(false), loading = ref(false)
@@ -313,29 +317,8 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <main class="page-width settings-density admin-page"><div class="page-heading"><div><h1>我的书源<span class="heading-dot">.</span></h1><p class="muted">导入你信任的 Legado 书源，开启在线阅读。</p></div></div><ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElAlert v-if="listError" :title="listError" type="error" :closable="false" /><ElAlert v-if="manageError" :title="manageError" type="error" :closable="false" /><ElAlert v-if="manageNotice" :title="manageNotice" type="success" closable @close="manageNotice = ''" />
-    <section class="surface"><div class="section-heading"><h2>导入书源</h2><label class="file-button secondary">选择 JSON 文件<input aria-label="选择书源文件" type="file" accept=".json,application/json" :disabled="busy" @change="chooseFile"></label></div>
-      <div class="search-row"><ElInput v-model="sourceUrl" :disabled="busy" aria-label="在线书源网址" placeholder="粘贴在线书源网址（http/https），直接抓取导入" clearable /><ElButton :disabled="!canPreviewUrl" :loading="busy" @click="importUrl(true)">网址预检</ElButton><ElButton type="primary" :disabled="!canCommitUrl" :loading="busy" @click="importUrl(false)">导入在线书源</ElButton></div>
-      <p v-if="fileLabel" role="status">已加载文件：{{ fileLabel }}，可预检后导入。</p><ElInput v-model="text" :disabled="busy" type="textarea" :rows="5" aria-label="书源 JSON" placeholder="粘贴 Legado 书源 JSON 数组或选择文件" /><div class="button-row"><ElButton :disabled="!canPreview" :loading="busy" @click="importText(true)">预检</ElButton><ElButton type="primary" :disabled="!canCommitText" @click="importText(false)">确认导入</ElButton></div>
-      <p v-if="dryRun" role="status">预检：可导入 {{ dryRun.imported }}，跳过 {{ dryRun.skipped }}，失败 {{ dryRun.failed.length }}。确认后才会保存。</p>
-      <p v-if="result" role="status">已导入 {{ result.imported }}，跳过 {{ result.skipped }}，失败 {{ result.failed.length }}。</p>
-      <p v-if="result && (result.overwritten_count ?? result.updated) > 0" class="muted">覆盖更新 {{ result.overwritten_count ?? result.updated }} 条。</p>
-      <p v-for="failure in (dryRun ?? result)?.failed" :key="failure.index" class="error-note">第 {{ failure.index + 1 }} 条：{{ failure.reason }}</p>
-    </section>
-    <section class="surface"><div class="section-heading"><h2>新建书源</h2><ElButton @click="showCreate = !showCreate">{{ showCreate ? '收起表单' : '新建单个书源' }}</ElButton></div>
-      <ElForm v-if="showCreate" label-position="top" :disabled="creating" @submit.prevent="createOne">
-        <ElFormItem label="书源地址"><ElInput v-model="draft.url" aria-label="新建书源地址" placeholder="https://example.com" /></ElFormItem>
-        <ElFormItem label="书源名称"><ElInput v-model="draft.name" aria-label="新建书源名称" maxlength="128" /></ElFormItem>
-        <ElFormItem label="分组"><ElInput v-model="draft.group" aria-label="新建书源分组" maxlength="64" /></ElFormItem>
-        <ElFormItem label="类型"><ElSelect v-model="draft.type" aria-label="新建书源类型"><ElOption :value="0" label="文本 (0)" /><ElOption :value="1" label="音频 (1)" /><ElOption :value="2" label="图片 (2)" /></ElSelect></ElFormItem>
-        <ElFormItem label="权重"><ElInputNumber v-model="draft.weight" aria-label="新建书源权重" :step="1" /></ElFormItem>
-        <ElFormItem label="启用"><ElSwitch v-model="draft.enabled" aria-label="新建启用书源" /></ElFormItem>
-        <ElFormItem label="解析规则 JSON"><ElInput v-model="draft.rules" aria-label="新建书源规则 JSON" type="textarea" :rows="4" /></ElFormItem>
-        <ElFormItem label="请求头 JSON"><ElInput v-model="draft.header" aria-label="新建书源请求头 JSON" type="textarea" :rows="2" /></ElFormItem>
-        <ElButton type="primary" native-type="submit" :loading="creating">创建书源</ElButton>
-      </ElForm>
-    </section>
     <section class="surface">
-      <div class="section-heading">
+      <div class="section-heading source-list-heading">
         <h2>书源列表 <small class="muted">{{ sources?.total ?? 0 }} 个</small></h2>
         <div class="button-row source-tools">
           <ElButton :disabled="deleting || batchUpdating" @click="toggleSelection">{{ selecting ? '退出多选' : '多选' }}</ElButton>
@@ -409,6 +392,29 @@ onBeforeUnmount(() => {
       </ul>
       <ElPagination v-if="sources && sources.total > 100" v-model:current-page="page" :disabled="deleting || batchUpdating" :page-size="100" :total="sources.total" layout="prev, pager, next" @current-change="changePage" />
     </section>
+    <section class="surface"><div class="section-heading"><h2>导入书源</h2><ElButton :aria-expanded="showImport" aria-controls="source-import-body" :disabled="busy" @click="showImport = !showImport">{{ showImport ? '收起导入' : '展开导入' }}</ElButton></div>
+      <div id="source-import-body" v-show="showImport"><label class="file-button secondary">选择 JSON 文件<input aria-label="选择书源文件" type="file" accept=".json,application/json" :disabled="busy" @change="chooseFile"></label>
+      <div class="search-row"><ElInput v-model="sourceUrl" :disabled="busy" aria-label="在线书源网址" placeholder="粘贴在线书源网址（http/https），直接抓取导入" clearable /><ElButton :disabled="!canPreviewUrl" :loading="busy" @click="importUrl(true)">网址预检</ElButton><ElButton type="primary" :disabled="!canCommitUrl" :loading="busy" @click="importUrl(false)">导入在线书源</ElButton></div>
+      <p v-if="fileLabel" role="status">已加载文件：{{ fileLabel }}，可预检后导入。</p><ElInput v-model="text" :disabled="busy" type="textarea" :rows="5" aria-label="书源 JSON" placeholder="粘贴 Legado 书源 JSON 数组或选择文件" /><div class="button-row"><ElButton :disabled="!canPreview" :loading="busy" @click="importText(true)">预检</ElButton><ElButton type="primary" :disabled="!canCommitText" @click="importText(false)">确认导入</ElButton></div>
+      <p v-if="dryRun" role="status">预检：可导入 {{ dryRun.imported }}，跳过 {{ dryRun.skipped }}，失败 {{ dryRun.failed.length }}。确认后才会保存。</p>
+      <p v-if="result" role="status">已导入 {{ result.imported }}，跳过 {{ result.skipped }}，失败 {{ result.failed.length }}。</p>
+      <p v-if="result && (result.overwritten_count ?? result.updated) > 0" class="muted">覆盖更新 {{ result.overwritten_count ?? result.updated }} 条。</p>
+      <p v-for="failure in (dryRun ?? result)?.failed" :key="failure.index" class="error-note">第 {{ failure.index + 1 }} 条：{{ failure.reason }}</p>
+      </div>
+    </section>
+    <section class="surface"><div class="section-heading"><h2>新建书源</h2><ElButton @click="showCreate = !showCreate">{{ showCreate ? '收起表单' : '新建单个书源' }}</ElButton></div>
+      <ElForm v-if="showCreate" label-position="top" :disabled="creating" @submit.prevent="createOne">
+        <ElFormItem label="书源地址"><ElInput v-model="draft.url" aria-label="新建书源地址" placeholder="https://example.com" /></ElFormItem>
+        <ElFormItem label="书源名称"><ElInput v-model="draft.name" aria-label="新建书源名称" maxlength="128" /></ElFormItem>
+        <ElFormItem label="分组"><ElInput v-model="draft.group" aria-label="新建书源分组" maxlength="64" /></ElFormItem>
+        <ElFormItem label="类型"><ElSelect v-model="draft.type" aria-label="新建书源类型"><ElOption :value="0" label="文本 (0)" /><ElOption :value="1" label="音频 (1)" /><ElOption :value="2" label="图片 (2)" /></ElSelect></ElFormItem>
+        <ElFormItem label="权重"><ElInputNumber v-model="draft.weight" aria-label="新建书源权重" :step="1" /></ElFormItem>
+        <ElFormItem label="启用"><ElSwitch v-model="draft.enabled" aria-label="新建启用书源" /></ElFormItem>
+        <ElFormItem label="解析规则 JSON"><ElInput v-model="draft.rules" aria-label="新建书源规则 JSON" type="textarea" :rows="4" /></ElFormItem>
+        <ElFormItem label="请求头 JSON"><ElInput v-model="draft.header" aria-label="新建书源请求头 JSON" type="textarea" :rows="2" /></ElFormItem>
+        <ElButton type="primary" native-type="submit" :loading="creating">创建书源</ElButton>
+      </ElForm>
+    </section>
   </main>
 </template>
 <style scoped>
@@ -432,13 +438,7 @@ onBeforeUnmount(() => {
 .source-status.builtin { background: #efe9dc; color: #6e5938; }
 .source-meta { color: #657569; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
 .source-actions { display: flex; gap: 10px; align-items: center; flex-shrink: 0; }
-@media (max-width: 650px) {
-  .source-row { flex-direction: column; align-items: stretch; gap: 10px; padding: 8px 0; }
-  .source-main { align-items: flex-start; }
-  .source-check { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; }
-  .source-actions { justify-content: flex-end; padding-top: 4px; border-top: 1px dashed #e7e9e1; }
-  .source-tools :deep(.el-button), .source-actions :deep(.el-button) { min-height: 44px; }
-}
+
 .source-page-scope { margin: 8px 0 0; font-size: 13px; }
 .source-page-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0; min-width: 0; }
 .source-status-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
@@ -446,4 +446,31 @@ onBeforeUnmount(() => {
 .source-page-filters .source-tools { max-width: 100%; }
 .source-page-filters .source-tools :deep(.el-button) { max-width: 100%; white-space: normal; }
 .source-failures { padding: 1px 6px; border-radius: 999px; font-size: 12px; line-height: 1.5; background: #f6e8d9; color: #805028; }
+@media (max-width: 650px) {
+  .admin-page { gap: 8px; }
+  .source-list-heading { gap: 4px; }
+  .source-list-heading > .source-tools { flex-wrap: nowrap; gap: 6px; margin: 2px 0; }
+  .source-tools :deep(.el-button), .source-actions :deep(.el-button), .source-filter :deep(.el-button) {
+    min-height: 36px; min-width: 36px; padding: 6px 10px; font-size: 13px;
+  }
+  .source-filter { margin: 6px 0; gap: 6px; }
+  .source-filter :deep(.el-input) { flex: 1 1 0; min-width: 0; }
+  .source-filter :deep(.el-input__wrapper) { min-height: 36px; }
+  .source-page-scope { font-size: 12px; line-height: 1.4; }
+  .source-page-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
+  .source-status-filter { display: grid; align-items: start; gap: 2px; font-size: 12px; }
+  .source-status-filter select { width: 100%; min-height: 36px; font-size: 16px; }
+  .source-page-filters > .source-tools { grid-column: 1 / -1; margin: 0; }
+  .source-row { gap: 8px; padding: 7px 0; min-height: 54px; }
+  .source-main { align-items: center; gap: 4px; }
+  .source-check { min-width: 36px; min-height: 36px; display: inline-flex; align-items: center; margin: 0; }
+  .source-copy { gap: 2px; }
+  .source-headline { gap: 2px 4px; }
+  .source-name, .source-meta { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .source-name { font-size: 14px; }
+  .source-meta { font-size: 12px; }
+  .source-actions { flex-shrink: 0; align-items: center; gap: 8px; }
+  .source-actions :deep(.el-switch) { min-height: 36px; }
+}
+
 </style>

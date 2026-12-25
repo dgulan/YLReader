@@ -299,3 +299,26 @@ describe('CF-0294 AdminView independent listError lifecycle', () => {
     await settle()
   })
 })
+
+it('puts the source list first and toggles import without recreating its draft input', async () => {
+  vi.spyOn(api, 'sources').mockResolvedValue(pageOf([makeSource('mobile', '手机书源')]))
+  await mountAdmin(); await settle()
+  expect(host.querySelector('main > section h2')?.textContent).toContain('书源列表')
+  const input = host.querySelector<HTMLTextAreaElement>('[aria-label="书源 JSON"]')!
+  const box = host.querySelector<HTMLElement>('#source-import-body')!
+  const toggle = host.querySelector<HTMLButtonElement>('[aria-controls="source-import-body"]')!
+  expect(input).not.toBeNull(); expect(box.style.display).toBe('none'); expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  toggle.click(); await nextTick(); expect(box.style.display).not.toBe('none'); expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  input.value = '[{"bookSourceName":"合成"}]'; input.dispatchEvent(new Event('input', { bubbles: true })); await nextTick()
+  toggle.click(); await nextTick(); expect(box.style.display).toBe('none')
+  toggle.click(); await nextTick(); expect(host.querySelector('[aria-label="书源 JSON"]')).toBe(input); expect(input.value).toContain('合成')
+})
+it('automatically expands the import panel when a new import error arrives while collapsed', async () => {
+  vi.spyOn(api, 'sources').mockResolvedValue(pageOf([])); await mountAdmin(); await settle()
+  const box = host.querySelector<HTMLElement>('#source-import-body')!
+  expect(box.style.display).toBe('none')
+  const input = host.querySelector<HTMLTextAreaElement>('[aria-label="书源 JSON"]')!
+  input.value = '{bad json'; input.dispatchEvent(new Event('input', { bubbles: true })); await nextTick()
+  buttonByText('预检')!.click(); await vi.waitFor(() => expect(box.style.display).not.toBe('none'))
+  expect(host.querySelector('[aria-controls="source-import-body"]')?.getAttribute('aria-expanded')).toBe('true')
+})
