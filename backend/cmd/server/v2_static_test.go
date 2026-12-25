@@ -33,6 +33,16 @@ func TestV2ApplicationShellRouting(t *testing.T) {
 		status       int
 		cache, body  string
 	}{
+		{"GET", "/bookshelf/", 200, "no-cache", "fixture shell"},
+		{"GET", "/reader/fixture/", 200, "no-cache", "fixture shell"},
+		{"GET", "/admin/", 200, "no-cache", "fixture shell"},
+		{"GET", "/settings/accounts/", 200, "no-cache", "fixture shell"},
+		{"GET", "/metrics/", 404, "", "page not found"},
+		{"GET", "/debug/", 404, "", "page not found"},
+		{"GET", "/reader//", 404, "", "page not found"},
+		{"GET", "/reader/../", 404, "", "page not found"},
+		{"GET", "/assets/missing/", 404, "", "page not found"},
+		{"GET", "/sw.js/", 404, "", "page not found"},
 		{"GET", "/reader/fixture", 200, "no-cache", "fixture shell"},
 		{"GET", "/assets/index-deadbeef.js", 200, "immutable", "fixture shell"},
 		{"GET", "/sw.js", 200, "no-cache", "fixture shell"},

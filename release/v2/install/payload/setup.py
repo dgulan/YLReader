@@ -370,7 +370,7 @@ def main():
             raise SetupError("访问模式无效")
     source=a.source_mode
     enabled=source=="enabled"
-    doctor("Docker Engine API "+("≥ 1.48" if enabled else "≥ 1.44"),
+    api_version=doctor("Docker Engine API "+("≥ 1.48" if enabled else "≥ 1.44"),
            lambda: preflight.check_daemon_api(DOCKER,env(),enabled),
            "Docker Engine 不满足要求；出网需 Engine 28.0+ (API 1.48)，关闭出网需 Engine 25.0+ (API 1.44)")
     doctor("Docker Compose "+("≥ 2.33.1" if enabled else "v2 或更新版本"),
@@ -425,7 +425,7 @@ def main():
         pub_port=ask("公网转发的局域网目标端口","19443")
         pub_ip,_=preflight.exact_origin(pub_origin)
         pub_number=preflight.port_number(pub_port)
-        if pub_number==int(port) or not preflight.check_port_available(lan,pub_number):
+        if pub_number==int(port) or not preflight.check_bind_port_available(lan,pub_number):
             raise SetupError("公网转发目标端口与局域网端口冲突或不可用")
         pub_cert=ask("公网 TLS（generate 自动生成 397 天私有证书 / existing 已有证书）","generate")
         if pub_cert=="generate":
@@ -447,7 +447,7 @@ def main():
     values=make_config(ROOT,lan,port,origin,tls,str(net),egress,public)
     images=json.loads((ROOT/"IMAGE-IDENTITIES.json").read_text())["images"]
     ready=doctor("按固定摘要核对本机 linux/amd64 镜像",
-                 lambda: preflight.inspect_loaded_roles(DOCKER,env(),images),
+                 lambda: preflight.inspect_loaded_roles(DOCKER,env(),images,api_version),
                  "无法核对镜像，请检查 Docker 权限和固定镜像身份")
     missing=[role for role in ("app","worker","pg","valkey") if role not in ready]
     print(f"本地已就绪 {len(ready)}/4，缺失 {len(missing)}/4")
@@ -466,6 +466,10 @@ def main():
     print("镜像："+plan)
     print("安全确认：私有 IP 绑定不是 ACL；请核对 LAN 路由、Docker 直连路由与防火墙，并在客户端独立核对、手动信任 ca.pem。")
     confirm("确认执行上述配置并开始安装？")
+    for role in missing:
+        run_step("拉取固定镜像 "+role,DOCKER+["pull","--platform","linux/amd64",images[role]["ref"]],stream=True)
+    # Preserve the existing no-overwrite gate after potentially slow pulls.
+    check_new_directory(a.config_dir,ROOT)
     a.config_dir.mkdir(mode=0o700)
     if cert=="generate":
         local_ca(a.config_dir,lan)
@@ -477,8 +481,6 @@ def main():
     args=[sys.executable,"-B",str(ROOT/"preflight.py"),"--env-file",str(cfg),
           "--archive",str(archive),"--sha256",sha256,"--project-name",a.project_name]
     run_step("核验生成的配置（不启动服务）",args)
-    for role in missing:
-        run_step("拉取固定镜像 "+role,DOCKER+["pull","--platform","linux/amd64",images[role]["ref"]],stream=True)
     run_step("核验四只固定镜像",args+["--check-loaded"])
     run_step("执行正式全新安装链",["/bin/bash",str(ROOT/"install-fresh.sh"),a.project_name,str(cfg),str(archive)],
              {"YLREADER_INSTALL_SHA256":sha256})

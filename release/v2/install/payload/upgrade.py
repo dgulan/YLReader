@@ -226,7 +226,7 @@ def upgrade_locked(a,cfg):
             "PG/Valkey 摘要变化；改走 BACKUP-RECOVERY.md Format 2 备份与独立恢复")
     require(all(old[k]==new[k] for k in old if k not in (KEYS["app"],KEYS["worker"])),
             "只允许改变 App/Worker 镜像")
-    preflight.check_daemon_api(DOCKER,env(),source=="enabled")
+    api_version=preflight.check_daemon_api(DOCKER,env(),source=="enabled")
     preflight.check_compose_version(DOCKER,env(),source=="enabled")
     c=compose(ROOT,cfg,a.project_name,files)
     tmp=None
@@ -305,12 +305,12 @@ def upgrade_locked(a,cfg):
         # from the exact private backup. Validate digest and platform on each inspect.
         def loaded():
             if images is not None:
-                return set(preflight.inspect_loaded_roles(DOCKER,env(),images))
+                return set(preflight.inspect_loaded_roles(DOCKER,env(),images,api_version))
             ready=set()
             for r,k in KEYS.items():
                 try:
-                    entries=json.loads(command(DOCKER+["image","inspect","--platform","linux/amd64",new[k]]))
-                    if len(entries)==1 and entries[0]["Os"]=="linux" and entries[0]["Architecture"]=="amd64" and (
+                    entries=json.loads(command(preflight.image_inspect_args(DOCKER,env(),new[k],api_version)))
+                    if isinstance(entries,list) and len(entries)==1 and isinstance(entries[0],dict) and entries[0]["Os"]=="linux" and entries[0]["Architecture"]=="amd64" and isinstance(entries[0]["RepoDigests"],list) and (
                         new[k] in entries[0]["RepoDigests"] or
                         (r in ("pg","valkey") and new[k].removeprefix("docker.io/").removeprefix("library/") in entries[0]["RepoDigests"])):
                         ready.add(r)

@@ -25,6 +25,9 @@ SERVICES = {"pg":"pg","valkey":"valkey","app":"app","worker1":"worker","worker2"
 SCHEMA_OK = "schema-v2 check: ok (instance 12345678-1234-1234-1234-123456789abc)\n"
 
 
+ORIGINAL_INSPECT=u.preflight.inspect_loaded_roles
+ORIGINAL_CHECK=u.preflight.check_daemon_api
+
 class UpgradeTest(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
@@ -51,12 +54,12 @@ class UpgradeTest(unittest.TestCase):
                                   sha256="a"*64,checksums=None,rollback=None)
         self.plan=["compose.yaml","compose.source-egress.yaml"]
         self.ids={r:format(i+1,"064x") for i,r in enumerate(SERVICES)}
-        self.healthy=True; self.chain_ok=True; self.missing=None
+        self.healthy=True; self.chain_ok=True; self.missing=None; self.api_version="1.57"; self.bad_image=None; self.bad_digest=None
         for name,value in (("ROOT",self.root),("command",self.command)):
             self.addCleanup(patch.stopall); patch.object(u,name,value).start()
         patch.object(u.preflight,"verify_archive").start()
         patch.object(u,"verify_rollback_package").start()
-        patch.object(u.preflight,"check_daemon_api").start(); patch.object(u.preflight,"check_compose_version").start()
+        patch.object(u.preflight,"check_daemon_api",return_value=(1,57)).start(); patch.object(u.preflight,"check_compose_version").start()
         patch.object(u.preflight,"inspect_loaded_roles",side_effect=lambda *_:list(self.ready)).start()
         patch.object(u.preflight,"check_healthcheck_render").start()
         patch.object(u.setup,"confirm").start()
@@ -103,7 +106,13 @@ class UpgradeTest(unittest.TestCase):
             self.ready.add(next(r for r,v in NEW.items() if v==args[-1]))
             return ""
         if "image" in args and "inspect" in args:
-            return json.dumps([{"Os":"linux","Architecture":"amd64","RepoDigests":[args[-1]]}])
+            if tuple(map(int,self.api_version.split(".")))<(1,49) and "--platform" in args:
+                raise u.SetupError("fake daemon rejects unsupported option")
+            self.assertEqual("--platform" in args,tuple(map(int,self.api_version.split(".")))>=(1,49))
+            role=next(r for r in IMAGES if args[-1].split("@")[0]==NEW[r].split("@")[0])
+            im=IMAGES[role]
+            entry={"Os":"linux","Architecture":"arm64" if self.bad_image==role else "amd64","RepoDigests":["wrong"] if self.bad_digest==role else [args[-1]],"RootFS":{"Layers":im["diff_ids"]},"Id":im["config_digest"]}
+            return json.dumps([entry])
         raise AssertionError(("unexpected",args))
 
     def execute(self):
@@ -120,6 +129,47 @@ class UpgradeTest(unittest.TestCase):
         self.assertFalse(any("pull" in a or "up" in a for a,_ in self.calls))
         self.assertEqual(list(self.cfgdir.iterdir()),[self.cfg])
 
+    def batch7_matrix(self,version,rollback=False,bad=None):
+        self.api_version=version; self.bad_image=bad if bad!="digest" else None; self.bad_digest="pg" if bad=="digest" else None
+        if version=="1.44":
+            value=u.read_config(self.root,self.cfg)[0]
+            value["YLREADER_V2_SOURCE_MODE"]="disabled"
+            value.pop("YLREADER_V2_EGRESS_SUBNET",None)
+            self.write(self.cfg,value); self.initial=self.cfg.read_bytes()
+            self.values=value; self.plan=["compose.yaml"]
+        if rollback: self.prepare_rollback()
+        self.ready=set(IMAGES)
+        original_run=subprocess.run
+        def fake_run(args,**kw):
+            if "image" in args and "inspect" in args:
+                try: out=self.command(args)
+                except u.SetupError: return SimpleNamespace(returncode=1,stdout=b"")
+                return SimpleNamespace(returncode=0,stdout=out.encode())
+            return original_run(args,**kw)
+        with patch.object(u.preflight,"json_cmd",return_value=version), patch.object(u.preflight,"check_daemon_api",side_effect=ORIGINAL_CHECK), patch.object(u.preflight,"inspect_loaded_roles",side_effect=ORIGINAL_INSPECT), patch.object(u.preflight.subprocess,"run",side_effect=fake_run):
+            if bad or version in ("1.43","1.47"):
+                with self.assertRaises((u.SetupError,SystemExit)): self.execute()
+                self.assertEqual(self.cfg.read_bytes(),self.initial)
+                self.assertFalse(any("up" in a for a,_ in self.calls))
+            else:
+                self.execute()
+                inspects=[a for a,_ in self.calls if "image" in a and "inspect" in a]
+                self.assertTrue(inspects)
+                self.assertTrue(all(("--platform" in a)==(tuple(map(int,version.split(".")))>=(1,49)) for a in inspects))
+
+    def test_batch7_y016_upgrade_144(self): self.batch7_matrix("1.44")
+    def test_batch7_y016_upgrade_148(self): self.batch7_matrix("1.48")
+    def test_batch7_y016_upgrade_149(self): self.batch7_matrix("1.49")
+    def test_batch7_y016_upgrade_157(self): self.batch7_matrix("1.57")
+    def test_batch7_y016_rollback_144(self): self.batch7_matrix("1.44",True)
+    def test_batch7_y016_rollback_148(self): self.batch7_matrix("1.48",True)
+    def test_batch7_y016_rollback_149(self): self.batch7_matrix("1.49",True)
+    def test_batch7_y016_rollback_157(self): self.batch7_matrix("1.57",True)
+    def test_batch7_y016_upgrade_refuses_bad_platform(self): self.batch7_matrix("1.48",bad="pg")
+    def test_batch7_y016_rollback_refuses_bad_platform(self): self.batch7_matrix("1.48",True,bad="pg")
+    def test_batch7_y016_upgrade_refuses_bad_digest(self): self.batch7_matrix("1.48",bad="digest")
+    def test_batch7_y016_rollback_refuses_bad_digest(self): self.batch7_matrix("1.48",True,bad="digest")
+    def test_batch7_y016_upgrade_refuses_low_api(self): self.batch7_matrix("1.47")
     def test_app_only(self):
         out=self.execute()
         self.assertEqual(u.read_config(self.root,self.cfg)[0], self.values|{KEY["app"]:NEW["app"]})

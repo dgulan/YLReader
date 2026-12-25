@@ -94,6 +94,7 @@ services:
     <<: *worker
     volumes: [ipc2:/ipc]
   app:
+    stop_grace_period: 65s
     image: ${YLREADER_APP_IMAGE:?v2 app image required}
     pull_policy: never
     read_only: true

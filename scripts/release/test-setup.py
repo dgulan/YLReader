@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import ipaddress
 from pathlib import Path
 import subprocess
+import socket
 import sys
 import tempfile
 import unittest
@@ -25,7 +26,75 @@ spec.loader.exec_module(setup)
 import install_plan
 
 
+ORIGINAL_INSPECT=setup.preflight.inspect_loaded_roles
+ORIGINAL_CHECK=setup.preflight.check_daemon_api
+
+def image_reply(test,cmd,ids,version,bad=None):
+    role=next(r for r,v in ids.items() if v["ref"]==cmd[-1])
+    platform=tuple(map(int,version.split("."))) >= (1,49)
+    expected=["image","inspect"]+(["--platform","linux/amd64"] if platform else [])+[ids[role]["ref"]]
+    if not platform and "--platform" in cmd:
+        return SimpleNamespace(returncode=1,stdout=b"")
+    test.assertEqual(cmd[-len(expected):],expected)
+    im=ids[role]
+    entry={"Os":"linux","Architecture":"amd64","RootFS":{"Layers":im["diff_ids"]},"RepoDigests":[im["ref"]],"Id":im["config_digest"]}
+    if bad and role=="app":
+        key,value=bad
+        entry[key]=value
+    return SimpleNamespace(returncode=0,stdout=json.dumps([entry]).encode())
+
 class SetupTest(unittest.TestCase):
+    def test_batch7_y016_inspect_matrix(self):
+        ids=json.loads((ROOT.parent/"locks/image-identities.json").read_text())["images"]
+        for version in ("1.44","1.48","1.49","1.57"):
+            for bad in (None,("Architecture","arm64"),("Os","windows"),("RepoDigests",["wrong"]),("RepoDigests",ids["app"]["ref"]),("RootFS",{"Layers":[]}),("Id","wrong")):
+                with self.subTest(api=version,bad=bad), patch.object(setup.preflight,"json_cmd",return_value=version), patch.object(setup.preflight.subprocess,"run",side_effect=lambda cmd,**kw:image_reply(self,cmd,ids,version,bad)):
+                    self.assertEqual(set(setup.preflight.inspect_loaded_roles(["docker"],{},ids)),set(ids)-({"app"} if bad else set()))
+    def test_batch7_y016_setup_matrix(self):
+        for version in ("1.44","1.48","1.49","1.57"):
+            with self.subTest(api=version):
+                source="disabled" if version=="1.44" else "enabled"
+                code,_,values,out=self.run_eu3_fixture("quick",["y"],api_version=version,source_mode=source)
+                self.assertEqual(code,0,out)
+                self.assertEqual(values["YLREADER_V2_SOURCE_MODE"],source)
+                self.assertEqual("YLREADER_V2_EGRESS_SUBNET" in values,source=="enabled")
+                self.assertIn("Docker Engine API "+("≥ 1.44" if source=="disabled" else "≥ 1.48"),out)
+                self.assertIn("本地已就绪 4/4",out)
+                print("SETUP_MATRIX_PASS",version,source)
+    def test_batch7_y016_setup_refuses_low_api(self):
+        for version,source in (("1.43","disabled"),("1.47","enabled")):
+            with self.subTest(api=version,source=source):
+                code,_,values,out=self.run_eu3_fixture("quick",[],api_version=version,source_mode=source)
+                self.assertEqual(code,1,out)
+                self.assertIsNone(values)
+                self.assertIn("Docker Engine 不满足要求",out)
+                print("SETUP_MATRIX_REFUSE",version,source)
+    def test_batch7_y041_pull_retry(self):
+        code,_,_,_=self.run_eu3_fixture("quick",["y"],missing=("app","worker"),fail_pull=True)
+        self.assertEqual(code,1)
+    def test_batch7_y043_public_bind(self):
+        code,_,_,out=self.run_eu3_fixture("dual",["https://8.8.8.8:8510","","","y"],loopback_only=True)
+        self.assertEqual(code,0,out)
+        with socket.socket() as held:
+            held.bind(("127.0.0.1",0)); port=held.getsockname()[1]
+            self.assertFalse(setup.preflight.check_port_available("127.0.0.2",port))
+            self.assertTrue(setup.preflight.check_bind_port_available("127.0.0.2",port))
+            with socket.socket() as lan:
+                lan.bind(("127.0.0.2",port))
+                self.assertFalse(setup.preflight.check_bind_port_available("127.0.0.2",port))
+    def test_batch7_y042_compose_grace(self):
+        repo=ROOT.parents[3]
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg=Path(tmp)/"fixture.env"
+            # Reuse CI's parser-only fixture, no daemon, no credentials.
+            fixture=(repo/"scripts/release/ci-v2.sh").read_text().split("<<'FIXTURE'\n",1)[1].split("\nFIXTURE",1)[0]
+            cfg.write_text(fixture+"\nYLREADER_V2_LAN_BIND_IP=192.168.10.2\n")
+            for file in (repo/"compose.v2.yaml", ROOT/"compose.yaml"):
+                with self.subTest(file=file.name):
+                    result=subprocess.run(["/usr/bin/docker","--host","unix:///nonexistent-ylr.sock","compose","--env-file",str(cfg),"-f",str(file),"config","--format","json"],env=setup.env(),capture_output=True,text=True)
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["services"]["app"].get("stop_grace_period"),"1m5s")
+
 
     def test_eu3_ask_defaults_and_bounded_required(self):
         with patch("builtins.input",return_value="") as prompt:
@@ -53,23 +122,34 @@ class SetupTest(unittest.TestCase):
                         setup.ask_public_origin()
                 self.assertEqual(prompt.call_count,len(replies))
 
-    def run_eu3_fixture(self, mode, replies, *, busy=(), tls_check=None, real_certs=False):
+    def run_eu3_fixture(self, mode, replies, *, busy=(), tls_check=None, real_certs=False, api_version=None, missing=(), fail_pull=False, loopback_only=False, source_mode="enabled"):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             base=Path(tmp); pkg=base/"pkg"; pkg.mkdir()
             shutil.copyfile(ROOT/"env.example",pkg/"env.example")
             shutil.copyfile(ROOT.parent/"locks/image-identities.json",pkg/"IMAGE-IDENTITIES.json")
             archive=base/"fixture.zip"; archive.write_bytes(b"fixture"); cfg=base/"cfg"
             (base/"empty-tls").mkdir()
-            argv=["setup.py","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
+            argv=["setup.py","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg),"--source-mode",source_mode]
             if mode: argv += ["--mode",mode]
             links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
             for name,value in {"ROOT":pkg}.items(): stack.enter_context(patch.object(setup,name,value))
             stack.enter_context(patch.object(sys,"argv",argv))
             for name,value in {"verify_archive":None,"host_inputs":(links,[{"dst":"10.253.0.0/24"}],[]),
-                               "check_daemon_api":None,"check_compose_version":None,"direct_routing_guard":None,
+                               "check_daemon_api":(1,57),"check_compose_version":None,"direct_routing_guard":None,
                                "inspect_loaded_roles":["app","worker","pg","valkey"]}.items():
                 stack.enter_context(patch.object(setup.preflight,name,return_value=value))
-            stack.enter_context(patch.object(setup.preflight,"check_port_available",side_effect=lambda lan,port: port not in busy))
+            stack.enter_context(patch.object(setup.preflight,"check_port_available",side_effect=lambda lan,port: port not in busy and not (loopback_only and port==19443)))
+            stack.enter_context(patch.object(setup.preflight,"check_bind_port_available",side_effect=lambda lan,port: port not in busy,create=True))
+            if api_version:
+                stack.enter_context(patch.object(setup.preflight,"check_daemon_api",side_effect=ORIGINAL_CHECK))
+                # Real image-role inspection, with a fake daemon that rejects unsupported flags.
+                original_inspect=ORIGINAL_INSPECT
+                stack.enter_context(patch.object(setup.preflight,"inspect_loaded_roles",side_effect=original_inspect))
+                version_probe=stack.enter_context(patch.object(setup.preflight,"json_cmd",return_value=api_version))
+                ids=json.loads((pkg/"IMAGE-IDENTITIES.json").read_text())["images"]
+                stack.enter_context(patch.object(setup.preflight.subprocess,"run",side_effect=lambda cmd,**kw: image_reply(self,cmd,ids,api_version)))
+            elif missing:
+                stack.enter_context(patch.object(setup.preflight,"inspect_loaded_roles",return_value=[r for r in ("app","worker","pg","valkey") if r not in missing]))
             if tls_check is not None:
                 stack.enter_context(patch.object(setup.preflight,"check_tls",side_effect=tls_check))
             stack.enter_context(patch.object(setup.os,"geteuid",return_value=0))
@@ -81,6 +161,11 @@ class SetupTest(unittest.TestCase):
             original=setup.run_step; calls=[]
             def step(label, command, extra_env=None, stream=False):
                 calls.append(label)
+                if label.startswith("拉取固定镜像"):
+                    if fail_pull and label.endswith("worker"):
+                        raise setup.SetupError("synthetic pull failure")
+                    if fail_pull:
+                        self.assertFalse(cfg.exists(),"pull must precede config creation")
                 if real_certs and command[0]=="/usr/bin/openssl":
                     return original(label,command,extra_env,stream)
             stack.enter_context(patch.object(setup,"run_step",side_effect=step))
@@ -93,6 +178,9 @@ class SetupTest(unittest.TestCase):
             stack.enter_context(patch("builtins.input",side_effect=reply))
             out=io.StringIO(); stack.enter_context(contextlib.redirect_stdout(out)); stack.enter_context(contextlib.redirect_stderr(out))
             code=setup.cli()
+            if api_version:
+                version_probe.assert_called_once()
+                self.assertEqual(version_probe.call_args.args[0],setup.DOCKER+["version","--format","{{json .Server.APIVersion}}"])
             self.assertEqual(list(answers),[],"unexpected unused answers")
             values=None
             if cfg.exists() and (cfg/".env").exists():
@@ -102,7 +190,9 @@ class SetupTest(unittest.TestCase):
                         self.assertNotIn(val,out.getvalue())
             if code:
                 self.assertFalse(cfg.exists(),"early refusal must not leave partial config")
-                self.assertEqual(calls,["核对新项目资源归属"])
+                self.assertEqual(calls,["核对新项目资源归属"]+(["拉取固定镜像 app","拉取固定镜像 worker"] if fail_pull else []))
+                if fail_pull:
+                    setup.check_new_directory(cfg,pkg)
             if real_certs and code==0:
                 self.assertTrue((cfg/"lan-tls/ca.pem").is_file())
                 self.assertTrue((cfg/"public-tls/ca.pem").is_file())
@@ -189,7 +279,7 @@ class SetupTest(unittest.TestCase):
                 cfg=base/"cfg"; output=io.StringIO()
                 links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
                 argv=["setup.py","--mode","quick","--archive",str(archive),"--sha256","a"*64,"--config-dir",str(cfg)]
-                with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[{"dst":"10.253.0.0/24"}],[])), patch.object(setup.preflight,"check_daemon_api"), patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","pg","valkey"]), patch.object(setup.os,"geteuid",return_value=0), patch.object(setup,"local_ca") as ca, patch.object(setup,"run_step") as run, patch("builtins.input",return_value=answer) as ask, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[{"dst":"10.253.0.0/24"}],[])), patch.object(setup.preflight,"check_daemon_api",return_value=(1,57)), patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"check_bind_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","pg","valkey"]), patch.object(setup.os,"geteuid",return_value=0), patch.object(setup,"local_ca") as ca, patch.object(setup,"run_step") as run, patch("builtins.input",return_value=answer) as ask, contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
                     status=setup.cli()
                 self.assertEqual(ask.call_count, 3 if answer in ("","任意") else 1)
                 if answer.lower() not in ("y","yes"):
@@ -224,7 +314,7 @@ class SetupTest(unittest.TestCase):
             result={"Os":"linux","Architecture":"amd64","RootFS":{"Layers":im["diff_ids"]},
                     "RepoDigests":[im["ref"] if role!="worker" else "ghcr.io/dgulan/ylreader-worker:latest"],"Id":im["config_digest"]}
             return SimpleNamespace(returncode=0,stdout=json.dumps([result]).encode())
-        with patch.object(setup.preflight.subprocess,"run",side_effect=fake):
+        with patch.object(setup.preflight,"json_cmd",return_value="1.57"), patch.object(setup.preflight.subprocess,"run",side_effect=fake):
             self.assertEqual(setup.preflight.inspect_loaded_roles(["docker"],{},ids),["app","pg","valkey"])
 
     def test_ed2_project_conflict_stops_before_inventory(self):
@@ -247,7 +337,7 @@ class SetupTest(unittest.TestCase):
             links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
             # access, port, auto subnet choice, TLS choice/dir/origin, public origin/port/TLS choice/dir, final confirmation
             replies=["dual","","","existing","/tmp/lan-tls","","https://8.8.8.8:24443","","existing","/tmp/public-tls","YES"]
-            with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api") as api, patch.object(setup.preflight,"check_compose_version") as compose, patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","worker","pg","valkey"]), patch.object(setup.preflight,"check_tls"), patch.object(setup,"run_step") as run, patch("builtins.input",side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api",return_value=(1,57)) as api, patch.object(setup.preflight,"check_compose_version") as compose, patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"check_bind_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","worker","pg","valkey"]), patch.object(setup.preflight,"check_tls"), patch.object(setup,"run_step") as run, patch("builtins.input",side_effect=replies), contextlib.redirect_stdout(io.StringIO()):
                 setup.main()
             self.assertFalse(api.call_args.args[-1]); self.assertFalse(compose.call_args.args[-1])
             values,access,source,_=install_plan.read_config(pkg,cfg/".env")
@@ -401,7 +491,7 @@ class SetupTest(unittest.TestCase):
                 links=[{"flags":["UP"],"link_type":"ether","addr_info":[{"local":"192.168.10.2","prefixlen":24,"scope":"global"}]}]
                 replies=["dual","","","generate","https://8.8.8.8:24443","","generate",answer]
                 out=io.StringIO()
-                with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api") as api, patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","worker","pg","valkey"]), patch.object(setup.os,"geteuid",return_value=0), patch.object(setup,"local_ca") as lan_ca, patch.object(setup,"public_ca",create=True) as pub_ca, patch.object(setup,"run_step") as run, patch("builtins.input",side_effect=replies) as prompt, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                with patch.object(sys,"argv",argv), patch.object(setup,"ROOT",pkg), patch.object(setup.preflight,"verify_archive"), patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api",return_value=(1,57)) as api, patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"check_bind_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=["app","worker","pg","valkey"]), patch.object(setup.os,"geteuid",return_value=0), patch.object(setup,"local_ca") as lan_ca, patch.object(setup,"public_ca",create=True) as pub_ca, patch.object(setup,"run_step") as run, patch("builtins.input",side_effect=replies) as prompt, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                     code=setup.cli()
                 self.assertNotIn("外部书源（enabled / disabled）",str(prompt.call_args_list))
                 self.assertTrue(api.call_args.args[-1])
@@ -461,14 +551,14 @@ class SetupTest(unittest.TestCase):
                     sums=base/"SHA256SUMS"
                     sums.write_text("a"*64+"  candidate.zip\n"+"b"*64+"  IMAGE-IDENTITIES.json\n")
                     argv += ["--checksums",str(sums)]
-                with patch.object(setup,"ROOT",pkg), patch.object(sys,"argv",argv), patch.object(setup.preflight,"verify_archive") as v, patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api"), patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=[] if pull=="yes" else ["app","worker","pg","valkey"]), patch.object(setup.preflight,"check_tls"), patch.object(setup,"ask",side_effect=reply), patch.object(setup,"confirm"), patch.object(setup,"run_step",side_effect=step), contextlib.redirect_stdout(buf):
+                with patch.object(setup,"ROOT",pkg), patch.object(sys,"argv",argv), patch.object(setup.preflight,"verify_archive") as v, patch.object(setup.preflight,"host_inputs",return_value=(links,[],[])), patch.object(setup.preflight,"check_daemon_api",return_value=(1,57)), patch.object(setup.preflight,"check_compose_version"), patch.object(setup.preflight,"direct_routing_guard"), patch.object(setup.preflight,"check_port_available",return_value=True), patch.object(setup.preflight,"check_bind_port_available",return_value=True), patch.object(setup.preflight,"inspect_loaded_roles",return_value=[] if pull=="yes" else ["app","worker","pg","valkey"]), patch.object(setup.preflight,"check_tls"), patch.object(setup,"ask",side_effect=reply), patch.object(setup,"confirm"), patch.object(setup,"run_step",side_effect=step), contextlib.redirect_stdout(buf):
                     setup.main()
                 v.assert_called_once_with(pkg,archive,"a"*64)
                 labels=[x[0] for x in calls]
-                self.assertEqual(labels,["核对新项目资源归属","核验生成的配置（不启动服务）"]+([f"拉取固定镜像 {i}" for i in ("app","worker","pg","valkey")] if pull=="yes" else [])+["核验四只固定镜像","执行正式全新安装链","核验服务状态"])
+                self.assertEqual(labels,["核对新项目资源归属"]+([f"拉取固定镜像 {i}" for i in ("app","worker","pg","valkey")] if pull=="yes" else [])+["核验生成的配置（不启动服务）","核验四只固定镜像","执行正式全新安装链","核验服务状态"])
                 self.assertEqual([x[3] for x in calls],[x[0].startswith("拉取固定镜像") for x in calls])
                 self.assertIn("--check-loaded",calls[-3][1])
-                for command in (calls[1][1],calls[-3][1]):
+                for command in (calls[-4][1],calls[-3][1]):
                     self.assertEqual(command[command.index("--sha256")+1],"a"*64)
                 self.assertEqual(calls[-2][2],{"YLREADER_INSTALL_SHA256":"a"*64})
                 values,_,_,_=install_plan.read_config(pkg,config/".env")

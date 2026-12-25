@@ -7,6 +7,7 @@ def verify_loaded(x,image,role):
  check(x.get('Os')=='linux' and x.get('Architecture')=='amd64' and x.get('RootFS',{}).get('Layers')==image['diff_ids'],'loaded image content/platform mismatch: '+role)
  # Containerd Engine may report its index/manifest ID; classic Engine reports config ID.
  refs=x.get('RepoDigests') or []
+ check(isinstance(refs,list),'loaded repository digest list required: '+role)
  check(image['ref'] in refs or (role=='pg' and image['ref'].replace('docker.io/library/','') in refs) or (role=='valkey' and image['ref'].replace('docker.io/','') in refs),'loaded repository digest mismatch: '+role)
  # If provided by the engine, the platform image descriptor must also match.
  desc=x.get('Descriptor') or {}
@@ -35,17 +36,26 @@ def json_cmd(cmd,env,failure='local network inventory unavailable'):
  check(r.returncode==0,failure)
  return json.loads(r.stdout)
 
-def check_daemon_api(docker,env,require_gw_priority=False):
- # The API must support healthcheck.start_interval (Engine 25.0+).
- minimum=(1,48) if require_gw_priority else (1,44)
- failure=('Docker Engine API >= 1.48 required for source egress gw_priority' if require_gw_priority else
-          'Docker Engine API >= 1.44 required for healthcheck.start_interval')
+def daemon_api_version(docker,env,failure='Docker Engine API version unavailable'):
  try:
   version=json_cmd(docker+['version','--format','{{json .Server.APIVersion}}'],env,failure)
  except (ValueError,OSError,subprocess.SubprocessError):
   raise SystemExit('REFUSE: '+failure) from None
  check(isinstance(version,str) and re.fullmatch(r'[1-9][0-9]*\.(?:0|[1-9][0-9]*)',version) is not None,failure)
- check(tuple(map(int,version.split('.')))>=minimum,failure)
+ return tuple(map(int,version.split('.')))
+
+def check_daemon_api(docker,env,require_gw_priority=False):
+ # The API must support healthcheck.start_interval (Engine 25.0+).
+ minimum=(1,48) if require_gw_priority else (1,44)
+ failure=('Docker Engine API >= 1.48 required for source egress gw_priority' if require_gw_priority else
+          'Docker Engine API >= 1.44 required for healthcheck.start_interval')
+ version=daemon_api_version(docker,env,failure)
+ check(version>=minimum,failure)
+ return version
+
+def image_inspect_args(docker,env,ref,api_version=None):
+ if api_version is None:api_version=daemon_api_version(docker,env)
+ return docker+['image','inspect']+(['--platform','linux/amd64'] if api_version>=(1,49) else [])+[ref]
 
 def check_compose_version(docker,env,require_gw_priority=False):
  failure=('Docker Compose >= 2.33.1 required for source egress gw_priority' if require_gw_priority else
@@ -70,12 +80,20 @@ def check_port_available(lan,port):
  except OSError:
   return False
 
-def inspect_loaded_roles(docker,env,images):
+def check_bind_port_available(ip,port):
+ try:
+  with socket.socket() as sock:sock.bind((str(ip),port))
+  return True
+ except OSError:
+  return False
+
+def inspect_loaded_roles(docker,env,images,api_version=None):
+ if api_version is None:api_version=daemon_api_version(docker,env)
  ready=[]
  for role in ('app','worker','pg','valkey'):
   image=images[role]
   try:
-   v=subprocess.run(docker+['image','inspect','--platform','linux/amd64',image['ref']],env=env,capture_output=True,timeout=30)
+   v=subprocess.run(image_inspect_args(docker,env,image['ref'],api_version),env=env,capture_output=True,timeout=30)
    if v.returncode: continue
    entries=json.loads(v.stdout)
    if not isinstance(entries,list) or len(entries)!=1: continue
@@ -251,7 +269,7 @@ def config():
  env={'PATH':'/usr/bin:/bin','HOME':str(pathlib.Path.home()),'COMPOSE_DISABLE_ENV_FILE':'1','LC_ALL':'C.UTF-8'}
  chain=sum((['-f',str(root/f)] for f in plan),[])
  cmd=docker+['compose','--project-name',a.project_name,'--env-file',str(f)]+chain+['config','--format','json']
- check_daemon_api(docker,env,enabled)
+ api_version=check_daemon_api(docker,env,enabled)
  check_compose_version(docker,env,enabled)
  cmp=json_cmd(cmd,env,'effective Compose render unavailable (Compose must support healthcheck.start_interval)')
  check_healthcheck_render(cmp)
@@ -314,7 +332,7 @@ def config():
  check(not any(x.get('target')=='/cover-cache' and x.get('source')=='storage' for x in ap.get('volumes',[])),'cache aliases book storage')
  check(stat.S_IMODE((root/'bootstrap-postgres.sh').stat().st_mode)==0o644,'PostgreSQL bootstrap file must be mode 0644')
  if a.check_loaded:
-  check(set(inspect_loaded_roles(docker,env,ids))==set(ids),'fixed image identity missing or mismatched')
+  check(set(inspect_loaded_roles(docker,env,ids,api_version))==set(ids),'fixed image identity missing or mismatched')
  print('NET_DEFAULT_PREFLIGHT_PASS; no container started')
 if __name__=='__main__':
  a=p.parse_args()

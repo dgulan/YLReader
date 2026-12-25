@@ -6,6 +6,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -606,4 +609,70 @@ func (f *browserStreamFixture) Get(ctx context.Context, target string, _ http.He
 		return &fetcher.Response{StatusCode: 200, FinalURL: target, Body: []byte("<article><a href='/book'>Fixture</a></article>")}, nil
 	}
 	return nil, errors.New("zero-network fixture refused unplanned source")
+}
+
+func TestBatch7YLB044ExpiredAndNULPostgres(t *testing.T) {
+	socket := os.Getenv("YLB7_PG_SOCKET")
+	if socket == "" {
+		t.Skip("dedicated Batch7 PostgreSQL fixture not configured")
+	}
+	if !strings.HasPrefix(socket, "/tmp/ylb7.") || !strings.HasSuffix(socket, "/pg") {
+		t.Fatal("unexpected synthetic socket")
+	}
+	pool, err := pgxpool.New(t.Context(), "host="+socket+" user=postgres dbname=ylb7_fixture sslmode=disable connect_timeout=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var unix bool
+	if err = pool.QueryRow(t.Context(), "SELECT inet_server_addr() IS NULL").Scan(&unix); err != nil || !unix {
+		t.Fatal("not a local socket fixture")
+	}
+	svc, err := service.NewBrowserSessions(pool, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewBrowserAuth(svc, "https://fixture.invalid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := b.Handler(http.NotFoundHandler())
+	key := bytes.Repeat([]byte{42}, 32)
+	digest := sha256.Sum256(key)
+	var id uuid.UUID
+	if err = pool.QueryRow(t.Context(), "INSERT INTO users(username,password_hash) VALUES('batch7-fixture','synthetic-not-used') RETURNING id").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pool.Exec(t.Context(), "INSERT INTO browser_sessions(user_id,secret_hash,persistent,created_at,expires_at) VALUES($1,$2,false,now()-interval '2 hours',now()-interval '1 hour')", id, digest[:]); err != nil {
+		t.Fatal(err)
+	}
+	send := func(path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Host = "fixture.invalid"
+		r.TLS = &tls.ConnectionState{}
+		r.Header.Set("Origin", "https://fixture.invalid")
+		r.Header.Set(browserCSRFHeader, "1")
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := deadlineRecorder{httptest.NewRecorder()}
+		h.ServeHTTP(w, r)
+		return w.ResponseRecorder
+	}
+	t.Run("NUL", func(t *testing.T) {
+		w := send("/api/v1/auth/login", `{"username":"bad\u0000name","password":"synthetic"}`, nil)
+		if w.Code != 401 {
+			t.Errorf("NUL username status=%d want=401", w.Code)
+		}
+	})
+	t.Run("expired", func(t *testing.T) {
+		w := send("/api/v1/auth/logout", "", &http.Cookie{Name: browserCookieName, Value: base64.RawURLEncoding.EncodeToString(key)})
+		cs := w.Result().Cookies()
+		if w.Code != 204 || len(cs) != 1 || cs[0].Name != browserCookieName || cs[0].MaxAge >= 0 || !cs[0].Secure || !cs[0].HttpOnly || cs[0].Path != "/" {
+			t.Errorf("expired cookie not cleared: status=%d cookies=%d", w.Code, len(cs))
+		}
+	})
+	if _, err = pool.Exec(t.Context(), "DELETE FROM users WHERE id=$1", id); err != nil {
+		t.Fatal(err)
+	}
 }

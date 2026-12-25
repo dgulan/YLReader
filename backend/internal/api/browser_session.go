@@ -176,7 +176,7 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 				return
 			}
-			if len(req.Username) > 256 {
+			if len(req.Username) > 256 || strings.IndexByte(req.Username, 0) >= 0 {
 				writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
 				return
 			}
@@ -231,6 +231,7 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 		}
 		if path == browserAuthPrefix+"logout" && r.Method == http.MethodPost {
 			if errors.Is(err, service.ErrUnauthorized) {
+				clearBrowserCookie(w)
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
