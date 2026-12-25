@@ -245,5 +245,149 @@ class UpgradeTest(unittest.TestCase):
         self.assertEqual(self.cfg.read_bytes(),self.initial)
         self.assertEqual(self.calls,[])
 
+class DiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base=Path(self.tmp.name)
+        self.default=self.base/"default"
+        self.default.mkdir()
+        self.rows=[]
+        self.args=SimpleNamespace(project_name=None,config_dir=None,rollback=None)
+        self.calls=[]
+        self.out=io.StringIO()
+        self.addCleanup(patch.stopall)
+        patch.object(u,"command",side_effect=self.command).start()
+        patch.object(u,"DEFAULT_CONFIG_DIR",self.default,create=True).start()
+        patch.object(sys.stdin,"isatty",return_value=True).start()
+        patch("sys.stdout",self.out).start()
+
+    def command(self,args,stream=False):
+        self.calls.append(args)
+        self.assertFalse(stream)
+        if args==u.DOCKER+["ps","--all","--filter","label=com.docker.compose.service=app","--format","{{.ID}}"]:
+            return "\n".join(r["Id"][:12] for r in self.rows)
+        if args==u.DOCKER+["container","inspect"]+[r["Id"][:12] for r in self.rows]:
+            return json.dumps(self.rows)
+        self.fail("discovery issued an unexpected Docker operation")
+
+    def config(self,directory,tls,image=OLD["app"]):
+        directory.mkdir(exist_ok=True)
+        vals=u.setup.make_config(ROOT,"192.168.1.24","18443","https://192.168.1.24:18443",str(tls),
+                                 "10.253.1.0/24","10.253.2.0/24",None)
+        vals.update({KEY[r]:v for r,v in OLD.items()});vals[KEY["app"]]=image
+        u.setup.write_config(directory/".env",vals)
+        return (directory/".env").read_bytes()
+
+    def row(self,name,tls,image=OLD["app"]):
+        row={"Id":format(len(self.rows)+1,"012x")+"0"*52,"Config":{"Image":image,"Labels":{
+            "com.docker.compose.project":name,"com.docker.compose.service":"app"}},
+             "Mounts":[{"Type":"bind","Destination":"/tls","Source":str(tls)}]}
+        self.rows.append(row)
+        return row
+
+    def instance(self,name):
+        directory=self.base/name; tls=directory/"tls"
+        raw=self.config(directory,tls); self.row(name,tls)
+        return directory,raw
+
+    def test_single_instance_autodetect(self):
+        directory,raw=self.instance("fixture")
+        u.select_target(self.args)
+        self.assertEqual((self.args.project_name,self.args.config_dir),("fixture",directory))
+        self.assertIn("检测到本机 YLReader 实例", self.out.getvalue())
+        self.assertNotIn("YLREADER_SEED_PASSWORD",self.out.getvalue())
+        self.assertEqual((directory/".env").read_bytes(),raw)
+        self.assertEqual(len(self.calls),2)
+
+    def test_multiple_sorted_selection_and_retry(self):
+        z,_=self.instance("zeta"); a,_=self.instance("alpha")
+        with patch("builtins.input",side_effect=["0","x","2"]) as read:
+            u.select_target(self.args)
+        self.assertEqual(read.call_count,3)
+        self.assertEqual((self.args.project_name,self.args.config_dir),("zeta",z))
+        self.assertLess(self.out.getvalue().index("1. alpha"),self.out.getvalue().index("2. zeta"))
+
+    def test_multiple_noninteractive_and_eof_refuse(self):
+        self.instance("alpha"); self.instance("beta")
+        with patch.object(sys.stdin,"isatty",return_value=False),patch("builtins.input") as read:
+            with self.assertRaises(u.SetupError):u.select_target(self.args)
+            read.assert_not_called()
+        with patch("builtins.input",side_effect=EOFError):
+            with self.assertRaises(u.SetupError):u.select_target(self.args)
+        with patch("builtins.input",side_effect=["","3","no"]) as read:
+            with self.assertRaises(u.SetupError):u.select_target(self.args)
+            self.assertEqual(read.call_count,3)
+
+    def test_single_explicit_parameter_filters(self):
+        a,_=self.instance("alpha"); b,_=self.instance("beta")
+        self.args.project_name="beta";u.select_target(self.args)
+        self.assertEqual(self.args.config_dir,b)
+        self.args.project_name=None; self.args.config_dir=a; u.select_target(self.args)
+        self.assertEqual(self.args.project_name,"alpha")
+
+    def test_explicit_both_and_rollback_skip_probe(self):
+        self.args.project_name="explicit"; self.args.config_dir=self.base/"cfg"
+        u.select_target(self.args)
+        self.assertEqual(self.calls,[])
+        self.args.rollback=Path("/backup");self.args.project_name=None;self.args.config_dir=None
+        u.select_target(self.args)
+        self.assertEqual((self.args.project_name,self.args.config_dir),("ylreader-v2",self.default))
+        self.assertEqual(self.calls,[])
+
+    def test_external_tls_default_and_manual(self):
+        tls=self.base/"outside"/"certs"; self.row("external",tls)
+        self.config(self.default,tls)
+        u.select_target(self.args);self.assertEqual(self.args.config_dir,self.default)
+        (self.default/".env").unlink(); other=self.base/"special";self.config(other,tls)
+        self.args.project_name=None;self.args.config_dir=None
+        with patch("builtins.input",return_value=str(other)):
+            u.select_target(self.args)
+        self.assertEqual(self.args.config_dir,other)
+        self.args.project_name=None;self.args.config_dir=None
+        with patch("builtins.input",side_effect=EOFError):
+            with self.assertRaises(u.SetupError):u.select_target(self.args)
+        self.args.project_name=None;self.args.config_dir=other
+        u.select_target(self.args);self.assertEqual(self.args.project_name,"external")
+
+    def test_empty_invalid_and_no_matching_explicit_refuse(self):
+        with self.assertRaises(u.SetupError):u.select_target(self.args)
+        self.assertEqual(len(self.calls),1)
+        self.row("bad name",self.base/"tls");self.row("tagged",self.base/"tls","ghcr.io/dgulan/ylreader:latest")
+        with self.assertRaises(u.SetupError):u.select_target(self.args)
+        self.instance("fixture");self.args.project_name="missing"
+        with self.assertRaises(u.SetupError):u.select_target(self.args)
+
+    def test_unsafe_config_is_never_auto_selected(self):
+        directory,raw=self.instance("fixture"); f=directory/".env";f.chmod(0o644)
+        self.assertIsNone(u.discover_instances(self.args)[0][1])
+        f.chmod(0o600); outside=self.base/"copy";outside.write_bytes(raw);outside.chmod(0o600)
+        f.unlink();f.symlink_to(outside)
+        self.assertIsNone(u.discover_instances(self.args)[0][1])
+        self.args.config_dir=directory
+        with self.assertRaises(u.SetupError):u.select_target(self.args)
+        self.assertEqual(outside.read_bytes(),raw)
+
+    def test_cli_auto_delegates_to_original_execute(self):
+        directory,raw=self.instance("fixture")
+        with patch.object(sys,"argv",["upgrade.py","--archive","candidate.zip","--sha256","a"*64]), \
+                patch.object(u,"execute") as execute:
+            self.assertEqual(u.main(),0)
+            selected=execute.call_args.args[0]
+            self.assertEqual((selected.project_name,selected.config_dir),("fixture",directory))
+        self.assertEqual((directory/".env").read_bytes(),raw)
+
+    def test_duplicate_project_refuses_and_no_secrets_echoed(self):
+        directory,raw=self.instance("fixture");self.row("fixture",directory/"tls")
+        with self.assertRaises(u.SetupError):u.select_target(self.args)
+        self.assertEqual((directory/".env").read_bytes(),raw)
+        self.assertNotIn("YLREADER_SEED_PASSWORD",self.out.getvalue())
+
+    def test_manual_wrong_identity_refuses(self):
+        self.row("fixture",self.base/"external"/"tls")
+        wrong=self.base/"wrong"; self.config(wrong,self.base/"not-the-same-tls")
+        with patch("builtins.input",return_value=str(wrong)):
+            with self.assertRaises(u.SetupError):u.select_target(self.args)
+
 if __name__=="__main__":
     unittest.main(verbosity=2)

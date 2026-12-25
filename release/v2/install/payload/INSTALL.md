@@ -17,7 +17,7 @@ sha256sum -c SHA256SUMS
 python3 -B ylreader-install.py
 ```
 
-引导器要求同目录唯一 ZIP，不会自动按版本号选择；混放时使用 `--archive <精确文件名>`，校验清单仍须与该 ZIP 及所有侧件完全匹配。默认解包目录 /opt/ylreader-v2-install 支持新建或安全续跑：重新执行 `python3 -B ylreader-install.py` 时，仅复用当前用户所有的 0700 目录，21 项成员（含内层清单）名称、字节、权限完全一致且无链接；空目录、不同版本、额外文件或权限漂移均拒绝，不覆盖、不清理。支持 `--from <资产目录>`、`--install-dir <绝对路径>`、`--project-name`、`--config-dir` 和 `--mode quick|dual|advanced`。不依赖 unzip。取消时不会创建私有配置、拉取镜像或启动容器。已有私有配置或同名项目仍拒绝覆盖；续跑仅复用解包目录，不是升级或恢复已有实例。
+引导器要求同目录唯一 ZIP，不会自动按版本号选择；混放时使用 `--archive <精确文件名>`，校验清单仍须与该 ZIP 及所有侧件完全匹配。默认解包目录 /opt/ylreader-v2-install 支持新建或安全续跑：重新执行 `python3 -B ylreader-install.py` 时，仅复用当前用户所有的 0700 目录，21 项成员（含内层清单）名称、字节、权限完全一致且无链接；空目录、不同版本、额外文件或权限漂移均拒绝，不覆盖、不清理。支持 `--from <资产目录>`、`--install-dir <绝对路径>`、`--project-name`、`--config-dir` 和 `--mode quick|dual|advanced`（全新安装模式）。不依赖 unzip。取消时不会创建私有配置、拉取镜像或启动容器。已有私有配置或同名项目仍拒绝覆盖；续跑仅复用解包目录，不是升级或恢复已有实例。
 
 向导默认选极速局域网：仅一个合格 LAN IPv4 时自动选中；多地址明确编号。端口 18443 空闲时采用，否则明确推荐并让用户确认其他端口；两段不冲突 RFC1918 网段自动计算。默认 LAN-only、App 专用出网开启、生成 LAN 私有 CA 与 IP SAN 证书（需管理员或 GID 10001）；模式 2 双入口安装（dual）同样自动分配 LAN 端口和容器隔离网段，自动生成 LAN CA；仅询问公网 IPv4 HTTPS 地址、转发目标端口（默认 19443）与公网 TLS 选项（默认 generate）。模式 3 高级自定义（advanced）保留端口、已有证书及手工子网配置，仅明确选择自定义网段 y/yes 后才询问子网。默认不再询问书源开关；特殊离线场景在可信解包校验后直接运行 setup.py 时显式加 --source-mode disabled（三档模式均支持）。六组独立秘密写入私有 0600 .env，不回显。最终摘要列出配置、证书、网段和缺失镜像；仅明确输入 y/yes（不区分大小写）才执行，n/no 取消；空回车或无效输入重问，连续三次未确认或 EOF 安全取消；默认值明确标注 [默认：xxx]，必填项与公网 IPv4 HTTPS 地址最多温和重问三次。四固定摘要镜像已就绪则离线不拉取，仅经确认拉缺失项，实时显示公开固定镜像下载进度，其余步骤不回显私密输出。安装仍委托既有预检、PG、迁移、最小 ACL、Valkey/双 Worker、App 及状态检查。私有地址不是 ACL；核对防火墙与 Docker 直连策略，不修改路由器或自动信任 CA。
 
@@ -124,25 +124,23 @@ RC.7 为非 latest Pre-release，真实新版新装、LXC 升级/回退、真实
 
 ## 轻量同代原地升级与回退
 
-本入口为 RC.7 预发行功能，离线合成合同验证通过；真实 RC.6 → RC.7 LXC 升级与回退尚未正式验收。
+本节为后续安装体验本地候选说明，未变更公开 RC.7 安装资产。免参数流程离线验证与真实设备验证必须区分。
 
 仅用于同代补丁版本（固定 App/Worker 摘要），现有 PostgreSQL、Valkey、Compose 链及数据库 Schema 必须兼容。先确认有可用的 Format 2 数据备份；PG/Valkey 摘要、Compose 网络合同或 Schema 变化时请改走 [BACKUP-RECOVERY.md](BACKUP-RECOVERY.md) 的独立备份恢复流程。
 
-从官方新版本下载目录独立核验 SHA256SUMS，再用**新的**安装目录和**原有**项目名、私有配置目录：
+从官方新版本下载五件资产至独立目录，独立核验 SHA256SUMS 后，单实例优先使用：
 
 ```bash
-python3 -B ylreader-install.py --upgrade \
-  --install-dir /opt/ylreader-v2-rc7-install \
-  --project-name ylreader-v2 \
-  --config-dir /opt/ylreader-v2-config
+cd /opt/ylreader-v2-rcX-download
+sha256sum -c SHA256SUMS && python3 -B ylreader-install.py --upgrade
 ```
 
-请将示例路径和项目名换成实际旧实例配置。不要覆盖旧安装目录，不与安装、维护或其他 Compose 操作并发。确认前不拉镜像、不更改容器或正式配置。确认后仅拉缺失的变更镜像，先做只读 schema-v2 check（不迁移），逐字节备份原 .env 到同目录 0600 文件，原子切换 App/Worker 镜像配置。仅重建需要更新的双 Worker 及 App；不删除或重建 PG/Valkey/六个数据卷，不修改密码、密钥、证书、网络及端口。升级会短暂中断阅读。
+将下载目录换成实际路径。升级默认创建由可信 ZIP 版本名生成的新安装目录（例如 `/opt/ylreader-v2.0.0-rc.8-install`），只读探测本机 App 容器的项目、固定镜像以及 TLS 绑定，精确核对原 0600 配置。唯一匹配时直接采用，多实例按编号选择；外置 TLS 无法定位原配置时询问真实绝对路径，不猜测、不覆盖，无匹配即拒绝。自动化或特殊目录仍可显式传入 `--install-dir`、`--project-name`、`--config-dir`；同时指定项目名及配置目录会跳过自动探测，仍执行全部原安全校验。不要覆盖旧安装目录，不与安装、维护或其他 Compose 操作并发。确认前不拉镜像、不更改容器或正式配置。确认后仅拉缺失的变更镜像，先做只读 schema-v2 check（不迁移），逐字节备份原 .env 到同目录 0600 文件，原子切换 App/Worker 镜像配置。仅重建需要更新的双 Worker 及 App；不删除或重建 PG/Valkey/六个数据卷，不修改密码、密钥、证书、网络及端口。升级会短暂中断阅读。
 
 结束后使用新安装目录的 maintain.sh。中途失败或需要退回旧版时，请保留原安装和屏幕显示的备份路径，执行屏幕给出的精确 --rollback 命令，例如：
 
 ```bash
-python3 -B /opt/ylreader-v2-rc7-install/upgrade.py \
+python3 -B /opt/ylreader-v2.0.0-rc.8-install/upgrade.py \
   --rollback /opt/ylreader-v2-config/.env.pre-upgrade-实际时间.bak \
   --project-name ylreader-v2 --config-dir /opt/ylreader-v2-config
 ```

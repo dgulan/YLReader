@@ -88,6 +88,17 @@ def validated_members(raw, sidecars):
     return data
 
 
+def install_destination(a, archive):
+    if a.install_dir is not None:
+        return a.install_dir
+    if not a.upgrade:
+        return Path("/opt/ylreader-v2-install")
+    match = re.fullmatch(r"YLReader-([A-Za-z0-9][A-Za-z0-9._-]*)-linux-amd64-install\.zip", archive.name)
+    require(match and ".." not in match[1] and not match[1].endswith("."),
+            "ZIP 版本名不安全；请显式指定新的 --install-dir 并核对可信资产")
+    return Path("/opt") / ("ylreader-" + match[1] + "-install")
+
+
 def launch(a, self_path):
     require(self_path == self_path.resolve() and self_path.is_file(), "引导器必须是普通非符号链接文件")
     directory = (a.directory or self_path.parent).absolute()
@@ -99,7 +110,7 @@ def launch(a, self_path):
     sides = {n: read_regular(directory/n) for n in SIDECARS}
     require(sha(raw) == outer[archive.name] and all(sha(v) == outer[n] for n,v in sides.items())
             and read_regular(self_path) == sides["ylreader-install.py"], "外层校验失败：ZIP、引导器或侧件不匹配")
-    destination = a.install_dir
+    destination = install_destination(a, archive)
     require(destination.is_absolute() and destination == destination.resolve() and
             not destination.is_symlink() and destination.parent.is_dir() and
             not destination.is_relative_to(directory) and
@@ -127,7 +138,8 @@ def launch(a, self_path):
         st=target.lstat()
         require(stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == mode and
                 st.st_uid == os.geteuid() and st.st_nlink == 1 and read_regular(target) == content,
-                "解包目录成员内容、权限或类型不一致；禁止覆盖或清理")
+                "安装目录已有其他版本；轻量升级请指定全新的 --install-dir（不要覆盖旧安装目录）"
+                if a.upgrade else "解包目录成员内容、权限或类型不一致；禁止覆盖或清理")
     if existing:
         print("检测到同版本已核验解包目录，直接续跑安装向导（不覆写已有文件）。", flush=True)
     cmd=[sys.executable,"-B",str(destination/("upgrade.py" if a.upgrade else "setup.py")),"--archive",str(archive),"--checksums",str(checksum)]
@@ -143,7 +155,7 @@ def main():
     p=Parser(description=__doc__,allow_abbrev=False)
     p.add_argument("--from",dest="directory",type=Path)
     p.add_argument("--archive",type=Path)
-    p.add_argument("--install-dir",type=Path,default=Path("/opt/ylreader-v2-install"))
+    p.add_argument("--install-dir",type=Path)
     p.add_argument("--project-name")
     p.add_argument("--config-dir",type=Path)
     choice=p.add_mutually_exclusive_group()

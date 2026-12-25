@@ -20,6 +20,7 @@ from setup import DOCKER, SetupError, env
 from install_plan import read_config
 
 ROOT = Path(__file__).resolve().parent
+DEFAULT_CONFIG_DIR = Path("/opt/ylreader-v2-config")
 REPOS = {"app":"ghcr.io/dgulan/ylreader", "worker":"ghcr.io/dgulan/ylreader-worker",
          "pg":"docker.io/library/postgres", "valkey":"docker.io/valkey/valkey"}
 KEYS = {r:"YLREADER_"+r.upper()+"_IMAGE" for r in REPOS}
@@ -69,6 +70,102 @@ def backup_env(path, raw):
         f.write(raw)
         f.flush()
         os.fsync(f.fileno())
+
+
+def matching_config(directory, tls_source, image):
+    """Only recognize an existing private config with the exact App and TLS identity."""
+    try:
+        if not (directory.is_absolute() and directory == directory.resolve() and
+                directory.is_dir() and not directory.is_symlink()):
+            return False
+        cfg = directory / ".env"
+        raw = private_bytes(cfg)
+        values = read_config(ROOT, cfg)[0]
+        return (private_bytes(cfg) == raw and values["YLREADER_V2_TLS_DIR"] == tls_source
+                and values[KEYS["app"]] == image)
+    except (OSError, ValueError, KeyError, RuntimeError):
+        return False
+
+
+def discover_instances(a):
+    """Read-only discovery; never prints Docker inspect or .env contents."""
+    ids = command(DOCKER+["ps","--all","--filter","label=com.docker.compose.service=app",
+                          "--format","{{.ID}}"]).split()
+    if not ids:
+        return []
+    require(len(set(ids))==len(ids) and all(re.fullmatch(r"[a-f0-9]{12,64}",x) for x in ids),
+            "Docker App 容器身份异常")
+    rows = json.loads(command(DOCKER+["container","inspect",*ids]))
+    require(isinstance(rows,list) and len(rows)==len(ids) and all(
+            sum(isinstance(row.get("Id"),str) and row["Id"].startswith(cid) for row in rows)==1
+            for cid in ids), "Docker App 容器读回不一致")
+    instances = {}
+    for row in rows:
+        config = row.get("Config") or {}
+        labels = config.get("Labels") or {}
+        project = labels.get("com.docker.compose.project")
+        image = config.get("Image")
+        if (not isinstance(project,str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*",project)
+                or labels.get("com.docker.compose.service")!="app"
+                or not isinstance(image,str) or not fixed(image,"app")
+                or (a.project_name is not None and a.project_name!=project)):
+            continue
+        mounts = [m for m in row.get("Mounts",[]) if m.get("Destination")=="/tls" and m.get("Type")=="bind"]
+        if len(mounts)!=1 or not isinstance(mounts[0].get("Source"),str):
+            continue
+        tls_source = mounts[0]["Source"]
+        if not Path(tls_source).is_absolute():
+            continue
+        directories = [a.config_dir] if a.config_dir is not None else list(dict.fromkeys(
+            [Path(tls_source).parent, DEFAULT_CONFIG_DIR]))
+        matches = [d for d in directories if matching_config(d,tls_source,image)]
+        if a.config_dir is not None and not matches:
+            continue
+        require(project not in instances,"同一项目存在多个 App；拒绝自动选择，请核对并显式指定项目和配置目录")
+        # If two distinct candidate directories match, ask rather than silently
+        # replacing a possibly duplicated configuration.
+        instances[project] = (matches[0] if len(matches)==1 else None,tls_source,image)
+    return [(project,*instances[project]) for project in sorted(instances)]
+
+
+def select_target(a):
+    if a.rollback:
+        # Rollback preserves the original defaults and does not discover anything.
+        if a.project_name is None:
+            a.project_name = "ylreader-v2"
+        if a.config_dir is None:
+            a.config_dir = DEFAULT_CONFIG_DIR
+        return
+    if a.project_name is not None and a.config_dir is not None:
+        return
+    choices = discover_instances(a)
+    hint = "请确认 YLReader 已安装，或显式指定 --project-name 和 --config-dir"
+    require(choices,"未找到匹配的本机 YLReader 实例；"+hint)
+    if len(choices)==1:
+        selected = choices[0]
+    else:
+        print("检测到多个 YLReader 实例，请选择：")
+        for i,(project,directory,_,_) in enumerate(choices,1):
+            print(f"{i}. {project}（配置目录：{directory or '待确认'}）")
+        require(sys.stdin.isatty(),"非交互模式无法选择实例；"+hint)
+        selected = None
+        for _ in range(3):
+            try:
+                choice = input("请输入实例编号：").strip()
+            except EOFError:
+                break
+            if choice in [str(i) for i in range(1,len(choices)+1)]:
+                selected = choices[int(choice)-1]
+                break
+            print("编号无效，请重新输入。")
+        require(selected is not None,"未选择有效实例；"+hint)
+    project,directory,tls_source,image = selected
+    if directory is None:
+        require(sys.stdin.isatty(),"无法自动定位配置目录，非交互模式拒绝；"+hint)
+        directory = Path(setup.ask(f"项目 {project} 的原配置目录绝对路径"))
+        require(matching_config(directory,tls_source,image),"配置目录与原 App/TLS 身份不匹配；"+hint)
+    a.project_name, a.config_dir = project, directory
+    print(f"检测到本机 YLReader 实例：项目 {project}，配置目录 {directory}")
 
 
 def execute(a):
@@ -266,12 +363,13 @@ def main():
     digest=p.add_mutually_exclusive_group()
     digest.add_argument("--sha256")
     digest.add_argument("--checksums",type=Path)
-    p.add_argument("--project-name",default="ylreader-v2")
-    p.add_argument("--config-dir",type=Path,default=Path("/opt/ylreader-v2-config"))
+    p.add_argument("--project-name")
+    p.add_argument("--config-dir",type=Path)
     a=p.parse_args()
     if bool(a.archive)!=bool(a.sha256 or a.checksums):
         p.error("升级需提供摘要；回退不接受摘要参数")
     try:
+        select_target(a)
         execute(a)
         return 0
     except SetupError as exc:
