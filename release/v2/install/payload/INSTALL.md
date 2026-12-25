@@ -17,9 +17,11 @@ sha256sum -c SHA256SUMS
 python3 -B ylreader-install.py
 ```
 
-引导器要求同目录唯一 ZIP，不会自动按版本号选择；混放时使用 `--archive <精确文件名>`，校验清单仍须与该 ZIP 及所有侧件完全匹配。默认解包目录 /opt/ylreader-v2-install 必须不存在，支持 `--from <资产目录>`、`--install-dir <全新绝对路径>`、`--project-name`、`--config-dir` 和 `--mode quick|advanced`。不依赖 unzip。已有目录或同名项目拒绝覆盖；保留已解包目录，取消时不会创建私有配置、拉取镜像或启动容器。
+引导器要求同目录唯一 ZIP，不会自动按版本号选择；混放时使用 `--archive <精确文件名>`，校验清单仍须与该 ZIP 及所有侧件完全匹配。默认解包目录 /opt/ylreader-v2-install 支持新建或安全续跑：重新执行 `python3 -B ylreader-install.py` 时，仅复用当前用户所有的 0700 目录，20 项成员（含内层清单）名称、字节、权限完全一致且无链接；空目录、不同版本、额外文件或权限漂移均拒绝，不覆盖、不清理。支持 `--from <资产目录>`、`--install-dir <绝对路径>`、`--project-name`、`--config-dir` 和 `--mode quick|advanced`。不依赖 unzip。取消时不会创建私有配置、拉取镜像或启动容器。已有私有配置或同名项目仍拒绝覆盖；续跑仅复用解包目录，不是升级或恢复已有实例。
 
 向导默认选极速局域网：仅一个合格 LAN IPv4 时自动选中；多地址明确编号。端口 18443 空闲时采用，否则明确推荐并让用户确认其他端口；两段不冲突 RFC1918 网段自动计算。默认 LAN-only、App 专用出网开启、生成 LAN 私有 CA 与 IP SAN 证书（需管理员或 GID 10001）；已有 TLS 或独立公网 IPv4 转发请选择高级模式。默认不再询问书源开关；特殊离线场景在可信解包校验后直接运行 setup.py 时显式加 --source-mode disabled（极速与高级均支持）。六组独立秘密写入私有 0600 .env，不回显。最终摘要列出配置、证书、网段和缺失镜像；仅明确输入 y/yes（不区分大小写）才执行，n/no 取消；空回车或无效输入重问，连续五次未确认或 EOF 安全取消。四固定摘要镜像已就绪则离线不拉取，仅经确认拉缺失项，实时显示公开固定镜像下载进度，其余步骤不回显私密输出。安装仍委托既有预检、PG、迁移、最小 ACL、Valkey/双 Worker、App 及状态检查。私有地址不是 ACL；核对防火墙与 Docker 直连策略，不修改路由器或自动信任 CA。
+
+网络慢或镜像拉取超时时，可检查网络或按 Docker 官方说明为 daemon 配置 systemd 代理（`http-proxy.conf`）后重试。若已生成私有配置，保留原配置；确认未创建任何项目资源后，按下方原手工安装入口继续，或选择新的独立 `--config-dir`，不要删除或覆盖已有配置。
 
 如已从可信包安全解包并通过内层校验，可直接运行向导（与引导器同一执行链）：
 
@@ -34,6 +36,7 @@ python3 -B setup.py --archive /opt/ylreader-v2-download/<精确ZIP文件名> --c
 
 - LAN：选择真实 RFC1918 IPv4，Origin 必须与端口、IP 或唯一解析到该 IP 的现有 LAN 域名匹配；叶证书含 LAN SAN 与 127.0.0.1 IP SAN；TLS 目录含 fullchain.pem/key.pem/ca.pem（目录0750、私钥0640、App UID/GID 10001 最小可读）。
 - Dual：仅支持当前既有公网 IPv4 + 外部 HTTPS 端口、独立 TLS 目录及不同 LAN 转发目标端口。高级 dual 可选择 existing（默认）或 generate；generate 在最终确认后生成独立公网 CA 及 397 天 IP SAN 证书，私钥保存在 public-private-ca（0700/0600，不挂载），public-tls 仅含 CA/叶证书/叶私钥（0750/0640、GID 10001）。证书需独立核对，客户端手动信任公网 ca.pem，不代表真实 Safari 验证。仍为固定公网 IPv4 + 端口转发（默认目标 19443），须实际确认隔离转发、匹配公网 IP SAN；不转发 LAN 登录入口、ops 或数据服务。两个 Origin 不共享 Cookie。默认 LAN-only 向导选择不改变底层安装器默认 dual/必须完整配置的合同；真实 WAN 入站未验证。
+- 无固定公网 IPv4（动态地址或无公网入站）时，可在宿主机或路由器自行部署 Tailscale/WireGuard 私有组网，按原 `lan-only` 配置通过受控私网路由访问既有 LAN HTTPS Origin；无需公网端口转发。仍须使用与原 LAN 证书 SAN 匹配的地址并信任 CA、限制组网访问权限，不使用 VPN 地址替代冻结 Origin；软件不自动配置组网，真实跨网接入未验证。
 - 出网：默认 App 专用 NAT，PG/Valkey 无宿主发布、双 Worker 无网络。可在已校验解包后直接运行 setup.py 时传 --source-mode disabled，不配置 egress 子网。
 - 私有 IP 不是来源 ACL。真实核对路由、Docker direct routing、宿主/上游防火墙后才确认边界。
 - 若采用手工配置，按 env.example、上述模式及现有预检填完整独立私有 0600 .env；五个不同 >=24 字符 URL-safe 密码，seed 含大小写与数字，额外独立 32 字节 Base64 header key，禁止日志公开。非对应模式的字段必须删除。证书与密钥不放包内。
