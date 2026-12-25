@@ -179,12 +179,30 @@ export class BrowserSessionV2 {
     return this.queue(async () => {
       const target=this.uncommittedLogin ?? this.pending ?? (this.account ? {owner:this.account.id,device:this.device} : null)
       if (!target) throw new BrowserSessionError(409, 'logout_owner_unknown')
+      const firstAttempt = this.status !== 'logout-unconfirmed'
       this.savePending(target)
       this.publish('logout-unconfirmed', null)
-      this.announce()
       const g=this.generation
-      const r=await withDeadline(signal=>this.perform('/auth/logout', {method:'POST',signal},target.owner,target.device))
-      if (r.status!==204 || this.generation!==g) throw new BrowserSessionError(r.status, 'logout_unconfirmed')
+      let r: Response
+      try {
+        r=await withDeadline(signal=>this.perform('/auth/logout', {method:'POST',signal},target.owner,target.device))
+      } catch (e) {
+        if (firstAttempt && this.generation===g) this.announce()
+        throw e
+      }
+      if (r.status===409 && this.generation===g) {
+        const payload=await withDeadline(()=>r.json()).catch(()=>null)
+        if (this.generation===g && payload?.error?.code==='session_account_changed') {
+          this.uncommittedLogin=null
+          this.savePending(null)
+          this.publish('unknown',null)
+          throw new BrowserSessionError(409,'session_account_changed')
+        }
+      }
+      if (r.status!==204 || this.generation!==g) {
+        if (firstAttempt && this.generation===g) this.announce()
+        throw new BrowserSessionError(r.status, 'logout_unconfirmed')
+      }
       this.uncommittedLogin=null
       this.savePending(null)
       this.publish('signed-out', null)
@@ -225,10 +243,12 @@ export class BrowserSessionV2 {
   }
 
   revokeDevice(id?:string):Promise<void> {
+    const submittedGeneration=this.generation
     return this.queue(async()=>{
       const g=this.generation, owner=this.account?.id, device=this.device
+      if (g!==submittedGeneration) throw new BrowserSessionError(409,'stale_session_projection')
       if (!owner || this.status!=='signed-in') throw new BrowserSessionError(401,'account_not_confirmed')
-      const r=await this.perform('/auth/sessions'+(id?'/'+encodeURIComponent(id):''),{method:'DELETE'},owner,device)
+      const r=await withDeadline(signal=>this.perform('/auth/sessions'+(id?'/'+encodeURIComponent(id):''),{method:'DELETE',signal},owner,device))
       if(g!==this.generation) throw new BrowserSessionError(409,'stale_session_projection')
       if(r.status===401) this.publish('signed-out',null)
       if(r.status===409) this.invalidate()
