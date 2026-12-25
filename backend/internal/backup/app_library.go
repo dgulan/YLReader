@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -45,13 +46,23 @@ func inventoryEntry(line string) (libraryEntry, error) {
 	if strings.Contains(path.Base(z[0]), "cover.") {
 		max = maxCoverFile
 	}
-	if e != nil || n <= 0 || n > max || strconv.FormatInt(n, 10) != z[1] {
+	if e != nil || n < 0 || (!strings.HasSuffix(z[0], ".txt") && n == 0) || n > max || strconv.FormatInt(n, 10) != z[1] {
 		return libraryEntry{}, ErrObjectReferences
 	}
 	return libraryEntry{z[0], n, z[2]}, nil
 }
 
+var errInvalidLibraryUTF8 = errors.New("invalid UTF-8 in library chapter")
+
 func libraryDigest(ctx context.Context, r *os.Root, name string) (libraryEntry, error) {
+	x, e := libraryDigestChecked(ctx, r, name)
+	if errors.Is(e, errInvalidLibraryUTF8) {
+		return libraryEntry{}, ErrObjectReferences
+	}
+	return x, e
+}
+
+func libraryDigestChecked(ctx context.Context, r *os.Root, name string) (libraryEntry, error) {
 	// Under the existing exclusive volume lease. Reject even in-volume symlinks.
 	for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
 		s, e := r.Lstat(dir)
@@ -68,7 +79,7 @@ func libraryDigest(ctx context.Context, r *os.Root, name string) (libraryEntry, 
 	if !textFile {
 		max = maxCoverFile
 	}
-	if z.Size() <= 0 || z.Size() > max {
+	if z.Size() < 0 || (!textFile && z.Size() == 0) || z.Size() > max {
 		return libraryEntry{}, ErrObjectReferences
 	}
 	f, e := r.Open(name)
@@ -89,8 +100,11 @@ func libraryDigest(ctx context.Context, r *os.Root, name string) (libraryEntry, 
 			if err == io.EOF {
 				break
 			}
-			if err != nil || ru == utf8.RuneError && w == 1 {
+			if err != nil {
 				return libraryEntry{}, ErrObjectReferences
+			}
+			if ru == utf8.RuneError && w == 1 {
+				return libraryEntry{}, errInvalidLibraryUTF8
 			}
 		}
 	} else if _, e := io.Copy(h, limited); e != nil {

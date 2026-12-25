@@ -17,6 +17,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 
 	"golang.org/x/net/html"
 
@@ -146,26 +153,55 @@ type tocEntry struct {
 	HasChild bool
 }
 
-// readZipByName 读取 zip 内条目（容忍大小写与 %20 转义差异），受单条目和整本解压上限保护。
-func readZipByName(ctx context.Context, zr *zip.Reader, name string, budget *epubReadBudget) ([]byte, error) {
+// Fold a ZIP name using the same Unicode simple-fold equivalence as
+// strings.EqualFold. Preserve the first archive entry for case collisions.
+func epubFold(s string) string {
+	return strings.Map(func(r rune) rune {
+		m := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			if next < m {
+				m = next
+			}
+		}
+		return m
+	}, s)
+}
+
+type epubZipIndex struct{ exact, folded map[string]*zip.File }
+
+func indexEPUBZip(ctx context.Context, zr *zip.Reader) (*epubZipIndex, error) {
+	z := &epubZipIndex{make(map[string]*zip.File, len(zr.File)), make(map[string]*zip.File, len(zr.File))}
+	for _, f := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if _, ok := z.exact[f.Name]; !ok {
+			z.exact[f.Name] = f
+		}
+		k := epubFold(f.Name)
+		if _, ok := z.folded[k]; !ok {
+			z.folded[k] = f
+		}
+	}
+	return z, nil
+}
+
+// Honor the resolved exact name before the legacy case-insensitive and
+// percent-unescaped fallback. Keep all bounded decompression checks.
+func readZipByName(ctx context.Context, z *epubZipIndex, name string, budget *epubReadBudget) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// Honor the resolved archive name before trying the legacy case-insensitive fallback.
-	for _, f := range zr.File {
-		if f.Name == name {
-			return readZipFileBounded(ctx, f, budget)
-		}
+	if f := z.exact[name]; f != nil {
+		return readZipFileBounded(ctx, f, budget)
 	}
 	candidates := []string{name, strings.ToLower(name)}
 	if unesc, err := url.PathUnescape(name); err == nil {
 		candidates = append(candidates, unesc, strings.ToLower(unesc))
 	}
 	for _, c := range candidates {
-		for _, f := range zr.File {
-			if strings.EqualFold(f.Name, c) {
-				return readZipFileBounded(ctx, f, budget)
-			}
+		if f := z.folded[epubFold(c)]; f != nil {
+			return readZipFileBounded(ctx, f, budget)
 		}
 	}
 	return nil, fmt.Errorf("%w: %q", errEPUBEntryNotFound, name)
@@ -248,7 +284,7 @@ type epubEncryption struct {
 
 // checkEPUBDRM 依据 META-INF/encryption.xml 判定内容是否受 DRM 保护：
 // 正文/章节资源被加密即为 DRM；仅字体混淆（.ttf/.otf/.woff）属于合法用途，放行。
-func checkEPUBDRM(ctx context.Context, zr *zip.Reader, budget *epubReadBudget) error {
+func checkEPUBDRM(ctx context.Context, zr *epubZipIndex, budget *epubReadBudget) error {
 	raw, err := readZipByName(ctx, zr, "META-INF/encryption.xml", budget)
 	if err != nil {
 		if errors.Is(err, errEPUBEntryNotFound) {
@@ -279,8 +315,107 @@ func checkEPUBDRM(ctx context.Context, zr *zip.Reader, budget *epubReadBudget) e
 	return nil
 }
 
+var epubMetaCharset = regexp.MustCompile(`(?i)charset[ \t]*=[ \t]*["']?([a-z0-9._-]+)`)
+
+// XML declaration or actual HTML meta tag in the bounded leading document.
+func declaredEPUBHTMLCharset(data []byte) string {
+	head := data[:min(len(data), 4096)]
+	if bytes.HasPrefix(head, []byte("<?xml")) {
+		declaration, _, _ := strings.Cut(string(head), "?>")
+		if m := epubXMLCharset.FindStringSubmatch(declaration); len(m) > 0 {
+			return strings.ToLower(strings.TrimSpace(m[1]))
+		}
+	}
+	z := html.NewTokenizer(bytes.NewReader(head))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken, html.SelfClosingTagToken:
+			tok := z.Token()
+			if tok.Data != "meta" {
+				continue
+			}
+			content, httpEquiv := "", ""
+			for _, a := range tok.Attr {
+				switch a.Key {
+				case "charset":
+					return strings.ToLower(strings.TrimSpace(a.Val))
+				case "content":
+					content = a.Val
+				case "http-equiv":
+					httpEquiv = a.Val
+				}
+			}
+			if strings.EqualFold(strings.TrimSpace(httpEquiv), "content-type") {
+				if m := epubMetaCharset.FindStringSubmatch(content); len(m) > 0 {
+					return strings.ToLower(m[1])
+				}
+			}
+		}
+	}
+}
+
+func decodeEPUBHTML(data []byte) ([]byte, error) {
+	bad := func() ([]byte, error) {
+		return nil, fmt.Errorf("%w: invalid EPUB HTML encoding", repository.ErrInvalidArgument)
+	}
+	if len(data) > epubMaxEntryBytes {
+		return bad()
+	}
+	var text string
+	var err error
+	switch {
+	case bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}):
+		if !utf8.Valid(data[3:]) {
+			return bad()
+		}
+		text = string(data[3:])
+	case bytes.HasPrefix(data, []byte{0xff, 0xfe}):
+		text, err = decodeUTF16(data[2:], binary.LittleEndian)
+	case bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+		text, err = decodeUTF16(data[2:], binary.BigEndian)
+	case utf8.Valid(data):
+		text = string(data)
+	default:
+		label := declaredEPUBHTMLCharset(data)
+		var enc encoding.Encoding
+		switch label {
+		case "gbk", "gb2312":
+			enc = simplifiedchinese.GBK
+		case "gb18030":
+			enc = simplifiedchinese.GB18030
+		case "big5":
+			enc = traditionalchinese.Big5
+		case "iso-8859-1":
+			enc = charmap.ISO8859_1
+		case "windows-1252":
+			enc = charmap.Windows1252
+		case "":
+			text, err = decodeTXT(data)
+		default:
+			return bad()
+		}
+		if enc != nil {
+			var ok bool
+			text, ok = decodeIfValid(data, enc)
+			if !ok {
+				return bad()
+			}
+		}
+	}
+	if err != nil || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		return bad()
+	}
+	return []byte(text), nil
+}
+
 // extractEPUBText 把 XHTML 正文按块级元素切分成纯文本。
 func extractEPUBText(data []byte) (string, string, error) {
+	data, err := decodeEPUBHTML(data)
+	if err != nil {
+		return "", "", err
+	}
 	doc, err := html.Parse(bytes.NewReader(data))
 	if err != nil {
 		return "", "", err
@@ -294,7 +429,12 @@ func extractEPUBText(data []byte) (string, string, error) {
 			title = value
 		}
 	}
-	return normalizeImportedText(b.String(), true), title, nil
+	text := strings.ReplaceAll(normalizeImportedText(b.String(), true), "\x00", "")
+	title = strings.ReplaceAll(title, "\x00", "")
+	if !utf8.ValidString(text) || !utf8.ValidString(title) {
+		return "", "", repository.ErrInvalidArgument
+	}
+	return text, title, nil
 }
 
 func epubHasHiddenAttribute(n *html.Node) bool {
@@ -667,6 +807,10 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	data, err := decodeEPUBHTML(data)
+	if err != nil {
+		return nil, err
+	}
 	doc, err := html.Parse(bytes.NewReader(data))
 	if err != nil {
 		return nil, nil
@@ -874,9 +1018,13 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	if outputLimit < 0 || outputLimit > epubMaxChapterOutputBytes {
 		return nil, nil, fmt.Errorf("%w: invalid epub chapter output limit", repository.ErrInvalidArgument)
 	}
-	zr, err := zip.NewReader(file, size)
+	archive, err := zip.NewReader(file, size)
 	if err != nil {
 		return nil, nil, fmt.Errorf("epub: open zip: %w", classifyEPUBReadError(err))
+	}
+	zr, err := indexEPUBZip(ctx, archive)
+	if err != nil {
+		return nil, nil, err
 	}
 	budget := &epubReadBudget{remaining: epubMaxTotalBytes}
 	if err := checkEPUBDRM(ctx, zr, budget); err != nil {
@@ -894,7 +1042,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	if len(ctr.Rootfiles) == 0 || strings.TrimSpace(ctr.Rootfiles[0].FullPath) == "" {
 		return nil, nil, fmt.Errorf("%w: epub: missing container rootfile", repository.ErrInvalidArgument)
 	}
-	opfPath := path.Clean(ctr.Rootfiles[0].FullPath)
+	opfPath := resolveHref("", strings.TrimSpace(ctr.Rootfiles[0].FullPath))
 	opfDir := path.Dir(opfPath)
 
 	opfRaw, err := readZipByName(ctx, zr, opfPath, budget)
@@ -977,6 +1125,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	}
 
 	// 封面：优先 meta[name=cover] 指向的条目，其次 properties 含 cover-image。
+	coverRejected := false
 	coverID := ""
 	for _, m := range pkg.Metadata.Meta {
 		if strings.EqualFold(m.Name, "cover") {
@@ -993,8 +1142,12 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 				return nil, nil, cerr
 			}
 			if cerr == nil && len(data) != 0 {
-				pb.Cover = data
-				pb.CoverExt = strings.TrimPrefix(path.Ext(it.Href), ".")
+				if ext, ok := coverExtensionForMediaType(coverMediaType(data)); ok {
+					pb.Cover = data
+					pb.CoverExt = ext
+				} else {
+					coverRejected = true
+				}
 			}
 			break
 		}
@@ -1012,9 +1165,13 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 				return nil, nil, cerr
 			}
 			if cerr == nil && len(data) != 0 {
-				pb.Cover = data
-				pb.CoverExt = strings.TrimPrefix(path.Ext(it.Href), ".")
-				break
+				if ext, ok := coverExtensionForMediaType(coverMediaType(data)); ok {
+					pb.Cover = data
+					pb.CoverExt = ext
+					break
+				} else {
+					coverRejected = true
+				}
 			}
 		}
 	}
@@ -1098,6 +1255,9 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		}
 		text, title, perr := extractEPUBText(data)
 		if perr != nil {
+			if errors.Is(perr, repository.ErrInvalidArgument) {
+				return cachedSpineText{}, perr
+			}
 			spineCache[target] = cachedSpineText{}
 			return cachedSpineText{}, nil
 		}
@@ -1202,5 +1362,8 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		return nil, nil, err
 	}
 	pb.Chapters = chapters
+	if coverRejected && len(pb.Cover) == 0 {
+		return pb, []string{"unsupported cover skipped"}, nil
+	}
 	return pb, nil, nil
 }

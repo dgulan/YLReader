@@ -222,13 +222,11 @@ func (s *ImportService) ImportBook(
 		s.cleanupBook(bookID)
 		return nil, err
 	}
-	if len(pBook.Cover) > 0 && len(pBook.Cover) <= maxImportCoverBytes {
-		ext := strings.ToLower(pBook.CoverExt)
-		if ext == "" {
-			ext = "jpg"
-		}
-		if perr := s.storage.Put(ctx, fmt.Sprintf("local/%s/cover.%s", bookID.String(), ext),
-			strings.NewReader(string(pBook.Cover)), int64(len(pBook.Cover))); perr != nil {
+	if len(pBook.Cover) > 0 {
+		ext, ok := coverExtensionForMediaType(coverMediaType(pBook.Cover))
+		if !ok || len(pBook.Cover) > maxImportCoverBytes {
+			warnings = append(warnings, "unsupported or oversized cover skipped")
+		} else if perr := s.storage.Put(ctx, fmt.Sprintf("local/%s/cover.%s", bookID.String(), ext), strings.NewReader(string(pBook.Cover)), int64(len(pBook.Cover))); perr != nil {
 			s.warn("write cover failed", "book_id", bookID, "err", perr)
 		}
 	}
@@ -339,7 +337,7 @@ func (s *ImportService) ImportBook(
 	}, nil
 }
 
-// importTx 在单事务内完成 Create → ReplaceTOC → mapping.Upsert → UpdateTOCMeta → Commit。
+// importTx 在单事务内完成 Create → ReplaceTOC → mapping.Upsert → Commit。
 // 失败时不清理文件，由调用方 ImportBook 在重试耗尽后统一 cleanupBook。
 func (s *ImportService) importTx(
 	ctx context.Context, userID uuid.UUID, src *repository.BookSource,
@@ -350,7 +348,13 @@ func (s *ImportService) importTx(
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() {
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rbCtx)
+	}()
+	book.TotalChapters = int32(readableCount)
+	book.LatestChapterTitle = ptrStr(latestTitle)
 
 	if err := s.books.Create(ctx, tx, book); err != nil {
 		return fmt.Errorf("create book: %w", err)
@@ -366,9 +370,6 @@ func (s *ImportService) importTx(
 		TotalChapters: int32(readableCount),
 	}); err != nil {
 		return fmt.Errorf("upsert mapping: %w", err)
-	}
-	if err := s.books.UpdateTOCMeta(ctx, tx, userID, book.ID, readableCount, latestTitle, nil); err != nil {
-		return fmt.Errorf("update toc meta: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: %w", ErrCommitFailed, err)
