@@ -3,7 +3,7 @@ import 'element-plus/dist/index.css'
 import { computed, ref, watch } from 'vue'
 import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ElAlert, ElButton, ElForm, ElFormItem, ElInput, ElSelect, ElOption, ElMessageBox, ElTag, ElTabs, ElTabPane } from 'element-plus'
-import { getSession } from '@/api/client'
+import { getSession, getSessionGeneration } from '@/api/client'
 import { useBookEditor } from './bookEditor'
 import BookCover from './BookCover.vue'
 const props = defineProps<{ bookId?: string }>()
@@ -33,6 +33,7 @@ const activeMapping = computed(() => {
 })
 const latestChapter = computed(() => book.value?.latest_chapter_title || activeMapping.value?.latest_chapter_title)
 const newMappingSourceId = ref(''), newMappingBookUrl = ref('')
+watch(book, value => { if (!value) { newMappingSourceId.value = ''; newMappingBookUrl.value = '' } }, { flush: 'sync' })
 async function submitMapping() { if (await addBackupMapping(newMappingSourceId.value, newMappingBookUrl.value)) newMappingBookUrl.value = '' }
 async function discard() { if (!dirty.value) return true; try { await ElMessageBox.confirm('放弃尚未保存的书籍修改？', '书籍信息', { confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', type: 'warning' }); return true } catch { return false } }
 async function canClose() { return !getSession() || deleted.value || (!busy.value && await discard()) }
@@ -40,8 +41,9 @@ async function reload() { if (await discard()) await load(true) }
 async function retryLoad() { await load(false) }
 async function confirmDelete() {
   if (!book.value) return
+  const gen = getSessionGeneration(), id = bookId.value
   try { await ElMessageBox.confirm(`删除《${book.value.name}》及其阅读进度、书签和关联记录？${book.value.book_type === 'local' ? '本地书还将清理服务端文件。' : ''}删除后无法撤销。`, '删除书籍', { confirmButtonText: '确认删除书籍', cancelButtonText: '取消', type: 'warning' }) } catch { return }
-  await remove()
+  if (gen === getSessionGeneration() && id === bookId.value) await remove()
 }
 watch(bookId, () => {
   introExpanded.value = false
@@ -60,7 +62,7 @@ defineExpose({ canClose })
       <ElTabPane label="概览" name="overview">
         <div v-if="book" class="book-overview">
           <div class="book-overview-hero">
-            <BookCover class="overview-cover" :title="book.name" :book-id="book.id" :base="book.active_book_url" :url="book.custom_cover_url || book.cover_url" :local="book.book_type === 'local'" />
+            <BookCover class="overview-cover" :title="book.name" :book-id="book.id" :revision="book.version" :base="book.active_book_url" :url="book.custom_cover_url || book.cover_url" :local="book.book_type === 'local'" />
             <div class="overview-metadata">
               <h2>{{ book.name }}</h2>
               <p>{{ book.author || '佚名' }} · {{ book.book_type === 'local' ? '本地书籍' : activeSourceName || '书源名称未知' }}</p>

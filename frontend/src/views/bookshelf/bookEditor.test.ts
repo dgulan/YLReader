@@ -107,3 +107,16 @@ it('only fetches a missing online introduction on an explicit reload and adopts 
   await state.load(true)
   expect(patch).toHaveBeenCalledTimes(1)
 })
+
+it('YLB-039 reloads detail on restored same owner and ignores stale save',async()=>{
+ const state=setup();await state.load()
+ let finish!: (v:Model<'Book'>)=>void
+ vi.spyOn(api,'updateBook').mockReturnValue(new Promise(resolve=>{finish=resolve}))
+ state.draft.name='old private draft';const pending=state.save()
+ setSession(null);expect(state.book.value).toBeUndefined()
+ vi.mocked(api.book).mockResolvedValue({...book,name:'restored',version:5})
+ setSession({user:{id:'a',username:'a',role:'user',created_at:''},access_token:'restored-a'})
+ await vi.waitFor(()=>expect(state.book.value?.name).toBe('restored'))
+ finish({...book,name:'stale response',version:4})
+ expect(await pending).toBe(false);expect(state.book.value?.version).toBe(5);expect(state.draft.name).toBe('restored')
+})

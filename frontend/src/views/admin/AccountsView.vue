@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch, inject } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref, watch, inject } from 'vue'
 import { routerKey } from 'vue-router'
-import { ApiError, changePasswordSession, getSessionGeneration, jsonBody, renameSession, request, updateCredentialsSession } from '@/api/client'
+import { ApiError, changePasswordSession, getSessionGeneration, jsonBody, renameSession, request, sessionSnapshot, updateCredentialsSession } from '@/api/client'
 import { useUser } from '@/stores/user'
 import { passwordChecks, passwordRules, validManagedPassword as valid } from './managedPassword'
 const router = inject(routerKey, null)
@@ -25,7 +25,17 @@ const passwordMismatch=computed(()=>initialConfirm.value!==temporary.value)
 const validName=computed(()=>usernamePattern.test(name.value))
 const canCreate=computed(()=>!busy.value&&validName.value&&valid(temporary.value)&&!passwordMismatch.value)
 const recentOutsidePage=computed(()=>recent.value&&!users.value.some(row=>row.id===recent.value?.id)?recent.value:undefined)
-watch(()=>user.user?.id,()=>{users.value=[];cursor.value='';current.value='';next.value='';confirm.value='';temporary.value='';name.value='';renameName.value='';show.value=false;showInitial.value=false;initialConfirm.value='';createNotice.value='';listNotice.value='';recent.value=undefined;message.value=''})
+let opToken=0, changingCredentials=false
+const active=(token:number,gen:number)=>token===opToken&&gen===getSessionGeneration()
+watch(()=>[user.user?.id,user.user?.role,user.generation],()=>{
+ const uncertain=changingCredentials&&sessionSnapshot().state==='unknown'
+ opToken++;changingCredentials=false;busy.value=false
+ users.value=[];cursor.value='';current.value='';next.value='';confirm.value='';temporary.value='';name.value='';renameName.value='';show.value=false;showInitial.value=false;initialConfirm.value='';createNotice.value='';listNotice.value='';recent.value=undefined
+ message.value=uncertain?'结果未确认。请用新旧凭证核实登录状态，不要重复提交。':''
+ if(admin.value)void load()
+})
+onBeforeUnmount(()=>{opToken++;changingCredentials=false})
+
 async function change() {
  if(busy.value)return
  const username=renameName.value, password=next.value
@@ -34,55 +44,57 @@ async function change() {
  if(username&&!usernamePattern.test(username)){message.value='请填写有效的新用户名。';return}
  if(username&&username.toLowerCase()===user.user?.username.toLowerCase()){message.value='请输入不同的用户名，不能只调整大小写。';return}
  if((password||confirm.value)&&(!valid(password)||password!==confirm.value)){message.value='请确认新密码满足下方规则且两次一致。';return}
- const owner=user.user?.id
- busy.value=true;message.value=''
+ const token=++opToken,gen=getSessionGeneration()
+ changingCredentials=true;busy.value=true;message.value=''
  try {
   let target:string
   if(username&&password){await updateCredentialsSession(current.value,{username,password});target='/login?credentialsChanged=1'}
   else if(username){await renameSession(current.value,username);target='/login?usernameChanged=1'}
   else{await changePasswordSession(current.value,password);target='/login?passwordChanged=1'}
+  // The credential endpoint itself signs this session out on confirmed 204.
+  if(!active(token,gen)&&!(getSessionGeneration()===gen+1&&sessionSnapshot().state==='signed-out'))return
   if(router)await router.replace(target)
   else window.location.replace(target)
  }catch(e){
-  if(user.user?.id&&user.user.id!==owner)return
+  if(!active(token,gen))return
   const code=e instanceof ApiError?e.code:''
   message.value=code==='invalid_current_password'?'当前密码不正确。':
     code==='account_conflict'?'该用户名已被使用，请换一个。':
     code==='account_rename_unavailable'?'当前实例尚未启用改名，请联系部署管理员。':
     code.endsWith('_change_unconfirmed')?'结果未确认。请用新旧凭证核实登录状态，不要重复提交。':
     e instanceof ApiError&&e.status===429?'操作过于频繁，请稍后再试。':'账号与密码修改未完成，请检查登录状态及输入。'
- }finally{current.value='';next.value='';confirm.value='';show.value=false;busy.value=false}
+ }finally{if(active(token,gen)){changingCredentials=false;current.value='';next.value='';confirm.value='';show.value=false;busy.value=false}}
 }
-async function readPage(after='', generation=getSessionGeneration()) {
+async function readPage(after:string, token:number, gen:number) {
  const rows=await request<Account[]>('/auth/users'+(after?'?after='+encodeURIComponent(after):''))
- if(generation!==getSessionGeneration()||!admin.value)return
+ if(!active(token,gen)||!admin.value)return
  users.value=rows;cursor.value=rows.length===50?rows[rows.length-1]?.id??'':''
 }
 async function load(after = '') {
  if(busy.value||!admin.value)return
- const generation=getSessionGeneration()
+ const token=++opToken,gen=getSessionGeneration()
  busy.value=true;listNotice.value=''
- try{await readPage(after,generation)}
- catch{if(generation===getSessionGeneration())listNotice.value='无法读取普通用户列表，请刷新重试。'}
- finally{busy.value=false}
+ try{await readPage(after,token,gen)}
+ catch{if(active(token,gen))listNotice.value='无法读取普通用户列表，请刷新重试。'}
+ finally{if(active(token,gen))busy.value=false}
 }
 async function create(){
  if(busy.value||!admin.value)return
  if(!usernamePattern.test(name.value)){createNotice.value='请填写符合格式的用户名。';return}
  if(!valid(temporary.value)){createNotice.value='密码不符合要求，请检查下方规则。';return}
  if(passwordMismatch.value){createNotice.value='两次输入的密码不一致。';return}
- const generation=getSessionGeneration()
- const active=()=>generation===getSessionGeneration()&&admin.value
+ const token=++opToken,gen=getSessionGeneration()
+ const currentOp=()=>active(token,gen)&&admin.value
  busy.value=true;createNotice.value='';listNotice.value=''
  try{
   const created=await request<Account>('/auth/users',{method:'POST',...jsonBody({username:name.value,password:temporary.value})})
-  if(!active())return
+  if(!currentOp())return
   recent.value=created
   name.value='';createNotice.value='普通账号已创建：'+created.username
-  try{await readPage('',generation)}
-  catch{if(active())listNotice.value='账号已创建，但列表未能刷新。请刷新列表，无需重新创建。'}
+  try{await readPage('',token,gen)}
+  catch{if(currentOp())listNotice.value='账号已创建，但列表未能刷新。请刷新列表，无需重新创建。'}
  }catch(e){
-  if(!active())return
+  if(!currentOp())return
   createNotice.value=e instanceof ApiError&&e.code==='account_conflict'?'该用户名已被使用，请换一个。':
    e instanceof ApiError&&e.status===403?'权限不足，或当前 HTTPS 入口未通过安全校验。请确认管理员身份与访问地址。':
    e instanceof ApiError&&e.status===401?'登录已失效，请重新登录后再试。':
@@ -90,15 +102,17 @@ async function create(){
    e instanceof ApiError&&e.status===429?'操作过于频繁，请稍后再试。':
    e instanceof ApiError&&e.code==='service_unavailable'?'账号服务暂不可用，创建结果未确认。请先刷新列表。':
    '创建结果未确认，请先刷新列表，不要重复提交。'
- }finally{temporary.value='';initialConfirm.value='';showInitial.value=false;busy.value=false}
+ }finally{if(active(token,gen)){temporary.value='';initialConfirm.value='';showInitial.value=false;busy.value=false}}
 }
 async function toggle(row:Account){
  if(busy.value||!admin.value)return
+ const token=++opToken,gen=getSessionGeneration()
  busy.value=true
  try{
   await request('/auth/users/'+encodeURIComponent(row.id),{method:'PATCH',...jsonBody({disabled:!row.disabled})})
+  if(!active(token,gen)||!admin.value)return
   row.disabled=!row.disabled;message.value=row.disabled?'已停用并撤销旧会话。':'已恢复，用户需重新登录。'
- }catch{message.value='操作未确认，请先刷新列表。'}finally{busy.value=false}
+ }catch{if(active(token,gen))message.value='操作未确认，请先刷新列表。'}finally{if(active(token,gen))busy.value=false}
 }
 onMounted(()=>{if(admin.value)void load()})
 </script>

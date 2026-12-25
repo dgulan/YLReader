@@ -94,12 +94,12 @@ func SearchOutcomeCode(status int, err error) string {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "canceled"
+	case errors.Is(err, ErrRateLimit):
+		return "domain_limited"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, ErrSSRFBlocked), errors.Is(err, ErrUnsafeURL), errors.Is(err, ErrRedirectTooMany), errors.Is(err, ErrBodyTooLarge), errors.Is(err, ErrResponseBudget), errors.Is(err, ErrChallengeRequired):
 		return "policy_denied"
-	case errors.Is(err, ErrRateLimit):
-		return "domain_limited"
 	case status == 429:
 		return "http_429"
 	case status == 503:

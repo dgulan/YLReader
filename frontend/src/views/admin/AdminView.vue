@@ -13,7 +13,10 @@ import {
 } from './sourceManage'
 const router = useRouter()
 const sources = ref<Model<'SourcePage'>>(), page = ref(1)
-const { text, sourceUrl, fileLabel, dryRun, result, busy, error, canPreview, canPreviewUrl, canCommitText, canCommitUrl, readFile, importText, importUrl } = useSourceImport(load, async report => {
+let importConfirmationGen: number | undefined
+const { reset: resetSourceImport, text, sourceUrl, fileLabel, dryRun, result, busy, error, canPreview, canPreviewUrl, canCommitText, canCommitUrl, readFile, importText, importUrl } = useSourceImport(load, async report => {
+  const gen = sessionGeneration
+  importConfirmationGen = gen
   const samples = report.duplicates?.slice(0, 3).map(source => source.book_source_name).join('、')
   try {
     await ElMessageBox.confirm(
@@ -21,9 +24,15 @@ const { text, sourceUrl, fileLabel, dryRun, result, busy, error, canPreview, can
       '检测到重复书源',
       { confirmButtonText: '覆盖旧书源', cancelButtonText: '跳过重复', type: 'warning' },
     )
-    return true
+    return !disposed && gen === sessionGeneration
   } catch { return false }
+  finally { if (importConfirmationGen === gen) importConfirmationGen = undefined }
 })
+function closeImportConfirmation() {
+  if (importConfirmationGen === undefined) return
+  importConfirmationGen = undefined
+  ElMessageBox.close?.()
+}
 const showImport = ref(false)
 watch([busy, dryRun, result, error, fileLabel], values => {
   if (values.some(Boolean)) showImport.value = true
@@ -71,6 +80,12 @@ function onSessionChanged() {
   activeDeleteGen++
   activeUpdateGen++
   batchUpdating.value = false
+  closeImportConfirmation()
+  resetSourceImport()
+  filter.value = ''; filterText.value = ''
+  Object.assign(draft, { url: '', name: '', group: '默认', type: 0, enabled: true, enabledExplore: true, weight: 0, rules: '{}', header: '{}' })
+  showCreate.value = false; showImport.value = false
+  creating.value = false; exporting.value = false
   statusFilter.value = 'all'
   groupFilter.value = 'all'
   failureFilter.value = 'all'
@@ -273,33 +288,41 @@ async function updateSelection(target: boolean) {
 }
 async function chooseFile(event: Event) { const input = event.target as HTMLInputElement, file = input.files?.[0]; input.value = ''; if (file) await readFile(file) }
 async function createOne() {
+  if (creating.value || disposed || !getSession()) return
+  const gen = sessionGeneration, browserGen = getSessionGeneration()
+  const current = () => !disposed && gen === sessionGeneration && browserGen === getSessionGeneration()
   manageError.value = ''; manageNotice.value = ''
   let payload: Model<'SourceCreate'>
-  try { payload = buildSourceCreate(draft) } catch (e) { manageError.value = errorText(e); return }
+  try { payload = buildSourceCreate(draft) } catch (e) { if (current()) manageError.value = errorText(e); return }
   creating.value = true
   try {
     const created = await api.createSource(payload)
+    if (!current()) return
     manageNotice.value = `已创建书源《${created.book_source_name}》`
     draft.url = ''; draft.name = ''; draft.group = '默认'; draft.rules = '{}'; draft.header = '{}'
     showCreate.value = false
     page.value = 1
     await load()
-  } catch (e) { manageError.value = errorText(e) }
-  finally { creating.value = false }
+  } catch (e) { if (current()) manageError.value = errorText(e) }
+  finally { if (current()) creating.value = false }
 }
 async function exportAll() {
+  if (exporting.value || disposed || !getSession()) return
+  const gen = sessionGeneration, browserGen = getSessionGeneration()
+  const current = () => !disposed && gen === sessionGeneration && browserGen === getSessionGeneration()
   manageError.value = ''; manageNotice.value = ''; exporting.value = true
   try {
     const bundle = await exportSourcesBundle()
+    if (!current()) return
     const blob = new Blob([bundle.json], { type: 'application/json;charset=utf-8' })
     const href = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = href; link.download = bundle.filename
-    document.body.append(link); link.click(); link.remove()
-    URL.revokeObjectURL(href)
-    manageNotice.value = `已导出 ${bundle.count} 个书源`
-  } catch (e) { manageError.value = errorText(e) }
-  finally { exporting.value = false }
+    try { document.body.append(link); if (current()) link.click() }
+    finally { link.remove(); setTimeout(() => URL.revokeObjectURL(href), 1000) }
+    if (current()) manageNotice.value = `已导出 ${bundle.count} 个书源`
+  } catch (e) { if (current()) manageError.value = errorText(e) }
+  finally { if (current()) exporting.value = false }
 }
 onMounted(() => {
   activeSessionFingerprint = sessionFingerprint(getSession())
@@ -308,6 +331,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  closeImportConfirmation()
   sessionGeneration++
   loadVersion++
   activeDeleteGen++
