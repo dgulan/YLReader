@@ -42,33 +42,36 @@ case "$1" in
   go)
     go_ready
     cd backend
-    clean W65_CONTROL_ROOT="$scratch/c" go test -json -mod=readonly -buildvcs=false -p 2 -count=1 \
-      -run '^(TestW65Target0166|TestW65Target0168|TestW65Target0196)$' ./cmd/backup > "$scratch/w65.jsonl" || {
-        cat "$scratch/w65.jsonl"; exit 1;
+    clean go test -json -mod=readonly -buildvcs=false -p 2 -count=1 ./cmd/backup ./internal/backup > "$scratch/v2-backup.jsonl" || {
+        cat "$scratch/v2-backup.jsonl"; exit 1;
       }
-    cat "$scratch/w65.jsonl"
-    python3 - "$scratch/w65.jsonl" <<'W65'
-import collections
+    cat "$scratch/v2-backup.jsonl"
+    python3 - "$scratch/v2-backup.jsonl" <<'V2BACKUP'
 import json
 import sys
-want = {"TestW65Target0166": 8, "TestW65Target0168": 6, "TestW65Target0196": 7}
-tops = set()
-subs = collections.defaultdict(set)
+want = {
+    "yreader/backend/cmd/backup": {"TestBackupCLIRouting", "TestBackupCLIRejectsLegacyAndUnknown", "TestBatch1LibraryCheckCLI"},
+    "yreader/backend/internal/backup": {"TestV2ArchiveAuthenticationAndInventory", "TestAppRestoreOnlineURL", "TestAppArchiveStreamEndAndIdentity", "TestYLB003EmptyChapterSeal", "TestYLB021HeaderKeyCategory", "TestYLB003AndHistoricalLibraryCheck", "TestRestoreHeaderAuthentication", "TestRestoreHeaderUnicodeEscapes"},
+}
+tops = {p: set() for p in want}
+packages = set()
 for line in open(sys.argv[1], encoding="utf-8"):
     item = json.loads(line)
-    if item.get("Action") not in {"pass", "skip", "fail"} or not item.get("Test"):
+    action, pkg, case = item.get("Action"), item.get("Package"), item.get("Test")
+    if action in {"fail", "skip"}:
+        sys.exit("Unexpected v2 backup outcome: " + str(pkg) + " " + str(case))
+    if action != "pass":
         continue
-    case = item["Test"]
-    top, _, sub = case.partition("/")
-    if item["Action"] != "pass" or top not in want:
-        sys.exit("Unexpected W65 result: " + case)
-    if sub:
-        subs[top].add(sub)
-    else:
-        tops.add(top)
-if tops != set(want) or {k: len(v) for k, v in subs.items()} != want:
-    sys.exit("Incomplete W65 test execution")
-W65
+    if pkg not in want:
+        sys.exit("Unexpected v2 backup package: " + str(pkg))
+    if case is None:
+        packages.add(pkg)
+    elif "/" not in case:
+        tops[pkg].add(case)
+if packages != set(want) or any(not tests <= tops[pkg] for pkg, tests in want.items()):
+    sys.exit("Incomplete v2 backup test execution")
+print("v2 backup core gate passed", sum(len(v) for v in tops.values()), "top-level tests")
+V2BACKUP
     clean W65_CONTROL_ROOT="$scratch/c" go test -mod=readonly -buildvcs=false -p 2 -count=1 ./...
     clean W65_CONTROL_ROOT="$scratch/c" go test -mod=readonly -buildvcs=false -p 2 -count=1 -run '^$' ./...
     clean W65_CONTROL_ROOT="$scratch/c" go test -mod=readonly -buildvcs=false -p 2 -count=1 -tags integration -run '^$' ./...

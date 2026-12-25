@@ -2,7 +2,6 @@ package backup
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -96,27 +95,15 @@ func TestRestoreHeaderAuthentication(t *testing.T) {
 	}
 }
 
-func TestRestoreKeyringStrictParsing(t *testing.T) {
-	encoded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, 32))
-	valid := `{"keyring_format":"ylreader-header-keyring","keyring_version":1,"current_kid":"primary","keys":{"primary":"` + encoded + `"}}`
-	ring, e := parseRestoreHeaderKeyring([]byte(valid))
-	if e != nil || !ring.HasKID("primary") || ring.HasKID("absent") {
-		t.Fatal(e)
+func TestRestoreHeaderUnicodeEscapes(t *testing.T) {
+	for _, raw := range []string{`{"x":"\ud800"}`, `{"x":"\udc00"}`, `{"x":"\ud800x"}`, `{"x":1,"x":2}`} {
+		if _, e := strictHeaderObject([]byte(raw), 128<<10); !errors.Is(e, ErrHeaderEnvelope) {
+			t.Fatal("invalid object accepted")
+		}
 	}
-	for name, bad := range map[string]string{
-		"duplicate-key":   strings.Replace(valid, `"keys":{`, `"keys":{"primary":"`+encoded+`",`, 1),
-		"duplicate-field": strings.Replace(valid, `{`, `{"keyring_version":1,`, 1),
-		"unknown-field":   strings.Replace(valid, `{`, `{"password":"secret",`, 1),
-		"wrong-case":      strings.Replace(valid, "current_kid", "CURRENT_KID", 1),
-		"wrong-current":   strings.Replace(valid, `"current_kid":"primary"`, `"current_kid":"absent"`, 1),
-		"bad-key":         strings.ReplaceAll(valid, encoded, "secret"),
-		"null":            strings.Replace(valid, `"keys":{"primary":"`+encoded+`"}`, `"keys":null`, 1),
-		"budget":          valid + strings.Repeat(" ", 64<<10),
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, e := parseRestoreHeaderKeyring([]byte(bad)); !errors.Is(e, ErrHeaderKeyring) || strings.Contains(e.Error(), "secret") {
-				t.Fatal(e)
-			}
-		})
+	for _, raw := range []string{`{"x":"\ud83d\ude00"}`, `{"x":"\\ud800"}`, `{"x":"replacement �"}`} {
+		if _, e := strictHeaderObject([]byte(raw), 128<<10); e != nil {
+			t.Fatal("valid object rejected", e)
+		}
 	}
 }

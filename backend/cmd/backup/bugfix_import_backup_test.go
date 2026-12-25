@@ -14,7 +14,7 @@ func TestBatch1LibraryCheckCLI(t *testing.T) {
 	call := func(args ...string) int {
 		out.Reset()
 		errs.Reset()
-		return run(t.Context(), args, &out, &errs, nil, nil)
+		return run(t.Context(), args, &out, &errs)
 	}
 	if code := call("v2-library-check", "--storage", root); code != 0 {
 		t.Fatalf("empty check exit=%d %s", code, errs.String())
