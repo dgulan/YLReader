@@ -2,6 +2,7 @@ import { createApp, h, nextTick, type App, type VNode } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import { api } from '@/api/reader'
+import { ElMessageBox } from 'element-plus'
 import { setSession, type Model } from '@/api/client'
 import BookshelfView from './BookshelfView.vue'
 import { invalidateBookCover } from './coverCache'
@@ -329,4 +330,57 @@ it('cancels pending shelf debounce on account change and pagehide/unmount', asyn
     typeShelf('unmount');app!.unmount();app=undefined
     await vi.advanceTimersByTimeAsync(350);expect(list).toHaveBeenCalledTimes(resumed)
   } finally {vi.useRealTimers()}
+})
+
+async function deleteFixture() {
+  importOwner()
+  const book = { id: 'synthetic-delete-book', name: '合成删除测试', book_type: 'local', status: 'unknown', total_chapters: 0 } as Model<'Book'>
+  vi.spyOn(api, 'books').mockResolvedValue({ items: [book], total: 1, page: 1, page_size: 20 })
+  const remove = vi.spyOn(api, 'deleteBook').mockResolvedValue(undefined)
+  const confirm = vi.mocked(ElMessageBox.confirm)
+  let approve!: (value: Awaited<ReturnType<typeof ElMessageBox.confirm>>) => void
+  confirm.mockImplementationOnce(() => new Promise(resolve => { approve = resolve }))
+  await mount(); await vi.waitFor(() => expect(host.querySelector('.book-menu')).not.toBeNull())
+  const button = () => [...host.querySelectorAll<HTMLButtonElement>('.book-menu button')].find(x => x.textContent === '删除书籍')!
+  button().click(); expect(confirm).toHaveBeenCalled()
+  return { remove, confirm, button, approve: () => approve('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>) }
+}
+it.each(['account-roundtrip', 'new-device', 'page-roundtrip', 'unmount'])('blocks a stale shelf delete confirmation after %s', async scenario => {
+  const f = await deleteFixture()
+  if (scenario === 'account-roundtrip') { importOwner('another'); importOwner() }
+  if (scenario === 'new-device') setSession({ access_token: 'new-fixture-device', user: { id: 'import-owner', username: 'import-owner', role: 'user', created_at: '' } })
+  if (scenario === 'page-roundtrip') { window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })) }
+  if (scenario === 'unmount') { app!.unmount(); app = undefined }
+  f.approve(); await Promise.resolve(); await nextTick(); await Promise.resolve(); expect(f.remove).not.toHaveBeenCalled()
+})
+it('does not let an old confirmation unlock a new same-owner delete after the session changes', async () => {
+  const f = await deleteFixture()
+  setSession({ access_token: 'new-fixture-device', user: { id: 'import-owner', username: 'import-owner', role: 'user', created_at: '' } })
+  await nextTick(); expect(f.button().disabled).toBe(false)
+  let reject!: (reason: unknown) => void
+  f.confirm.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+  f.button().click(); await nextTick(); expect(f.button().disabled).toBe(true)
+  f.approve(); await nextTick(); await Promise.resolve(); expect(f.button().disabled).toBe(true); expect(f.remove).not.toHaveBeenCalled()
+  reject(new Error('canceled')); await nextTick(); await Promise.resolve(); await nextTick(); expect(f.button().disabled).toBe(false)
+})
+it('keeps a zero-chapter book progress slot without representing reading progress', async () => {
+  importOwner(); const book = { id: 'zero', name: '零章测试', book_type: 'local', status: 'unknown', total_chapters: 0 } as Model<'Book'>
+  vi.spyOn(api, 'books').mockResolvedValue({ items: [book], total: 1, page: 1, page_size: 20 }); await mount()
+  await vi.waitFor(() => expect(host.querySelector('.book-card')).not.toBeNull())
+  expect(host.querySelector('progress.shelf-progress')).toBeNull()
+  expect(host.querySelector('.shelf-progress-empty')?.getAttribute('aria-hidden')).toBe('true')
+})
+it('discards a late successful deletion response without unlocking a newer session confirmation', async () => {
+  const f = await deleteFixture()
+  let finish!: () => void
+  f.remove.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+  f.approve(); await vi.waitFor(() => expect(f.remove).toHaveBeenCalledTimes(1))
+  setSession({ access_token: 'new-fixture-device', user: { id: 'import-owner', username: 'import-owner', role: 'user', created_at: '' } })
+  await nextTick(); expect(f.button().disabled).toBe(false)
+  let reject!: (reason: unknown) => void
+  f.confirm.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+  f.button().click(); await nextTick(); expect(f.button().disabled).toBe(true)
+  finish(); await nextTick(); await Promise.resolve(); await nextTick()
+  expect(f.button().disabled).toBe(true); expect(host.textContent).not.toContain('书籍已删除'); expect(f.remove).toHaveBeenCalledTimes(1)
+  reject(new Error('canceled')); await nextTick(); await Promise.resolve(); await nextTick(); expect(f.button().disabled).toBe(false)
 })

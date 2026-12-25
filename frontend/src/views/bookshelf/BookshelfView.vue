@@ -124,6 +124,8 @@ const results = computed(() => sortSearchResults(filterMultiSource(allResults.va
   }]
 }))
 const removing = ref(false)
+let removeSerial = 0
+function resetRemoval() { ++removeSerial; removing.value = false }
 const bookGrid = ref<HTMLElement>(), editingBook = ref<Model<'Book'>>()
 const editor = ref<InstanceType<typeof BookEditorView>>(), editorOpen = ref(false)
 function readingChapter(book: Model<'Book'>) {
@@ -138,29 +140,33 @@ function readChapters(book: Model<'Book'>) {
   return Math.max(0, Math.min(book.total_chapters, chapter_index + fraction))
 }
 async function remove(book: Model<'Book'>) {
-  if (removing.value) return
-  const owner = getSession()?.user.id
-  if (!owner) return
+  if (removing.value || disposed || pageHidden) return
+  const owner = getSession()?.user.id, session = getSessionGeneration()
+  if (!owner || owner !== listOwner) return
+  const serial = ++removeSerial
+  const current = () => !disposed && !pageHidden && serial === removeSerial &&
+    getSession()?.user.id === owner && getSessionGeneration() === session
   removing.value = true
   error.value = ''; notice.value = ''
   try {
     try {
       await ElMessageBox.confirm('将从书架移除《' + book.name + '》及其阅读记录。', '删除书籍', { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' })
     } catch { return }
-    if (getSession()?.user.id !== owner) return
+    if (!current()) return
     await api.deleteBook(book.id)
+    if (!current()) return
     invalidateBookCover(owner, book.id)
     let cacheFailed = false
     try { await clearBookCache(owner, book.id, { deletedBook: true }) }
     catch { cacheFailed = true }
-    if (disposed || getSession()?.user.id !== owner) return
+    if (!current()) return
     if (books.value?.items.length === 1 && page.value > 1) page.value--
     if (book.active_source_id && book.active_book_url) delete addedUrls.value[searchBookIdentity(book.active_source_id, book.active_book_url)]
     notice.value = cacheFailed ? '书籍已删除，本机缓存清理失败' : '书籍已删除'
     if (recoveryOpen.value) void loadRecovery()
     await load()
-  } catch (e) { if (!disposed && getSession()?.user.id === owner) error.value = errorText(e) }
-  finally { removing.value = false }
+  } catch (e) { if (current()) error.value = errorText(e) }
+  finally { if (current()) removing.value = false }
 }
 function dismissCardMenu(event: MouseEvent) {
   const menu = bookGrid.value?.querySelector<HTMLDetailsElement>('.book-menu[open]')
@@ -295,6 +301,7 @@ function shelfSessionChanged() {
   const session = getSessionGeneration()
   if (session !== recoverySession) {
     recoverySession = session
+    resetRemoval()
     cancelShelfFilter()
     resetImport(); notice.value = ''; error.value = ''
     resetScope(); clearSearch()
@@ -316,7 +323,7 @@ function shelfSessionChanged() {
   notice.value = ''
   if (owner) void load()
 }
-function hidePage() { pageHidden = true; cancelScopeLoad(); resetAddedBook(); cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
+function hidePage() { pageHidden = true; resetRemoval(); cancelScopeLoad(); resetAddedBook(); cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
 function showPage(event: PageTransitionEvent) {
   pageHidden = false
   if (!event.persisted) return
@@ -494,7 +501,7 @@ async function add(book: Model<'SearchBook'>) {
 }
 function read(book: Model<'Book'>) { void router.push(`/reader/${book.id}`) }
 onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
-onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
+onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetRemoval(); cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
   <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房<span class="heading-dot">.</span></h1><p class="muted">把想读的故事放在这里，随时继续。</p></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>
@@ -520,7 +527,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
         </ul>
       </template>
     </section>
-    <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row" @submit.prevent="submitShelfFilter"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books ? `${books.total} 本藏书` : busy ? '正在读取藏书…' : '藏书数量暂不可用' }}</span></form>
+    <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row shelf-filter-row" @submit.prevent="submitShelfFilter"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books ? `${books.total} 本藏书` : busy ? '正在读取藏书…' : '藏书数量暂不可用' }}</span></form>
       <ElSkeleton v-if="busy && !books" :rows="6" animated />
       <ElEmpty v-else-if="books && !books.items.length" description="书架还很安静。导入一本书，或去找书吧。" />
       <section v-else-if="books" ref="bookGrid" class="book-grid" aria-label="书架">
@@ -546,6 +553,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
             <span v-else>共 {{ book.total_chapters }} 章</span>
           </div>
           <progress v-if="book.total_chapters" class="shelf-progress" :max="book.total_chapters" :value="readChapters(book)" :aria-label="book.name + ' 的阅读进度'" />
+          <span v-else class="shelf-progress shelf-progress-empty" aria-hidden="true"></span>
         </article>
       </section>
       <ElPagination v-if="books && books.total > 20" v-model:current-page="page" :page-size="20" :total="books.total" layout="prev, pager, next" @current-change="load" />
@@ -732,15 +740,27 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .search-row :deep(.el-button), .search-result :deep(.el-button) { flex-shrink: 0; }
 :deep(.el-alert) { margin-bottom: 16px; }
 @media (max-width: 650px) {
-  .library { padding-top: 12px; }
-  .page-heading { flex-direction: column; align-items: stretch; gap: 10px; }
+  .library { padding-top: 8px; }
+  .page-heading { flex-direction: column; align-items: stretch; gap: 5px; margin-bottom: 4px; }
+  .page-heading h1 { margin-bottom: 2px; }
+  .page-heading p { font-size: 12px; }
   .page-heading > div { flex: 0 0 auto; width: 100%; }
-  .shelf-heading-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; align-items: stretch; }
+  .shelf-heading-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 100%; align-items: stretch; }
   .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
-    width: 100%; min-height: 44px; margin: 0; padding: 8px 6px; white-space: normal;
+    width: 100%; min-height: 36px; margin: 0; padding: 5px 6px; white-space: normal;
+    font-size: 13px; color: #315d4d; background: #edf1ec; border: 1px solid #d6dcd3;
   }
+  .library :deep(.el-tabs__header) { margin-bottom: 4px; }
+  .shelf-filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 6px; margin: 4px 0 8px; }
+  .shelf-filter-row :deep(.el-button), .shelf-filter-row :deep(.el-input__wrapper) { min-height: 36px; }
+  .shelf-filter-row :deep(.el-button) { padding: 6px 10px; margin: 0; font-size: 13px; }
+  .shelf-filter-row .count { grid-column: 1 / -1; display: block; margin: 0; font-size: 12px; line-height: 1.3; }
   .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .book-card { padding: 5px; }
+  .book-open > .book-cover { border-radius: 4px 6px 6px 4px; }
+  .book-card h2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3; min-height: 2.6em; }
+  .book-author { font-size: 11px; }
+  .book-menu summary { width: 28px; height: 28px; border-radius: 8px; background: #223e34c9; font-size: 18px; }
   .book-card:nth-child(3n + 1) .book-menu-items { left: 0; right: auto; }
   .search-row :deep(.el-input) { flex: 1 1 0%; max-width: 100%; }
   .discovery-search-row { flex-wrap: wrap; gap: 8px; }
