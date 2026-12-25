@@ -125,6 +125,9 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 	if err != nil {
 		return nil, nil, "", err
 	}
+	if current.BookType != book.BookType || !sameSource(current.ActiveSourceID, book.ActiveSourceID) || !sameOptionalString(current.ActiveBookURL, book.ActiveBookURL) {
+		return nil, nil, "", fmt.Errorf("%w: book source changed while fetching", ErrRelocationFailed)
+	}
 	if err := validateOverridePosition(ctx, chapters, tx, userID, bookID, current.ActiveSourceID, chapterIndex); err != nil {
 		return nil, nil, "", err
 	}

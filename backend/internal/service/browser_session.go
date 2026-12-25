@@ -214,8 +214,18 @@ func (a *BrowserSessions) Revoke(ctx context.Context, p BrowserPrincipal, id uui
 	if p.UserID == uuid.Nil || p.DeviceSessionID == uuid.Nil {
 		return ErrUnauthorized
 	}
-	_, err := a.pool.Exec(ctx, "UPDATE public.browser_sessions SET revoked_at=statement_timestamp() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL", id, p.UserID)
-	return err
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackBrowser(ctx, tx)
+	if _, err = a.lockActor(ctx, tx, p, false); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, "UPDATE public.browser_sessions SET revoked_at=statement_timestamp() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL", id, p.UserID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (a *BrowserSessions) RevokeAll(ctx context.Context, p BrowserPrincipal) error {
@@ -227,11 +237,10 @@ func (a *BrowserSessions) RevokeAll(ctx context.Context, p BrowserPrincipal) err
 		return err
 	}
 	defer rollbackBrowser(ctx, tx)
-	var uid uuid.UUID
-	if err = tx.QueryRow(ctx, "SELECT id FROM public.users WHERE id=$1 FOR UPDATE", p.UserID).Scan(&uid); err != nil {
+	if _, err = a.lockActor(ctx, tx, p, false); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "UPDATE public.browser_sessions SET revoked_at=statement_timestamp() WHERE user_id=$1 AND revoked_at IS NULL", uid); err != nil {
+	if _, err = tx.Exec(ctx, "UPDATE public.browser_sessions SET revoked_at=statement_timestamp() WHERE user_id=$1 AND revoked_at IS NULL", p.UserID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

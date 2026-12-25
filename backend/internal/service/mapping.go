@@ -67,6 +67,11 @@ func (s *MappingService) Switch(ctx context.Context, userID, bookID, sourceID uu
 }
 
 func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, bookID, sourceID uuid.UUID, bookURL *string, dryRun bool) (*SwitchSourceResult, error) {
+	// Source before book: serialize with disable/delete and TOC publication.
+	src, srcErr := s.sources.GetForShare(ctx, tx, userID, sourceID)
+	if srcErr != nil && !errors.Is(srcErr, repository.ErrNotFound) {
+		return nil, srcErr
+	}
 	if err := s.books.Lock(ctx, tx, userID, bookID); err != nil {
 		return nil, err
 	}
@@ -78,12 +83,8 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 	if book.BookType == repository.BookTypeLocal {
 		return nil, fmt.Errorf("%w: local books cannot be switched", repository.ErrInvalidArgument)
 	}
-	src, err := s.sources.Get(ctx, tx, userID, sourceID)
-	if err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
-			return nil, fmt.Errorf("%w: target source not found", repository.ErrInvalidArgument)
-		}
-		return nil, err
+	if srcErr != nil {
+		return nil, fmt.Errorf("%w: target source not found", repository.ErrInvalidArgument)
 	}
 	if !src.Enabled {
 		return nil, fmt.Errorf("%w: target source disabled", repository.ErrInvalidArgument)

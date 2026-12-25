@@ -302,6 +302,19 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 		}
 	}
 	newTotal, err := s.chapters.ReplaceTOC(ctx, tx, userID, book.ID, src.ID, chapters)
+	if errors.Is(err, repository.ErrDuplicate) {
+		// Release source/book locks and the aborted transaction before the
+		// independent health write; never publish a partial catalogue.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		rollbackErr := tx.Rollback(cleanup)
+		cancel()
+		if rollbackErr != nil {
+			return rollbackErr
+		}
+		ruleErr := fmt.Errorf("%w: duplicate chapter url with conflicting metadata", sandbox.ErrRuleExecution)
+		s.health.RecordFailure(userID, src.ID, ruleErr)
+		return ruleErr
+	}
 	if err != nil {
 		return err
 	}
