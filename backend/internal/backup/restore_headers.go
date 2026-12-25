@@ -3,26 +3,73 @@ package backup
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
+	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	headercrypto "yreader/backend/internal/pkg/crypto"
-	"yreader/backend/internal/pkg/storage"
 )
 
 var (
-	ErrHeaderKeyring   = errors.New("backup: invalid or unavailable private header keyring")
-	ErrHeaderEnvelope  = errors.New("backup: invalid header envelope or plaintext")
-	ErrHeaderDecrypt   = errors.New("backup: header authentication failed")
-	ErrHeaderInventory = errors.New("backup: header key inventory differs from manifest")
+	ErrHeaderKey        = errors.New("backup: required header key unavailable")
+	ErrObjectReferences = errors.New("backup: restored object or entity references invalid")
+	ErrHeaderKeyring    = errors.New("backup: invalid or unavailable private header keyring")
+	ErrHeaderEnvelope   = errors.New("backup: invalid header envelope or plaintext")
+	ErrHeaderDecrypt    = errors.New("backup: header authentication failed")
+	ErrHeaderInventory  = errors.New("backup: header key inventory differs from manifest")
 )
+
+var kidName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// encoding/json replaces unpaired UTF-16 escapes with U+FFFD. Reject those
+// inputs rather than silently changing an object key or a secret-file path.
+func pairedUnicodeEscapes(data []byte) bool {
+	inside := false
+	for i := 0; i < len(data); i++ {
+		if data[i] == '"' {
+			inside = !inside
+			continue
+		}
+		if !inside || data[i] != '\\' {
+			continue
+		}
+		i++
+		if i >= len(data) {
+			return false
+		}
+		if data[i] != 'u' {
+			continue
+		}
+		if i+5 > len(data) {
+			return false
+		}
+		value, e := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
+		if e != nil {
+			return false
+		}
+		i += 4
+		if value >= 0xdc00 && value <= 0xdfff {
+			return false
+		}
+		if value >= 0xd800 && value <= 0xdbff {
+			if i+7 > len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
+				return false
+			}
+			low, e := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
+			if e != nil || low < 0xdc00 || low > 0xdfff {
+				return false
+			}
+			i += 6
+		}
+	}
+	return true
+}
 
 func strictHeaderObject(data []byte, limit int) (map[string]json.RawMessage, error) {
 	if len(data) > limit || !utf8.Valid(data) || !pairedUnicodeEscapes(data) {
@@ -53,56 +100,6 @@ func strictHeaderObject(data []byte, limit int) (map[string]json.RawMessage, err
 		return nil, ErrHeaderEnvelope
 	}
 	return fields, nil
-}
-
-func parseRestoreHeaderKeyring(data []byte) (*headercrypto.Keyring, error) {
-	if len(data) > 64<<10 {
-		return nil, ErrHeaderKeyring
-	}
-	var file struct {
-		Format  string            `json:"keyring_format"`
-		Version int               `json:"keyring_version"`
-		Current string            `json:"current_kid"`
-		Keys    map[string]string `json:"keys"`
-	}
-	if exactJSON(data, &file) != nil || file.Format != "ylreader-header-keyring" || file.Version != 1 || !kidName.MatchString(file.Current) || len(file.Keys) < 1 || len(file.Keys) > 64 {
-		return nil, ErrHeaderKeyring
-	}
-	fields, e := strictHeaderObject(data, 64<<10)
-	if e != nil {
-		return nil, ErrHeaderKeyring
-	}
-	if _, e = strictHeaderObject(fields["keys"], 64<<10); e != nil {
-		return nil, ErrHeaderKeyring
-	}
-	keys := map[string][]byte{}
-	for kid, encoded := range file.Keys {
-		if !kidName.MatchString(kid) {
-			return nil, ErrHeaderKeyring
-		}
-		key, e := base64.StdEncoding.Strict().DecodeString(encoded)
-		if e != nil || len(key) != headercrypto.KeySize || base64.StdEncoding.EncodeToString(key) != encoded {
-			return nil, ErrHeaderKeyring
-		}
-		keys[kid] = key
-	}
-	ring, e := headercrypto.NewKeyring(file.Current, keys)
-	if e != nil {
-		return nil, ErrHeaderKeyring
-	}
-	return ring, nil
-}
-
-func LoadRestoreHeaderKeyring(ctx context.Context, path string) (*headercrypto.Keyring, error) {
-	if !safeAbsolute(path) {
-		return nil, ErrHeaderKeyring
-	}
-	data, e := storage.ReadBackupSecret(ctx, path, 64<<10)
-	if e != nil {
-		return nil, ErrHeaderKeyring
-	}
-	defer clear(data)
-	return parseRestoreHeaderKeyring(data)
 }
 
 type headerVerifier struct {
@@ -190,28 +187,4 @@ func validateRestoredHeaders(ctx context.Context, tx pgx.Tx, required []string, 
 		return ErrHeaderEnvelope
 	}
 	return v.finish()
-}
-
-// Explicit checked path; no global/environment key fallback and no publication.
-func (g *restoreGuard) RunDatabaseWithHeaders(ctx context.Context, stage *stagedObjects, ownerID, confirmed string, now time.Time, tool PostgresArchiveTool, budget int64, ring *headercrypto.Keyring) (recordedDatabaseResult, error) {
-	if _, e := newHeaderVerifier(g.verified.manifest.HeaderKIDs, ring); e != nil {
-		return recordedDatabaseResult{}, e
-	}
-	checked := false
-	result, e := g.runDatabaseRecorded(ctx, stage, ownerID, confirmed, now, tool, budget, PostgresTargetInspector{}, func(ctx context.Context, raw string, pkg *VerifiedPackage, tool PostgresArchiveTool, budget int64, objects *stagedObjects) (databaseRestoreResult, error) {
-		return restoreDatabaseWithGate(ctx, raw, pkg, tool, budget, objects, func(ctx context.Context, tx pgx.Tx) error {
-			e := validateRestoredHeaders(ctx, tx, pkg.manifest.HeaderKIDs, ring)
-			checked = e == nil
-			return e
-		})
-	})
-	result.HeadersChecked = e == nil && result.Executed && result.Database != nil && checked && result.Attempt.DatabaseOutcome == "committed"
-	if result.HeadersChecked {
-		g.mu.Lock()
-		if g.locations != nil {
-			g.headerProof = &headerPublicationProof{binding: g.packageBinding, owner: ownerID, stage: stage, ring: ring}
-		}
-		g.mu.Unlock()
-	}
-	return result, e
 }
