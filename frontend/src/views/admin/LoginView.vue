@@ -5,6 +5,8 @@ import { useRouter, useRoute } from 'vue-router'
 import { ElForm, ElFormItem, ElInput, ElButton, ElAlert } from 'element-plus'
 import { useUser } from '@/stores/user'
 import { loginMessage } from '@/api/platformDiagnostics'
+import { errorText } from '@/api/client'
+import { safeLoginRedirect } from '@/router'
 const user = useUser(), router = useRouter(), route = useRoute()
 const username = ref(''), password = ref(''), busy = ref(false), remember = ref(false), error = ref('')
 let submission = 0
@@ -12,7 +14,7 @@ let pending: { username: string; password: string } | undefined
 onBeforeUnmount(() => { submission++; pending = undefined })
 async function retryLogout() {
   try { await user.logout(); error.value='' }
-  catch { error.value='退出结果尚未确认，请检查网络后重试。' }
+  catch (e) { error.value=errorText(e) }
 }
 async function submit() {
   const submittedUsername = username.value.trim()
@@ -25,8 +27,7 @@ async function submit() {
   try {
     const established = await user.login(submittedUsername, submittedPassword, remember.value)
     if (!established || attempt !== submission) return
-    const target = String(route.query.redirect ?? '/bookshelf')
-    await router.replace(target.startsWith('/') && !target.startsWith('//') && !target.startsWith('/login') ? target : '/bookshelf')
+    await router.replace(safeLoginRedirect(route.query.redirect))
   } catch (e) {
     if (attempt === submission) error.value = loginMessage(e, window.isSecureContext)
   } finally {

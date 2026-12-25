@@ -3,12 +3,24 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUser } from '@/stores/user'
 import { useReaderConfig } from '@/stores/readerConfig'
+import { restoreSession } from '@/api/client'
 const route = useRoute(), router = useRouter(), user = useUser()
 const readerConfig = useReaderConfig()
 watch(() => user.user?.id, id => { if (id) void readerConfig.initialize(id) }, { immediate: true })
 const isLoginRoute = computed(() => route.name === 'login' || route.path === '/login')
 const shell = computed(() => user.signedIn && route.name !== 'reader' && !isLoginRoute.value)
-const renderView = computed(() => user.signedIn || isLoginRoute.value)
+// Retain the reading URL during unknown recovery, but never mount the old
+// account's reading route under a directly replaced, confirmed account.
+const readerOwner = ref<string | null>(null)
+const readerOwnerChanged = computed(() => route.name === 'reader' && user.signedIn &&
+  readerOwner.value !== null && readerOwner.value !== user.user?.id)
+const renderView = computed(() => (user.signedIn && !readerOwnerChanged.value) || isLoginRoute.value)
+watch([() => route.name, () => user.state, () => user.user?.id], ([name, state, id]) => {
+  if (name !== 'reader') { readerOwner.value = null; return }
+  if (state !== 'signed-in' || !id) return
+  if (readerOwnerChanged.value) { void router.replace('/bookshelf'); return }
+  readerOwner.value = id
+}, { immediate: true })
 const retentionVisible = ref(false)
 const logoutButton = ref<HTMLButtonElement | null>(null)
 const retentionKey = 'ylreader:logout-notice-seen'
@@ -47,17 +59,20 @@ watch([() => user.state, () => user.user?.id, shell], ([state, owner, active]) =
   retentionTimer = setTimeout(dismissRetention, 5000)
 }, { immediate: true, flush: 'sync' })
 onBeforeUnmount(dismissRetention)
+const loginRequired = () => user.state === 'signed-out' || user.state === 'logout-unconfirmed'
 async function ensureLoginRoute() {
-  if (user.signedIn || isLoginRoute.value || !route.matched.length) return
-  const failure = await router.replace('/login')
-  if (failure && !user.signedIn && !isLoginRoute.value) {
+  if (!loginRequired() || isLoginRoute.value || !route.matched.length) return
+  const target = { name: 'login', query: { redirect: route.fullPath } }
+  const failure = await router.replace(target)
+  if (failure && loginRequired() && !isLoginRoute.value) {
     await nextTick()
-    if (!user.signedIn && !isLoginRoute.value) await router.replace('/login')
+    if (loginRequired() && !isLoginRoute.value) await router.replace({ name: 'login', query: { redirect: route.fullPath } })
   }
 }
-watch(() => [user.signedIn, route.fullPath] as const, ([signedIn]) => {
-  if (!signedIn && !isLoginRoute.value) void ensureLoginRoute()
-})
+watch(() => [user.state, route.fullPath] as const, () => {
+  if (loginRequired() && !isLoginRoute.value) void ensureLoginRoute()
+}, { immediate: true })
+function retryConfirmation() { void restoreSession().catch(() => {}) }
 async function logout() { try { await user.logout() } catch { /* Login view surfaces unconfirmed receipt. */ } finally { await ensureLoginRoute() } }
 </script>
 <template>
@@ -66,10 +81,14 @@ async function logout() { try { await user.logout() } catch { /* Login view surf
     <p id="logout-retention" :class="{ 'sr-only': !retentionVisible }">退出后，已保存的本机阅读数据及未同步更改会保留在此浏览器中。同一账号重新登录后可继续使用。共用设备请使用独立的浏览器配置文件。</p>
     <button v-if="retentionVisible" type="button" class="retention-close text-button" aria-label="关闭本地数据提示" @click="closeRetention">×</button>
   </div>
-  <RouterView v-if="renderView" />
+  <RouterView v-if="renderView" :key="route.name === 'reader' ? 'reader:' + user.generation : undefined" />
+  <main v-else-if="user.state === 'unknown'" class="session-recovery" role="status">
+    <p>正在确认登录状态…</p><button type="button" @click="retryConfirmation">重试确认</button>
+  </main>
 </template>
 
 <style scoped>
+.session-recovery { padding: 24px; text-align: center; }
 .logout-retention {
   display: flex;
   align-items: center;

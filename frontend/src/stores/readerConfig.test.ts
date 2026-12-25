@@ -100,3 +100,18 @@ it('retains a timed-out settings patch and retries the latest local choice expli
   expect(store.theme).toBe('green'); expect(store.dirty).toBe(false); expect(store.error).toBe('')
   expect(patch).toHaveBeenLastCalledWith({ 'reader.theme': 'green' }, expect.any(AbortSignal))
 })
+
+it('YLB-027 preserves synchronized Night/26px on online and while a same-owner reload is pending', async () => {
+  let finish!: (v:Model<'Settings'>)=>void
+  const read=vi.spyOn(api,'settings').mockResolvedValueOnce({'reader.theme':'night','reader.font_size':26})
+    .mockImplementation(()=>new Promise(resolve=>{finish=resolve}))
+  await store.initialize('a')
+  window.dispatchEvent(new Event('online'))
+  expect(store.theme).toBe('night');expect(store.fontSize).toBe(26);expect(store.loading).toBe(false)
+  expect(read).toHaveBeenCalledTimes(1)
+  const reload=store.reload()
+  await vi.waitFor(()=>expect(read).toHaveBeenCalledTimes(2))
+  expect(store.theme).toBe('night');expect(store.fontSize).toBe(26)
+  finish({'reader.theme':'green','reader.font_size':24});await reload
+  expect(store.theme).toBe('green');expect(store.fontSize).toBe(24)
+})

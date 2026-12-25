@@ -62,3 +62,69 @@ describe('v2 browser cookie transport', () => {
     expect(removeItem.mock.calls.flat()).toEqual(['yreader-session','yreader-refresh-uncertain-owner'])
   })
 })
+
+it('YLB-009 releases only the stale logout intent after a confirmed account fence', async () => {
+  const key='ylreader-v2-pending-logout', announce=vi.fn()
+  sessionStorage.removeItem(key)
+  const f=vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(body({error:{code:'session_account_changed'}},409))
+    .mockResolvedValueOnce(body(bob))
+  const s=new BrowserSessionV2(f,()=>{},false,announce,sessionStorage)
+  s.fixture({...alice,role:'user'},'device-old')
+  try {
+    await expect(s.logout()).rejects.toThrow('offline')
+    expect(s.snapshot().state).toBe('logout-unconfirmed')
+    expect(sessionStorage.getItem(key)).not.toBeNull()
+    announce.mockClear()
+    await expect(s.logout()).rejects.toThrow('session_account_changed')
+    expect(s.snapshot()).toMatchObject({state:'unknown',user:null})
+    expect(sessionStorage.getItem(key)).toBeNull()
+    expect(announce).not.toHaveBeenCalled()
+    expect(f).toHaveBeenCalledTimes(2)
+    expect(new Headers(f.mock.calls[1]![1]!.headers).get('X-YLReader-Account')).toBe(alice.id)
+    expect(new Headers(f.mock.calls[1]![1]!.headers).get('X-YLReader-Session')).toBe('device-old')
+    expect((await s.restore())?.id).toBe(bob.id)
+    expect(f.mock.calls[2]![0]).toMatch(/\/auth\/me$/)
+    expect(announce).not.toHaveBeenCalled()
+  } finally { sessionStorage.removeItem(key) }
+})
+
+it('YLB-025 times out a stalled revocation and releases the serialized cookie lock', async () => {
+  const previous=Object.getOwnPropertyDescriptor(navigator,'locks')
+  let held=false, finish!: (v:Response)=>void
+  const lock=vi.fn(async (_name:string, run:()=>Promise<unknown>)=>{expect(held).toBe(false);held=true;try{return await run()}finally{held=false}})
+  Object.defineProperty(navigator,'locks',{configurable:true,value:{request:lock}})
+  vi.useFakeTimers()
+  const f=vi.fn<typeof fetch>().mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve})).mockResolvedValueOnce(new Response(null,{status:204}))
+  const s=new BrowserSessionV2(f);s.fixture({...alice,role:'user'},'device-old')
+  const revoke=s.revokeDevice('other').catch(e=>e)
+  const logout=s.logout()
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(held).toBe(true);expect(f).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(f.mock.calls[0]![1]?.signal?.aborted).toBe(true)
+    expect(await revoke).toMatchObject({name:'RequestDeadlineError'})
+    await logout
+    expect(lock).toHaveBeenCalledTimes(2);expect(held).toBe(false)
+    expect(s.snapshot().state).toBe('signed-out')
+  } finally {
+    finish?.(new Response(null,{status:204}));await Promise.allSettled([revoke,logout])
+    vi.useRealTimers();if(previous)Object.defineProperty(navigator,'locks',previous);else Reflect.deleteProperty(navigator,'locks')
+  }
+})
+
+it('keeps unconfirmed logout for an unrelated 409 and never clears a newer session on stale response',async()=>{
+  const f=vi.fn<typeof fetch>().mockResolvedValueOnce(body({error:{code:'other_conflict'}},409))
+  const s=new BrowserSessionV2(f);s.fixture({...alice,role:'user'},'old')
+  await expect(s.logout()).rejects.toThrow('logout_unconfirmed')
+  expect(s.snapshot().state).toBe('logout-unconfirmed')
+  let finish!: (r:Response)=>void
+  f.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+  const pending=s.logout()
+  await vi.waitFor(()=>expect(f).toHaveBeenCalledTimes(2))
+  s.fixture({...bob,role:'user'},'new')
+  finish(body({error:{code:'session_account_changed'}},409))
+  await expect(pending).rejects.toThrow('logout_unconfirmed')
+  expect(s.snapshot()).toMatchObject({state:'signed-in',user:{id:bob.id},device:'new'})
+})

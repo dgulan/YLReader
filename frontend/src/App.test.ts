@@ -3,7 +3,7 @@ import { createPinia, disposePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import AppShell from './App.vue'
-import { setSession } from '@/api/client'
+import { setSession, startSessionLifecycle, sessionSnapshot } from '@/api/client'
 import { useUser } from '@/stores/user'
 
 vi.mock('@/stores/readerConfig', () => ({
@@ -198,4 +198,43 @@ it('degrades to component memory if sessionStorage is disabled and clears timers
   expect(activeRetentionTimers()).toBe(1)
   unmount()
   expect(activeRetentionTimers()).toBe(0)
+})
+
+it('YLB-008 hides protected content during BFCache recovery without losing the route', async () => {
+  login()
+  const router=await mount('/read')
+  const first={id:'owner-a',username:'owner-a',role:'user',created_at:''}
+  const f=vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(JSON.stringify(first),{status:200}))
+    .mockResolvedValueOnce(new Response(JSON.stringify(first),{status:200}))
+    .mockResolvedValueOnce(new Response(null,{status:401}))
+  vi.stubGlobal('fetch',f)
+  try {
+    await startSessionLifecycle()
+    window.dispatchEvent(new Event('pagehide'))
+    await tick(0)
+    expect(sessionSnapshot().state).toBe('unknown')
+    expect(router.currentRoute.value.fullPath).toBe('/read')
+    expect(host?.textContent).not.toContain('synthetic page')
+    expect(host?.textContent).toContain('正在确认登录状态')
+    const show=new Event('pageshow');Object.defineProperty(show,'persisted',{value:true})
+    window.dispatchEvent(show);await tick(0)
+    expect(sessionSnapshot().state).toBe('signed-in')
+    expect(router.currentRoute.value.fullPath).toBe('/read')
+    expect(host?.textContent).toContain('synthetic page')
+    window.dispatchEvent(new StorageEvent('storage',{key:'ylreader-v2-session-change',newValue:'fixture-change'}))
+    await tick(0)
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(router.currentRoute.value.query.redirect).toBe('/read')
+  } finally {vi.unstubAllGlobals()}
+})
+
+it('directly replacing a confirmed reader owner discards the old route before mounting another owner',async()=>{
+  login('owner-a')
+  const router=await mount('/read')
+  expect(host?.querySelector('main')).not.toBeNull()
+  login('owner-b')
+  await tick(0)
+  expect(router.currentRoute.value.path).toBe('/bookshelf')
+  expect(host?.textContent).not.toContain('owner-a')
+  expect(host?.textContent).toContain('owner-b')
 })

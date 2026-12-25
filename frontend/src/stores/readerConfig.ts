@@ -125,10 +125,22 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   function setFont(value: number) { if (Number.isFinite(value)) update({ 'reader.font_size': Math.max(14, Math.min(32, Math.round(value))) }) }
   function changeFont(delta: number) { setFont(fontSize.value + delta) }
   function restoreDefaults() { if (setDeviceTheme(false)) update({ 'reader.theme': null, 'reader.font_size': null }) }
-  async function reload() { if (!owner || loading.value || saving.value || dirty.value) return; const userId = owner; initial = undefined; await initialize(userId) }
+  async function reload() {
+    const token = generation
+    if (!owner || !same(token) || loading.value || saving.value || dirty.value) return
+    loading.value = true
+    try {
+      const remote = await ownedRequest(signal => api.settings(signal))
+      if (!same(token)) return
+      values.value = parsePreferences({ ...remote, ...pending.value })
+      syncError.value = ''
+      await cache(token)
+    } catch (e) { if (same(token)) report(e) }
+    finally { if (same(token)) loading.value = false }
+  }
   async function retry() { if (dirty.value) await sync(); else await reload() }
   function sessionChanged() { if (owner && getSession()?.user.id !== owner) reset() }
-  function online() { void retry() }
+  function online() { if (dirty.value || syncError.value) void retry() }
   sessionEvents.addEventListener('change', sessionChanged); window.addEventListener('online', online)
   onScopeDispose(() => { reset(); sessionEvents.removeEventListener('change', sessionChanged); window.removeEventListener('online', online) })
   return { theme, fontSize, loading, saving, dirty, error, saveStatus, initialize, sync, retry, reload, setTheme, setFont, changeFont, restoreDefaults }

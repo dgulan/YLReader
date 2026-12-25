@@ -120,6 +120,7 @@ function onReaderTap(event: MouseEvent) {
 }
 const route = useRoute(), router = useRouter(), config = useReaderConfig()
 const owner = getSession()?.user.id ?? ''
+const ownerSession = getSessionGeneration()
 const dayTheme = ref(loadDayTheme(owner))
 function toggleDayNight() {
   void changeAppearance(() => {
@@ -423,9 +424,36 @@ function jumpOnlyMatch(event: KeyboardEvent) {
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
 const status = computed(() => conflict.value ? '进度有冲突' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
 class NewerReadingCheckpoint extends Error {}
+type Departure = { epoch: number; checkpoint: Promise<void>; hadPut: boolean }
+let departure: Departure | undefined
+let departurePutEpoch: number | undefined
+function sameSession(session: number) {
+  return getSession()?.user.id === owner && session === getSessionGeneration()
+}
+function chapterForProgress(sentIndex: number) {
+  return toc.value?.items.find(c => c.chapter_index === sentIndex) ??
+    (content.value?.chapter.chapter_index === sentIndex ? content.value.chapter : undefined)
+}
+function progressData(sentIndex: number, sentOffset: number) {
+  const chapter = chapterForProgress(sentIndex)
+  return { chapter_index: sentIndex, char_offset: sentOffset, chapter_title: chapter?.title ?? '', normalized_title: chapter?.normalized_title ?? '', chapter_ratio: chapterFraction(content.value?.content ?? '', sentOffset), client_updated_at: new Date().toISOString() }
+}
+// An acknowledged PUT may outlive its ReaderView. Rebase only the exact
+// same-owner checkpoint/writer and prior CAS version, preserving a newer draft.
+async function saveCheckpoint(requestedBook: string, session: number, version: number, next: Model<'Progress'>) {
+  if (!sameSession(session)) return
+  if (next.book_id !== requestedBook || next.version <= version) throw new Error('invalid progress acknowledgement')
+  const key = bookKey(owner, requestedBook)
+  await db.transaction('rw', db.positions, async () => {
+    const stored = await db.positions.get(key)
+    if (!sameSession(session) || stored?.owner !== owner || stored.writer !== positionWriter || !stored.dirty || stored.base.version !== version) throw new NewerReadingCheckpoint()
+    await db.positions.put({ ...stored, base: { ...next }, dirty: stored.index !== next.chapter_index || stored.offset !== next.char_offset })
+  })
+}
+
 async function persistLocal(selectedRemote?: Model<'Progress'>, acknowledgement = false) {
   const base = selectedRemote ?? baseProgress.value
-  if ((!selectedRemote && recovery.value) || !base || getSession()?.user.id !== owner || disposed) return
+  if ((!selectedRemote && recovery.value) || !base || !sameSession(ownerSession) || disposed) return
   // A checkpoint must not queue the old position behind an in-flight remote selection.
   if (!selectedRemote && remotePositionWrite) return remotePositionWrite
   const book = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
@@ -449,6 +477,15 @@ async function persistLocal(selectedRemote?: Model<'Progress'>, acknowledgement 
     }
     if (current()) localFault.value = false
   } catch (e) { if (current() && !(e instanceof NewerReadingCheckpoint)) localFault.value = true; throw e }
+}
+// Keep confirmed server state when a navigation guard is still pending or
+// later cancels. This is called only while the original reader remains current.
+function applyConfirmedProgress(next: Model<'Progress'>, sentRevision: number, checkpointError: unknown) {
+  baseProgress.value = next; dirty.value = revision !== sentRevision; uncertain.value = false
+  localFault.value = Boolean(checkpointError && !(checkpointError instanceof NewerReadingCheckpoint))
+  saveError.value = checkpointError instanceof NewerReadingCheckpoint
+    ? '本机阅读记录已变化或被清理，迟到回执未覆盖该记录。'
+    : checkpointError ? '进度已同步，但本机记录更新失败，请保持页面打开并重试保存' : ''
 }
 function readingOffset() {
   if (!body.value || !viewport.value) return offset.value
@@ -483,23 +520,23 @@ function conflictProgress(e: ApiError) {
 }
 const saveProgressTask = singleFlight(async (): Promise<boolean> => {
   if (reviewing.value || recovery.value) return false
-  if (disposed || getSession()?.user.id !== owner || !baseProgress.value || !book.value) return true
+  if (disposed || !sameSession(ownerSession) || !baseProgress.value || !book.value) return true
+  if (departure?.epoch === saveEpoch || saving.value) return false
   const requestedBook = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
   const current = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner && session === getSessionGeneration()
   try {
     try { await persistLocal() } catch { if (current()) saveError.value = '本机记录未保存，请保持页面打开并重试保存' }
-    if (!current()) return false
+    if (!current() || departure?.epoch === epoch) return false
     if (conflict.value) return false
     if (!dirty.value) { saveError.value = localFault.value ? '进度已同步，但本机记录更新失败，请保持页面打开并重试保存' : ''; return !localFault.value }
     while (dirty.value) {
-      if (!current()) return false
+      if (!current() || departure?.epoch === epoch) return false
       const sentRevision = revision, sentIndex = index.value, sentOffset = offset.value
       saving.value = true
       let next: Model<'Progress'>
+      const version = baseProgress.value!.version
       try {
-        const chapter = toc.value?.items.find(c => c.chapter_index === sentIndex)
-        const version = baseProgress.value!.version
-        const data = { chapter_index: sentIndex, char_offset: sentOffset, chapter_title: chapter?.title ?? '', normalized_title: chapter?.normalized_title ?? '', chapter_ratio: chapterFraction(content.value?.content ?? '', sentOffset), client_updated_at: new Date().toISOString() }
+        const data = progressData(sentIndex, sentOffset)
         next = await withDeadline(signal => { if (!current()) throw new DOMException('Aborted', 'AbortError'); return api.saveProgress(requestedBook, data, version, signal) })
       } catch (e) {
         if (!current()) return false
@@ -509,7 +546,16 @@ const saveProgressTask = singleFlight(async (): Promise<boolean> => {
         saveError.value = uncertain.value ? (e instanceof RequestDeadlineError ? '保存等待超时，结果尚未确认；' : '连接或响应异常，保存结果尚未确认；') + localMessage : errorText(e) + (localFault.value ? '；本机记录也未保存，请保持页面打开并重试' : '')
         return false
       }
-      if (!current()) return false
+      const leaving = departure?.epoch === epoch ? departure : undefined
+      if (leaving) await leaving.checkpoint.catch(() => undefined)
+      if (!current() || (leaving && departure === leaving)) {
+        let checkpointError: unknown
+        try { await saveCheckpoint(requestedBook, session, version, next) } catch (e) { checkpointError = e }
+        if (current()) applyConfirmedProgress(next, sentRevision, checkpointError)
+        // A departure never starts another PUT, even when a later guard
+        // cancels the navigation. The active view now has the confirmed base.
+        return false
+      }
       baseProgress.value = next; dirty.value = revision !== sentRevision; saveError.value = ''; uncertain.value = false
       // The server has acknowledged this version. A local failure cannot undo it.
       try { await persistLocal(undefined, true) }
@@ -524,7 +570,7 @@ const saveProgressTask = singleFlight(async (): Promise<boolean> => {
       if (!current()) return false
     }
     return true
-  } finally { if (current()) saving.value = false }
+  } finally { if (current() && departurePutEpoch !== epoch) saving.value = false }
 })
 function flush(retryUncertain = false): Promise<boolean> {
   if (!uncertain.value || retryUncertain) return saveProgressTask()
@@ -662,7 +708,7 @@ async function boot(refresh = false) {
   resetQuickCache()
   cancelRecoveryTasks()
   directoryQuery.value = ''
-  saveEpoch++; localFault.value = false; saving.value = false; uncertain.value = false; reviewing.value = false
+  saveEpoch++; departure = undefined; departurePutEpoch = undefined; localFault.value = false; saving.value = false; uncertain.value = false; reviewing.value = false
   localBeforeRemote = undefined; remotePositionWrite = undefined
   bookController.abort(); bookController = new AbortController(); controller.abort()
   const signal = bookController.signal, requestedBook = bookId.value
@@ -793,19 +839,62 @@ async function useRemote() {
   }
 }
 async function leave() {
+  if (!sameSession(ownerSession)) return
   cancelRecoveryTasks()
   clearTimeout(timer); capture(); bookController.abort(); controller.abort()
-  try { await persistLocal() }
-  catch { if (dirty.value || uncertain.value) { saveError.value = '本机记录未保存，请先重试保存后再离开'; return false } }
-  // Capture a bounded save task before the view is invalidated, without blocking navigation.
-  void flush()
+  const epoch = saveEpoch, requestedBook = bookId.value, session = getSessionGeneration()
+  if (departure?.epoch === epoch) {
+    try { await departure.checkpoint } catch { if (dirty.value || uncertain.value) return false }
+    return
+  }
+  const leaving: Departure = { epoch, checkpoint: persistLocal(), hadPut: saving.value }
+  departure = leaving
+  try { await leaving.checkpoint }
+  catch {
+    if (dirty.value || uncertain.value) {
+      if (departure === leaving) departure = undefined
+      saveError.value = '本机记录未保存，请先重试保存后再离开'; return false
+    }
+  }
+  if (disposed || saveEpoch !== epoch || !sameSession(session) || session !== ownerSession ||
+      leaving.hadPut || saving.value || !dirty.value || uncertain.value || conflict.value ||
+      reviewing.value || recovery.value || !baseProgress.value || !book.value) return
+  const version = baseProgress.value.version, sentRevision = revision
+  const data = progressData(index.value, offset.value)
+  saving.value = true; departurePutEpoch = epoch
+  // No second IDB wait: begin the bounded request before the guard resolves.
+  // Its acknowledgement may reach only the original writer/account checkpoint.
+  void withDeadline(signal => {
+    if (!sameSession(session)) throw new DOMException('Aborted','AbortError')
+    return api.saveProgress(requestedBook, data, version, signal)
+  }).then(async next => {
+    if (!sameSession(session)) return
+    if (next.book_id !== requestedBook || next.version <= version) throw new Error('invalid progress acknowledgement')
+    let checkpointError: unknown
+    try { await saveCheckpoint(requestedBook, session, version, next) } catch (e) { checkpointError = e }
+    // A later guard can still cancel navigation after this acknowledgement.
+    // Update only a still-mounted original view; never an unloaded one.
+    if (!disposed && saveEpoch === epoch && requestedBook === bookId.value && sameSession(session)) {
+      applyConfirmedProgress(next, sentRevision, checkpointError)
+    }
+  }).catch(e => {
+    if (!disposed && saveEpoch === epoch && requestedBook === bookId.value && sameSession(session)) {
+      if (e instanceof ApiError && e.status === 409) { conflict.value = conflictProgress(e); uncertain.value = !conflict.value }
+      else uncertain.value = !(e instanceof ApiError && e.status >= 400 && e.status < 500)
+      saveError.value = '阅读位置已保存在本机，请核对同步结果'
+    }
+  }).finally(() => {
+    if (!disposed && saveEpoch === epoch && sameSession(session) && departurePutEpoch === epoch) {
+      departurePutEpoch = undefined; saving.value = false
+    }
+  })
   await Promise.resolve()
 }
 function online() {
   const epoch = saveEpoch, requestedBook = bookId.value
   void saveProgressTask.afterPending(() => {
     if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || getSession()?.user.id !== owner || !navigator.onLine) return Promise.resolve(false)
-    return flush(true)
+    return flush()
   })
 }
 function checkpoint() {
@@ -817,8 +906,12 @@ function checkpoint() {
 }
 const stopCheckpoint = watchPageCheckpoint(checkpoint)
 window.addEventListener('online', online)
+const removeDepartureHook = router.afterEach((_to, _from, failure) => {
+  if (failure && departure?.epoch === saveEpoch) departure = undefined
+})
+onBeforeUnmount(removeDepartureHook)
 onBeforeRouteLeave(leave)
-onBeforeRouteUpdate(leave)
+onBeforeRouteUpdate((to, from) => { if (String(to.params.bookId) !== String(from.params.bookId)) return leave() })
 sessionEvents.addEventListener('change', cacheSessionChanged)
 watch(bookId, () => { resetQuickCache(); directoryQuery.value = '' }, { flush: 'sync' })
 watch(bookId, () => { void boot() }, { immediate: true })
