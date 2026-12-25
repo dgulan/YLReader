@@ -121,3 +121,28 @@ bash maintain.sh "$PROJECT" "$CONFIG" uninstall --confirm-uninstall
 ## 5. 资格边界
 
 RC.6 为非 latest Pre-release，真实新版新装、LXC、iPhone/Safari、真实书源、WAN 与升级仍 NOT_RUN；本候选新增整栈维护及公网 CA 仅离线合成验证；以下为 RC.5 历史证据：真实 LAN 向导新装12秒，真实 Chrome 桌面及模拟375px 八项 UX、账号隔离、阅读、App 停启重建的精确进度和书签限定通过。RC.5 当时 App 与 Worker 公开摘要等价验证通过，PG/Valkey 固定，既有网络隔离和数据恢复合同保留。稳态探活15s、启动期2s；同 VM 有界空闲采样 CPU 6.89%→1.30%（降约81.2%），平均内存136.88 MiB，OOM=0。真实手机/Safari、本轮真实书源和现场 Worker 崩溃/断电未测。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。
+
+## 轻量同代原地升级与回退
+
+仅用于同代补丁版本（固定 App/Worker 摘要），现有 PostgreSQL、Valkey、Compose 链及数据库 Schema 必须兼容。先确认有可用的 Format 2 数据备份；PG/Valkey 摘要、Compose 网络合同或 Schema 变化时请改走 [BACKUP-RECOVERY.md](BACKUP-RECOVERY.md) 的独立备份恢复流程。
+
+从官方新版本下载目录独立核验 SHA256SUMS，再用**新的**安装目录和**原有**项目名、私有配置目录：
+
+```bash
+python3 -B ylreader-install.py --upgrade \
+  --install-dir /opt/ylreader-v2-rc7-install \
+  --project-name ylreader-v2 \
+  --config-dir /opt/ylreader-v2-config
+```
+
+请将示例路径和项目名换成实际旧实例配置。不要覆盖旧安装目录，不与安装、维护或其他 Compose 操作并发。确认前不拉镜像、不更改容器或正式配置。确认后仅拉缺失的变更镜像，先做只读 schema-v2 check（不迁移），逐字节备份原 .env 到同目录 0600 文件，原子切换 App/Worker 镜像配置。仅重建需要更新的双 Worker 及 App；不删除或重建 PG/Valkey/六个数据卷，不修改密码、密钥、证书、网络及端口。升级会短暂中断阅读。
+
+结束后使用新安装目录的 maintain.sh。中途失败或需要退回旧版时，请保留原安装和屏幕显示的备份路径，执行屏幕给出的精确 --rollback 命令，例如：
+
+```bash
+python3 -B /opt/ylreader-v2-rc7-install/upgrade.py \
+  --rollback /opt/ylreader-v2-config/.env.pre-upgrade-实际时间.bak \
+  --project-name ylreader-v2 --config-dir /opt/ylreader-v2-config
+```
+
+回退只恢复固定 App/Worker 镜像与原配置，不进行数据库降级或恢复历史业务数据。若配置、镜像或 Compose 合同不相容则拒绝；不要盲目删除卷或覆盖配置。保留原安装目录及备份文件。

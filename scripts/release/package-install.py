@@ -22,7 +22,7 @@ NAME = "YLReader-v2.0.0-rc.6-linux-amd64-install.zip"
 FIXED_DATE = (2026, 12, 21, 0, 0, 0)
 PAYLOAD = frozenset("""
 AUTHOR-RULE-MIGRATION.md INSTALL.md RELEASE-NOTES.md compose-chain.sh compose.public.yaml
-compose.source-egress.yaml compose.yaml env.example install-fresh.sh install_plan.py maintain.sh preflight.py setup.py ylreader-install.py
+compose.source-egress.yaml compose.yaml env.example install-fresh.sh install_plan.py maintain.sh preflight.py setup.py ylreader-install.py upgrade.py
 """.split())
 SOURCES = {
     **{n: f"{ROOT}/payload/{n}" for n in PAYLOAD},
