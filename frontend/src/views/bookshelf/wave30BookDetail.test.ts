@@ -255,3 +255,21 @@ describe('UX-REQ03-01 book detail overview and edit separation', () => {
     expect(router.currentRoute.value.path).toBe('/books/standalone-1/edit')
   })
 })
+
+it('YLB-039 book overview uses already cached shelf cover revision',async()=>{
+ const { loadBookCover }=await import('./coverCache')
+ const book=makeBook({cover_url:'https://cover.fixture.invalid/warm.png',version:17})
+ vi.spyOn(api,'book').mockResolvedValue(book);vi.spyOn(api,'mappings').mockResolvedValue([])
+ vi.spyOn(api,'source').mockResolvedValue({id:'src-1',book_source_name:'fixture'} as Model<'Source'>)
+ vi.spyOn(api,'sources').mockResolvedValue({items:[],page:1,page_size:100,total:0})
+ // Keep the observer deliberately offscreen: only the synchronous revision
+ // hit can display the prewarmed Blob before any observer callback.
+ vi.stubGlobal('IntersectionObserver',class { observe(){} disconnect(){} })
+ const RealURL=URL;let seq=0
+ vi.stubGlobal('URL',class extends RealURL{static createObjectURL(){return 'blob:batch6-'+(++seq)}static revokeObjectURL(){}})
+ const fetcher=vi.fn(async()=>new Response(new Blob(['synthetic']),{headers:{'Content-Type':'image/png'}}));vi.stubGlobal('fetch',fetcher)
+ const pre=await loadBookCover('owner-a',book.id,book.cover_url!,'',false,book.version)
+ await mountDialog(book.id)
+ await vi.waitFor(()=>expect(host.querySelector('.overview-cover img')?.getAttribute('src')).toBe(pre))
+ expect(fetcher).toHaveBeenCalledTimes(1)
+})

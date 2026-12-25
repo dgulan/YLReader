@@ -3,15 +3,16 @@ import 'element-plus/dist/index.css'
 import { computed, h, onMounted, reactive, ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { ElAlert, ElButton, ElForm, ElFormItem, ElInput, ElInputNumber, ElSwitch, ElSelect, ElOption, ElMessageBox, ElTableV2, ElAutoResizer } from 'element-plus'
-import { getSession, type Model } from '@/api/client'
+import { getSession, getSessionGeneration, type Model } from '@/api/client'
 import { emptyRule, useReplaceRules } from './replaceRules'
-const { items, busy, listState, error, notice, savedId, load, save, remove } = useReplaceRules()
 const draft = reactive(emptyRule()), selected = ref<string>(), baseline = ref(JSON.stringify(draft))
+function resetDraft() { Object.assign(draft, emptyRule()); selected.value = undefined; baseline.value = JSON.stringify(draft) }
+const { items, busy, listState, error, notice, savedId, load, save, remove } = useReplaceRules(resetDraft)
 const dirty = computed(() => JSON.stringify(draft) !== baseline.value)
 async function abandon() { if (!dirty.value) return true; try { await ElMessageBox.confirm('放弃尚未保存的规则修改？', '切换规则', { confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', type: 'warning' }); return true } catch { return false } }
-async function edit(rule?: Model<'ReplaceRule'>) { if (!await abandon()) return; Object.assign(draft, emptyRule(), rule ? { name: rule.name, group_name: rule.group_name || '默认', pattern: rule.pattern, replacement: rule.replacement, scope: rule.scope, is_enabled: rule.is_enabled, order_index: rule.order_index } : {}); selected.value = rule?.id; baseline.value = JSON.stringify(draft) }
-async function submit() { if (await save(selected.value, draft)) { selected.value = savedId.value; baseline.value = JSON.stringify(draft) } }
-async function confirmDelete() { const id = selected.value; if (!id) return; try { await ElMessageBox.confirm('删除这个替换规则？未保存的修改也会丢弃。', '删除替换规则', { confirmButtonText: '确认删除规则', cancelButtonText: '取消', type: 'warning' }) } catch { return }; if (await remove(id)) { selected.value = undefined; Object.assign(draft, emptyRule()); baseline.value = JSON.stringify(draft) } }
+async function edit(rule?: Model<'ReplaceRule'>) { const gen = getSessionGeneration(); if (!await abandon() || gen !== getSessionGeneration()) return; Object.assign(draft, emptyRule(), rule ? { name: rule.name, group_name: rule.group_name || '默认', pattern: rule.pattern, replacement: rule.replacement, scope: rule.scope, is_enabled: rule.is_enabled, order_index: rule.order_index } : {}); selected.value = rule?.id; baseline.value = JSON.stringify(draft) }
+async function submit() { const gen = getSessionGeneration(); if (await save(selected.value, draft) && gen === getSessionGeneration()) { selected.value = savedId.value; baseline.value = JSON.stringify(draft) } }
+async function confirmDelete() { const id = selected.value, gen = getSessionGeneration(); if (!id) return; try { await ElMessageBox.confirm('删除这个替换规则？未保存的修改也会丢弃。', '删除替换规则', { confirmButtonText: '确认删除规则', cancelButtonText: '取消', type: 'warning' }) } catch { return }; if (gen === getSessionGeneration() && await remove(id) && gen === getSessionGeneration()) resetDraft() }
 const columns = [{ key: 'action', title: '操作', width: 90, cellRenderer: ({ rowData }: { rowData: Model<'ReplaceRule'> }) => h(ElButton, { disabled: busy.value, onClick: () => edit(rowData) }, () => '编辑') }, { key: 'name', dataKey: 'name', title: '规则名称', width: 230 }, { key: 'order_index', dataKey: 'order_index', title: '顺序', width: 90 }, { key: 'group_name', dataKey: 'group_name', title: '分组', width: 150 }, { key: 'is_enabled', title: '状态', width: 90, cellRenderer: ({ rowData }: { rowData: Model<'ReplaceRule'> }) => h('span', rowData.is_enabled ? '启用' : '停用') }]
 onMounted(load); onBeforeRouteLeave(async () => !getSession() ? true : busy.value ? false : await abandon())
 </script>

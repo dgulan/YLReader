@@ -66,3 +66,31 @@ it.each([
   await vi.waitFor(()=>expect(form.textContent).toContain(notice))
   expect(fetcher.mock.calls.map(([,r])=>r.method)).toEqual(['GET','POST'])
 })
+
+it('YLB-039 reloads returning admin and ignores old toggle rejection and busy reset',async()=>{
+ const owner=(id:string,role:'admin'|'user')=>({id,username:id,role,created_at:''})
+ setSession({user:owner('admin-a','admin'),access_token:'session-a'})
+ let rejectOld!: (e:Error)=>void, finishNew!: (r:Response)=>void
+ let reads=0
+ const fetcher=vi.fn((_path:string,options:RequestInit)=>{
+  if(options.method==='PATCH')return new Promise<Response>((_,reject)=>{rejectOld=reject})
+  reads++
+  if(reads===1)return Promise.resolve(Response.json([{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',username:'oldrow',disabled:false}]))
+  return new Promise<Response>(resolve=>{finishNew=resolve})
+ })
+ vi.stubGlobal('fetch',fetcher)
+ app=createApp(AccountsView);app.use(createPinia());host=document.createElement('div');document.body.append(host);app.mount(host)
+ await vi.waitFor(()=>expect(host.textContent).toContain('oldrow'))
+ host.querySelector<HTMLButtonElement>('button[aria-label="停用 oldrow"]')!.click()
+ await vi.waitFor(()=>expect(rejectOld).toBeDefined())
+ setSession({user:owner('regular','user'),access_token:'session-user'});await nextTick()
+ setSession({user:owner('admin-b','admin'),access_token:'session-b'});await nextTick()
+ await vi.waitFor(()=>expect(reads).toBe(2))
+ rejectOld(new Error('old-session failure'));await nextTick();await Promise.resolve()
+ expect(host.textContent).not.toContain('操作未确认')
+ const refresh=[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('从第一页刷新'))!
+ expect(refresh.disabled).toBe(true)
+ finishNew(Response.json([{id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',username:'newrow',disabled:false}]))
+ await vi.waitFor(()=>expect(host.textContent).toContain('newrow'))
+ expect(host.textContent).not.toContain('oldrow')
+})

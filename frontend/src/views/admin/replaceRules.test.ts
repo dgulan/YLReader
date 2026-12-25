@@ -55,3 +55,21 @@ it('distinguishes pending, empty, stale-list and failed states', async () => {
   expect(state.listState.value).toBe('failed')
   expect(state.items.value).toHaveLength(1)
 })
+
+it('YLB-038 resets busy and reloads after same owner session recovery, then switches account', async () => {
+  const state=setup()
+  const read=vi.spyOn(api,'replaceRules').mockResolvedValue([rule()])
+  await state.load()
+  let finish!: (v:Model<'ReplaceRule'>)=>void
+  vi.spyOn(api,'createReplaceRule').mockImplementation(()=>new Promise(resolve=>{finish=resolve}))
+  const pending=state.save(undefined,rule())
+  setSession(null)
+  finish({...rule(),name:'old private rule'});expect(await pending).toBe(false)
+  setSession({user:{id:'a',username:'a',role:'user',created_at:''},access_token:'a-restored'})
+  await vi.waitFor(()=>expect(read).toHaveBeenCalledTimes(2))
+  expect(state.busy.value).toBe(false)
+  read.mockResolvedValue([])
+  setSession({user:{id:'b',username:'b',role:'user',created_at:''},access_token:'b'})
+  await vi.waitFor(()=>expect(state.listState.value).toBe('ready'))
+  expect(state.items.value).toEqual([]);expect(state.savedId.value).toBeUndefined()
+})
