@@ -267,6 +267,7 @@ export function errorText(error: unknown) {
   if (error instanceof ApiError) {
     const messages: Record<string, string> = {
       import_timeout: '导入处理超时，结果尚未确认。请先刷新书架，必要时重新选择同一文件。',
+      import_busy: '已有其他书籍正在导入，本次导入尚未开始，请稍后重试。',
       unauthorized: '登录已失效，请重新登录',
       validation_error: '输入格式不正确',
       progress_conflict: '另一端已更新阅读进度',

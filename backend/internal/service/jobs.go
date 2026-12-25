@@ -343,7 +343,7 @@ func (s *JobService) ExecuteJob(ctx context.Context, jobID uuid.UUID) error {
 	if window == 0 {
 		return repository.ErrJobOwnership
 	}
-	jobCtx, expire := context.WithTimeout(ctx, window)
+	jobCtx, expire := context.WithTimeoutCause(ctx, window, errJobWindowExpired)
 	defer expire()
 
 	x.reportRunning(s)
@@ -399,6 +399,9 @@ func (s *JobService) stopExecution(ctx context.Context, x *jobExecution, determi
 	cause := context.Cause(ctx)
 	if determined && errors.Is(cause, errWorkerStopping) && !x.pool.deadline().IsZero() {
 		return s.failJob(ctx, x, "internal_error", "worker stopped before completing the task")
+	}
+	if determined && errors.Is(cause, errJobWindowExpired) {
+		return s.failJob(ctx, x, "job_timeout", "task exceeded its time limit; finished chapters are kept, submit again to continue")
 	}
 	return cause
 }
@@ -483,6 +486,10 @@ func (c *jobCache) SetEX(ctx context.Context, key string, value []byte, ttl time
 	c.uncertain = c.uncertain || err != nil
 	return err
 }
+
+// errJobWindowExpired distinguishes the task's own time limit from shutdown,
+// cancellation and lost ownership. Only the former may end the claim here.
+var errJobWindowExpired = errors.New("job execution window expired")
 
 var errJobEffectUnconfirmed = errors.New("job side effect could not be confirmed")
 
@@ -691,6 +698,7 @@ func (s *JobService) executeTOCRefresh(ctx context.Context, x *jobExecution) err
 	toc.ft = fetch
 	health, observation := scopedJobHealth(ctx, toc.health)
 	toc.health = health
+	toc.budget = tocJobBudget
 	view, err := toc.GetChapters(ctx, x.job.UserID, bookID, sourceID, true)
 	if observation != nil && observation.uncertain {
 		return errJobEffectUnconfirmed

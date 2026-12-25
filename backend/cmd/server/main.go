@@ -532,7 +532,7 @@ func (s sandboxFetcher) Do(ctx context.Context, method, rawURL string, body []by
 	if len(body) > 0 {
 		reader = bytes.NewReader(body)
 	}
-	resp, err := s.ft.Fetch(ctx, method, rawURL, nil, reader)
+	resp, err := s.ft.Fetch(ctx, method, rawURL, service.ScriptRequestHeaders(ctx, rawURL, body), reader)
 	if err != nil {
 		return nil, err
 	}

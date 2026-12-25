@@ -392,7 +392,10 @@ func jobOutcomeReadback(ctx context.Context, jobs *repository.JobRepository, q r
 // An ambiguous completion is only observed. Neither the business operation nor
 // its terminal write is repeated without proof of the original intent.
 func writeJobTerminal(ctx context.Context, jobs *repository.JobRepository, q transactionPool, x *jobExecution, write func(context.Context, repository.Querier) error) error {
-	detached := errors.Is(context.Cause(ctx), errWorkerStopping) && !x.pool.deadline().IsZero()
+	cause := context.Cause(ctx)
+	// An expired task window must not also cancel the write that records it.
+	detached := errors.Is(cause, errJobWindowExpired) ||
+		(errors.Is(cause, errWorkerStopping) && !x.pool.deadline().IsZero())
 	writeCtx, release := jobControlContext(ctx, jobFinishLimit, x.pool.deadline(), detached)
 	err := boundedJobWrite(writeCtx, q, write)
 	release()

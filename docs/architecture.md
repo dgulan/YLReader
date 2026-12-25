@@ -298,6 +298,7 @@ addr = addr.Unmap()                       // ::ffff:127.0.0.1 → 127.0.0.1
 |---|---|
 | 编码 | 优先级：响应头 `charset` → HTML `<meta>` → BOM → ICU 探测（`golang.org/x/text/encoding` + 探测库）；统一转 UTF-8 后交给解析器 |
 | 超时 | 连接 5s、TLS 握手 5s、响应头 8s、读 body 受 10s 总预算约束 |
+| 分页目录 | 每页（抓取 + 解析）仍受 10s 约束，最多 100 页；整本目录总预算为交互请求 60s、后台任务 100s。任一页失败或超出预算即整体失败，不落部分目录 |
 | 响应体 | 16 MiB 上限；超限 → `response_too_large`（502）且不读入内存 |
 | 重试 | 仅对幂等失败（连接错误、502/503/504）重试 **2 次**（共 3 attempts），指数退避 200ms/600ms + 抖动；4xx 不重试 |
 | 限流 | 按 `concurrent_rate`：纯数字=并发上限（信号量）；`n/ms`=窗口限速（Redis 令牌桶 key `rate:source:{id}`）；另有域名级令牌桶 `rate:host:{host}` |

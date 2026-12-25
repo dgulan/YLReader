@@ -107,6 +107,8 @@ func messageForCode(code string) string {
 		return "source timeout"
 	case "import_timeout":
 		return "local book import timed out; check bookshelf before retrying"
+	case "import_busy":
+		return "another local book import is in progress; this import was not started"
 	case "response_too_large":
 		return "response too large"
 	case "redirect_limit":

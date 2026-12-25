@@ -24,7 +24,7 @@ v2 生产准入要求 Valkey AOF + appendfsync always、noeviction，正文等�
 
 当前 App edge 无伪装转发且 DB/Valkey 在 internal 网络，独立 Worker 无网络。可部署外联须为 App 单独提供批准的出口，不给 PG/Valkey/Worker 新路径：接入时核验 App 默认路由、可信解析与每次 DNS/IP/重定向校验、HTTPS TLS、目的地址与端口策略，以及禁止借代理绕过应用校验。候选不隐式打开互联网出口；现场外站验证留明确后续授权。无已核定出口的部署不得宣称支持真实外部书源。
 
-100 MiB 为本地上传 HTTP 上限，TXT 仍有其 64 MiB 解析上限。v2 暂存一次只接纳一个上传，忙时返回现有 import_timeout 及 Retry-After。读取阶段有5分钟上限，取消、失败与成功均释放暂存及槽位。99 MiB 左右的合法 EPUB 使用独占暂存，独立单条目解压与总预算保持原值。
+100 MiB 为本地上传 HTTP 上限，TXT 仍有其 64 MiB 解析上限。v2 暂存一次只接纳一个上传，忙时返回 503/import_busy 及 Retry-After，表示本次导入未开始。读取阶段有5分钟上限，取消、失败与成功均释放暂存及槽位。99 MiB 左右的合法 EPUB 使用独占暂存，独立单条目解压与总预算保持原值。
 
 现行唯一出口叠加文件为 release/v2/install/payload/compose.source-egress.yaml，仅与同目录的统一安装 Compose 链及其配置模式配套使用，不叠加到根目录历史模型。正式 RC.4 的 App 专用 source_egress 默认启用，使用 gw_priority: 100 与 NAT；PG/Valkey 仍为私网，双 Worker 无网络。根目录历史模型依旧仅回环发布且自身不配置出口。任何环境实际出网、LAN/WAN 安全边界须依据正式安装说明与已授权测试核定；不改变现有受检 DNS/IP/重定向合同。
 
