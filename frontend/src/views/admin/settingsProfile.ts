@@ -1,12 +1,13 @@
 import { onScopeDispose, ref } from 'vue'
 import { api } from '@/api/reader'
-import { errorText, getSession, type Model } from '@/api/client'
+import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
 
-export function useAccountProfile() {
+export function useAccountProfile({reloadOnSessionChange = false}: {reloadOnSessionChange?:boolean} = {}) {
   const profile = ref<Model<'User'>>()
   const loading = ref(false)
   const error = ref('')
 
+  let activeOwner = getSession()?.user.id
   let generation = 0
   let controller = new AbortController()
 
@@ -17,15 +18,28 @@ export function useAccountProfile() {
     loading.value = false
   }
 
-  onScopeDispose(stop)
+  function sessionChanged() {
+    const owner = getSession()?.user.id
+    if (owner === activeOwner) return
+    activeOwner = owner
+    stop()
+    profile.value = undefined
+    error.value = ''
+    if (owner && reloadOnSessionChange) void load()
+  }
+  sessionEvents.addEventListener('change', sessionChanged)
+  onScopeDispose(() => { sessionEvents.removeEventListener('change',sessionChanged); stop() })
 
   async function load() {
     const owner = getSession()?.user.id
+    activeOwner = owner
     if (!owner) {
       stop()
       profile.value = undefined
+      error.value = ''
       return
     }
+    if (profile.value?.id !== owner) profile.value = undefined
     stop()
     const token = generation
     const signal = controller.signal
@@ -34,7 +48,11 @@ export function useAccountProfile() {
     try {
       const me = await api.me(signal)
       if (!signal.aborted && token === generation && getSession()?.user.id === owner) {
-        profile.value = me
+        if (me.id === owner) profile.value = me
+        else {
+          profile.value = undefined
+          error.value = '账户信息已变化，请重新读取。'
+        }
       }
     } catch (e) {
       if (!signal.aborted && token === generation && getSession()?.user.id === owner) {
