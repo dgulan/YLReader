@@ -128,6 +128,43 @@ class LauncherContract(unittest.TestCase):
             self.assertEqual(e.exception.code,2)
             run.assert_not_called()
 
+    def test_versioned_default_destination_and_explicit_override(self):
+        self.args.install_dir=None
+        self.args.upgrade=False
+        self.assertEqual(self.launcher.install_destination(self.args,self.archive),pathlib.Path("/opt/ylreader-v2-install"))
+        self.args.upgrade=True
+        self.assertEqual(self.launcher.install_destination(self.args,self.download/"YLReader-v2.0.0-rc.8-linux-amd64-install.zip"),
+                         pathlib.Path("/opt/ylreader-v2.0.0-rc.8-install"))
+        for version in ("..","v2..0",".v2","v2."):
+            with self.subTest(version=version),self.assertRaises(ValueError):
+                self.launcher.install_destination(self.args,self.download/f"YLReader-{version}-linux-amd64-install.zip")
+        self.args.install_dir=self.target
+        self.assertEqual(self.launcher.install_destination(self.args,self.archive),self.target)
+
+    def test_implicit_destination_is_resolved_only_after_outer_verification(self):
+        self.args.upgrade=True;self.args.mode=None;self.args.install_dir=None
+        (self.download/"SHA256SUMS").write_bytes(b"invalid")
+        with patch.object(self.launcher,"install_destination") as choose:
+            self.refused()
+            choose.assert_not_called()
+        self.build()
+        with patch.object(self.launcher,"install_destination",return_value=self.target) as choose, \
+                patch.object(self.launcher.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(self.invoke(),0)
+            self.assertEqual(choose.call_args.args[1],self.archive)
+            self.assertEqual(run.call_args.args[0][2],str(self.target/"upgrade.py"))
+
+    def test_upgrade_same_names_different_bytes_hint(self):
+        self.args.upgrade=True;self.args.mode=None
+        with patch.object(self.launcher.subprocess,"run",return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(self.invoke(),0)
+        (self.target/"setup.py").write_bytes(b"previous-version")
+        before=self.existing_snapshot()
+        with patch.object(self.launcher.subprocess,"run") as run:
+            with self.assertRaisesRegex(ValueError,"全新的 --install-dir"):self.invoke()
+            run.assert_not_called()
+        self.assertEqual(self.existing_snapshot(),before)
+
     def test_launcher_missing_or_multiple_archives(self):
         other=self.download/"YLReader-v9-linux-amd64-install.zip"
         other.write_bytes(self.archive.read_bytes())
