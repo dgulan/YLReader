@@ -262,7 +262,7 @@ func (s *Sandbox) evaluate(parent context.Context, script string, vars map[strin
 	if errors.As(err, &interrupted) {
 		return nil, ErrSandboxTimeout
 	}
-	if state.ec.lastErr != nil {
+	if err != nil && state.ec.lastErr != nil && !errors.Is(err, ErrSandboxOutputLimit) && !errors.Is(err, ErrSandboxPanic) && !errors.Is(err, ErrSandboxTimeout) {
 		return nil, state.ec.lastErr
 	}
 	if err != nil {
