@@ -52,3 +52,47 @@ describe('useAccountProfile', () => {
     expect(state.profile.value?.display_name).toBe('Bob')
   })
 })
+
+it('immediately clears an already-loaded admin and stale error when owner changes',async()=>{
+  const admin={id:'ua',username:'alice',role:'admin' as const,created_at:''}
+  const regular={id:'ub',username:'bob',role:'user' as const,created_at:''}
+  setSession({user:admin,access_token:'a'})
+  const me=vi.spyOn(api,'me').mockResolvedValueOnce(admin).mockRejectedValueOnce(new Error('fixture error')).mockRejectedValueOnce(new Error('new-account failure'))
+  const state=setup()
+  await state.load();expect(state.profile.value?.role).toBe('admin')
+  await state.load();expect(state.error.value).not.toBe('')
+  setSession({user:regular,access_token:'b'})
+  expect(state.profile.value).toBeUndefined();expect(state.error.value).toBe('');expect(state.loading.value).toBe(false);expect(me).toHaveBeenCalledTimes(2)
+  await state.load();expect(state.profile.value).toBeUndefined();expect(state.error.value).not.toBe('')
+  setSession(null);expect(state.error.value).toBe('');expect(state.profile.value).toBeUndefined()
+})
+it('aborts old reads, ignores late response, and only auto-reloads once for a new owner when requested',async()=>{
+  const a={id:'ua',username:'alice',role:'admin' as const,created_at:''}
+  const b={id:'ub',username:'bob',role:'user' as const,created_at:''}
+  setSession({user:a,access_token:'a'})
+  let resolve!:(v:Model<'User'>)=>void
+  const me=vi.spyOn(api,'me').mockImplementationOnce(()=>new Promise(r=>{resolve=r})).mockRejectedValueOnce(new Error('fixture unavailable'))
+  const scope=effectScope();scopes.push(scope)
+  const state=scope.run(()=>useAccountProfile({reloadOnSessionChange:true}))!
+  const pending=state.load()
+  const oldSignal=me.mock.calls[0]![0]!
+  setSession({user:b,access_token:'b'})
+  expect(oldSignal.aborted).toBe(true)
+  resolve(a);await pending
+  await vi.waitFor(()=>expect(state.loading.value).toBe(false))
+  expect(me).toHaveBeenCalledTimes(2);expect(state.profile.value).toBeUndefined()
+  setSession({user:b,access_token:'b-device2'})
+  await Promise.resolve();expect(me).toHaveBeenCalledTimes(2)
+  setSession(null);expect(state.error.value).toBe('');expect(me).toHaveBeenCalledTimes(2)
+})
+it('preserves loaded profile on same-owner session notification and rejects mismatched returned identity',async()=>{
+  const a={id:'ua',username:'alice',role:'admin' as const,created_at:''}
+  const b={id:'ub',username:'bob',role:'user' as const,created_at:''}
+  setSession({user:a,access_token:'a'})
+  const me=vi.spyOn(api,'me').mockResolvedValueOnce(a).mockResolvedValueOnce(b)
+  const scope=effectScope();scopes.push(scope)
+  const state=scope.run(()=>useAccountProfile({reloadOnSessionChange:true}))!
+  await state.load();setSession({user:a,access_token:'a-next-device'})
+  expect(state.profile.value?.id).toBe('ua');expect(me).toHaveBeenCalledTimes(1)
+  await state.load();expect(state.profile.value).toBeUndefined()
+})
