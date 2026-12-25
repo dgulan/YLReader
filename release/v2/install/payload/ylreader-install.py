@@ -144,7 +144,7 @@ def main():
     p.add_argument("--install-dir",type=Path,default=Path("/opt/ylreader-v2-install"))
     p.add_argument("--project-name")
     p.add_argument("--config-dir",type=Path)
-    p.add_argument("--mode",choices=("quick","advanced"))
+    p.add_argument("--mode",choices=("quick","dual","advanced"))
     try:
         return launch(p.parse_args(),Path(__file__).absolute())
     except Refusal as exc:

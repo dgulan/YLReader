@@ -88,6 +88,14 @@ class LauncherContract(unittest.TestCase):
             run.assert_not_called()
         self.assertFalse(self.target.exists())
 
+
+    def test_launcher_cli_dual_passthrough(self):
+        argv=["ylreader-install.py","--from",str(self.download),"--install-dir",str(self.target),
+              "--project-name",PROJECT,"--config-dir",str(self.base/"config"),"--mode","dual"]
+        with patch.object(sys,"argv",argv), patch.object(self.launcher.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(self.launcher.main(),0)
+        self.assertEqual(run.call_args.args[0][-2:],["--mode","dual"])
+
     def test_launcher_valid_delegation_and_modes(self):
         with patch.object(self.launcher.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
             self.assertEqual(self.invoke(),0)

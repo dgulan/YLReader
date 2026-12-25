@@ -61,16 +61,38 @@ def env():
 
 
 def ask(label, default=None):
-    value = input(label + (f" [{default}]" if default is not None else "") + ": ").strip()
-    if not value and default is not None:
-        return default
-    if not value:
-        raise SetupError("缺少必填输入")
-    return value
+    for _ in range(3):
+        try:
+            value = input(label + (f" [默认：{default}]" if default is not None else "") + "：").strip()
+        except EOFError:
+            break
+        if value:
+            return value
+        if default is not None:
+            return default
+        print("该项为必填，请重新输入（按 Ctrl+C 取消）。")
+    raise SetupError("缺少必填输入")
+
+
+def ask_public_origin():
+    for _ in range(3):
+        try:
+            value = input("公网访问地址（例如 https://1.2.3.4:8510）：").strip()
+        except EOFError:
+            break
+        try:
+            host, _ = preflight.exact_origin(value)
+            ip = ipaddress.IPv4Address(host)
+            if ip.is_global and not ip.is_multicast and not ip.is_reserved:
+                return value
+        except (SystemExit, ValueError):
+            pass
+        print("该项为必填，请输入完整公网 IPv4 HTTPS 地址，例如 https://1.2.3.4:8510。")
+    raise SetupError("公网访问地址格式无效，请使用类似 https://1.2.3.4:8510 的格式")
 
 
 def confirm(label):
-    for _ in range(5):
+    for _ in range(3):
         try:
             answer = input(label + " [y/n]：").strip().lower()
         except EOFError:
@@ -307,7 +329,7 @@ def main():
     digest.add_argument("--checksums", type=Path, help="包外可信 SHA256SUMS")
     parser.add_argument("--project-name", default="ylreader-v2")
     parser.add_argument("--config-dir", type=Path, default=Path("/opt/ylreader-v2-config"))
-    parser.add_argument("--mode", choices=("quick","advanced"))
+    parser.add_argument("--mode", choices=("quick","dual","advanced"))
     parser.add_argument("--source-mode", choices=("enabled","disabled"), default="enabled")
     a = parser.parse_args()
     print("YLReader 全新安装 · 装前只读环境体检")
@@ -332,14 +354,16 @@ def main():
         "setup-guard",a.project_name]),
         "同名项目已存在或 Docker 不可用；请使用 maintain.sh 或另选 --project-name 与 --config-dir")
     if not a.mode:
-        print("1. 极速局域网安装（推荐）\n2. 高级自定义安装（端口、子网、证书及双入口）")
+        print("1. 极速局域网安装（推荐 · 仅局域网访问）\n"
+              "2. 双入口安装（局域网 + 固定公网 IP 端口转发，自动配置网段与证书）\n"
+              "3. 高级自定义安装（自定义端口、容器网段或已有证书）")
         choice=ask("选择模式","1")
-        if choice not in ("1","2"):
-            raise SetupError("请选择 1 或 2")
-        a.mode="quick" if choice=="1" else "advanced"
-    quick=a.mode=="quick"
+        if choice not in ("1","2","3"):
+            raise SetupError("请选择 1、2 或 3")
+        a.mode={"1":"quick","2":"dual","3":"advanced"}[choice]
+    quick=a.mode!="advanced"
     if quick:
-        access="lan-only"
+        access="dual" if a.mode=="dual" else "lan-only"
     else:
         access=ask("访问模式（lan-only / dual）","lan-only")
         if access not in ("lan-only","dual"):
@@ -364,33 +388,59 @@ def main():
     if not quick and not preflight.check_port_available(lan,int(port)):
         raise SetupError("局域网端口不可用")
     origin="https://"+lan+(":"+port if port!="443" else "")
-    net=checked_net(str(choose_subnet(occupied)) if quick else ask("私网子网",str(choose_subnet(occupied))),occupied)
+    auto_net=choose_subnet(occupied)
+    custom=False
+    if not quick:
+        choice=ask("自定义容器内部隔离网段（y/n）","n").lower()
+        if choice not in ("y","yes","n","no"):
+            raise SetupError("请选择 y 或 n")
+        custom=choice in ("y","yes")
+    net=checked_net(ask("私网子网",str(auto_net)) if custom else str(auto_net),occupied)
     if net.prefixlen>28:
         raise SetupError("私网子网过小，无法分配固定服务地址")
-    egress=str(checked_net(str(choose_subnet(occupied+[net])) if quick else ask("App 专用出网子网",str(choose_subnet(occupied+[net]))),occupied+[net])) if enabled else None
+    egress=None
+    if enabled:
+        auto_egress=choose_subnet(occupied+[net])
+        egress=str(checked_net(ask("App 专用出网子网",str(auto_egress)) if custom else str(auto_egress),occupied+[net]))
     cert="generate" if quick else ask("局域网 TLS（generate 自动生成 / existing 已有证书）","generate")
     if cert=="generate":
         if os.geteuid()!=0 and 10001 not in os.getgroups() and os.getegid()!=10001:
             raise SetupError("生成证书需管理员或 GID 10001 权限；请改用高级模式提供已有证书")
         tls=str(a.config_dir/"lan-tls")
     elif cert=="existing":
-        tls=ask("已有局域网 TLS 绝对目录")
+        tls=ask("已有局域网 TLS 绝对目录（需含 fullchain.pem、key.pem、ca.pem）")
         origin=ask("已有局域网 HTTPS Origin",origin)
+        lan_name,lan_port=preflight.exact_origin(origin)
+        if lan_port!=int(port):
+            raise SetupError("Origin 端口必须与局域网端口一致")
+        doctor("已有局域网 TLS 目录及证书核验",
+               lambda: preflight.check_tls(Path(tls),(lan_name,"127.0.0.1"),env()),
+               "已有局域网 TLS 目录无效或缺少可信证书文件（需含 fullchain.pem、key.pem、ca.pem 且权限为 GID 10001 可读）")
     else:
         raise SetupError("证书选项无效")
     public=None
     pub_cert=None
     if access=="dual":
-        pub_origin=ask("公网 IPv4 HTTPS Origin")
+        pub_origin=ask_public_origin()
         pub_port=ask("公网转发的局域网目标端口","19443")
         pub_ip,_=preflight.exact_origin(pub_origin)
-        pub_cert=ask("公网 TLS（existing 已有证书 / generate 自动生成独立公网 CA 与 397 天证书）","existing")
+        pub_number=preflight.port_number(pub_port)
+        if pub_number==int(port) or not preflight.check_port_available(lan,pub_number):
+            raise SetupError("公网转发目标端口与局域网端口冲突或不可用")
+        pub_cert=ask("公网 TLS（generate 自动生成 397 天私有证书 / existing 已有证书）","generate")
         if pub_cert=="generate":
             if os.geteuid()!=0 and 10001 not in os.getgroups() and os.getegid()!=10001:
                 raise SetupError("生成证书需管理员或 GID 10001 权限；请提供已有证书")
             pub_tls=str(a.config_dir/"public-tls")
         elif pub_cert=="existing":
-            pub_tls=ask("独立公网 TLS 绝对目录")
+            pub_tls=ask("已有公网 TLS 绝对目录（需含 fullchain.pem、key.pem、ca.pem）")
+            pub_path=Path(pub_tls).resolve()
+            if any(pub_path.is_relative_to(other) or other.is_relative_to(pub_path)
+                   for other in (Path(tls).resolve(),a.config_dir)):
+                raise SetupError("已有公网 TLS 目录不得与局域网 TLS 或新配置目录重叠")
+            doctor("已有公网 TLS 目录及证书核验",
+                   lambda: preflight.check_tls(Path(pub_tls),(pub_ip,),env()),
+                   "已有公网 TLS 目录无效或缺少可信证书文件（需含 fullchain.pem、key.pem、ca.pem 且权限为 GID 10001 可读）")
         else:
             raise SetupError("证书选项无效")
         public=(pub_origin,pub_port,pub_tls)
@@ -403,7 +453,8 @@ def main():
     print(f"本地已就绪 {len(ready)}/4，缺失 {len(missing)}/4")
     plan="全部已就绪（离线不拉取）" if not missing else f"将通过官方 Docker 按固定摘要拉取缺失的 {len(missing)}/4 个镜像"
     print("\n安装摘要")
-    print(f"模式：{'极速局域网' if quick else '高级自定义'}；项目：{a.project_name}")
+    mode_label={"quick":"极速局域网","dual":"双入口安装","advanced":"高级自定义"}[a.mode]
+    print(f"模式：{mode_label}；项目：{a.project_name}")
     print(f"局域网访问：{origin}；配置目录：{a.config_dir}；证书目录：{tls}")
     if enabled:
         print(f"容器内部网段：{net} / {egress}（容器自动隔离网段，已避开宿主机局域网，无需手动配置）")
