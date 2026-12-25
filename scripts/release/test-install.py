@@ -431,6 +431,7 @@ class InstallContract(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 doc = json.loads(r.stdout)
                 app = doc["services"]["app"]
+                self.assertEqual(app["stop_grace_period"],"1m5s")
                 pr = {k: (v or {}).get("gw_priority", 0) for k, v in app["networks"].items()}
                 self.assertEqual(pr, {"private": 0, "loopback_edge": 0} if disabled else
                                  {"private": -1, "loopback_edge": 0, "source_egress": 100})

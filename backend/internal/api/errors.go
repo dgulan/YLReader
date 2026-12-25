@@ -87,6 +87,18 @@ func messageForCode(code string) string {
 		return "permission denied"
 	case "not_found":
 		return "resource not found"
+	case "session_account_changed":
+		return "session account changed"
+	case "invalid_current_password":
+		return "invalid current password"
+	case "account_rename_unavailable":
+		return "account rename unavailable"
+	case "account_conflict":
+		return "account conflict"
+	case "service_unavailable":
+		return "service unavailable"
+	case "method_not_allowed":
+		return "method not allowed"
 	case "conflict":
 		return "resource conflict"
 	case "source_disabled":
