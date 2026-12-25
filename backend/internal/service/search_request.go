@@ -25,7 +25,31 @@ type searchRequest struct {
 	header                     http.Header
 }
 
-var searchOptionsStart = regexp.MustCompile(`,\s*\{`)
+// findSearchOptionsStart recognizes only an options delimiter outside templates.
+func findSearchOptionsStart(raw string) int {
+	for i := 0; i < len(raw); i++ {
+		if strings.HasPrefix(raw[i:], "{{") {
+			end := strings.Index(raw[i+2:], "}}")
+			if end < 0 {
+				return -1
+			}
+			i += end + 3
+			continue
+		}
+		if raw[i] != ',' {
+			continue
+		}
+		j := i + 1
+		for j < len(raw) && strings.ContainsRune(" \t\r\n\f", rune(raw[j])) {
+			j++
+		}
+		if j < len(raw) && raw[j] == '{' && (j+1 == len(raw) || raw[j+1] != '{') {
+			return i
+		}
+	}
+	return -1
+}
+
 var searchJSStart = regexp.MustCompile(`(?i)<js>|@js:`)
 var searchJSEnd = regexp.MustCompile(`(?i)</js>`)
 
@@ -136,12 +160,12 @@ func parseSearchRequestMode(raw, keyword string, page int, appendDefaults bool) 
 // Only parse a serialized options object at the boundary where its origin is
 // known. Callers must not concatenate author source and evaluated data.
 func searchRequestParts(raw string) (string, map[string]json.RawMessage, error) {
-	loc := searchOptionsStart.FindStringIndex(raw)
-	if loc == nil {
+	loc := findSearchOptionsStart(raw)
+	if loc < 0 {
 		return strings.TrimSpace(raw), nil, nil
 	}
-	options, err := decodeSearchOptions(raw[loc[0]+1:])
-	return strings.TrimSpace(raw[:loc[0]]), options, err
+	options, err := decodeSearchOptions(raw[loc+1:])
+	return strings.TrimSpace(raw[:loc]), options, err
 }
 
 func decodeSearchOptions(raw string) (map[string]json.RawMessage, error) {
@@ -324,8 +348,8 @@ func (s *SearchService) buildSearchRequest(ctx context.Context, base, raw, keywo
 		return searchRequest{}, requestOptionError()
 	}
 	marker := searchJSStart.FindStringIndex(raw)
-	options := searchOptionsStart.FindStringIndex(raw)
-	if marker == nil || (options != nil && options[0] < marker[0]) {
+	options := findSearchOptionsStart(raw)
+	if marker == nil || (options >= 0 && options < marker[0]) {
 		return parseSearchRequest(raw, keyword, page)
 	}
 	prefix, script := raw[:marker[0]], raw[marker[1]:]
@@ -337,8 +361,8 @@ func (s *SearchService) buildSearchRequest(ctx context.Context, base, raw, keywo
 		}
 		suffix := strings.TrimSpace(script[end[1]:])
 		if suffix != "" {
-			start := searchOptionsStart.FindStringIndex(suffix)
-			if start == nil || start[0] != 0 {
+			start := findSearchOptionsStart(suffix)
+			if start != 0 {
 				return searchRequest{}, requestOptionError()
 			}
 			var err error

@@ -722,25 +722,43 @@ func applyRuleList(rules []*repository.ReplaceRule, content string) (string, []u
 	return content, applied
 }
 
-// applySourceReplaceRegex 应用书源级 replaceRegex；支持 "pattern##replacement" 形式，
-// 缺省 replacement 时按空串（整段删除）处理。
+// applySourceReplaceRegex supports the standard Legado ## prefix and
+// ordered newline-separated clauses, as well as the historical bare pattern.
 func applySourceReplaceRegex(content, rule string) string {
-	pattern, replacement := rule, ""
-	if idx := strings.Index(rule, "##"); idx >= 0 {
-		pattern, replacement = rule[:idx], rule[idx+2:]
+	const maxClauses = 32
+	clauses := []string{rule}
+	prefixed := strings.HasPrefix(rule, "##")
+	if prefixed {
+		clauses = strings.SplitN(rule, "\n", maxClauses+1)
+		if len(clauses) > maxClauses {
+			return content
+		}
 	}
-	if len(pattern) == 0 || len(pattern) > maxReplacePatternBytes || len(replacement) > maxReplaceReplacementBytes {
-		return content
+	for _, clause := range clauses {
+		if prefixed {
+			if !strings.HasPrefix(clause, "##") {
+				continue
+			}
+			clause = strings.TrimSuffix(clause[2:], "\r")
+		}
+		pattern, replacement, hasReplacement := strings.Cut(clause, "##")
+		firstOnly := hasReplacement && strings.HasSuffix(replacement, "###")
+		if firstOnly {
+			replacement = strings.TrimSuffix(replacement, "###")
+		}
+		if len(pattern) == 0 || len(pattern) > maxReplacePatternBytes || len(replacement) > maxReplaceReplacementBytes {
+			continue
+		}
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			continue
+		}
+		next, matched, capped := replacebudget.Apply(re, content, replacement, maxReplacedContentBytes, firstOnly)
+		if !capped && matched {
+			content = next
+		}
 	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return content
-	}
-	next, matched, capped := replaceBounded(re, content, replacement, maxReplacedContentBytes)
-	if capped || !matched {
-		return content
-	}
-	return next
+	return content
 }
 
 func replaceBounded(re *regexp.Regexp, src, repl string, maxBytes int) (string, bool, bool) {

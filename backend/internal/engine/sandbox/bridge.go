@@ -34,6 +34,11 @@ func installBridge(rt *goja.Runtime, ec *execCtx) {
 		if value, ok := ec.sourceVars[key]; ok {
 			return rt.ToValue(value)
 		}
+		if !strings.HasPrefix(key, "__yl_reader_") {
+			if value, ok := ec.vars[key]; ok && value != nil {
+				return rt.ToValue(value)
+			}
+		}
 		if strings.HasPrefix(key, "http://") || strings.HasPrefix(key, "https://") {
 			return ec.doHTTP(rt, http.MethodGet, key, nil)
 		}
@@ -135,6 +140,7 @@ func installBridge(rt *goja.Runtime, ec *execCtx) {
 
 // doHTTP 通过 HTTPClient 出网，ctx 透传保证超时瞬间取消阻塞 I/O。
 func (ec *execCtx) doHTTP(rt *goja.Runtime, method, url string, body []byte) goja.Value {
+	ec.lastErr = nil
 	if ec.client == nil {
 		ec.lastErr = fmt.Errorf("%w: no HTTP client configured", ErrRuleExecution)
 		panic(rt.NewGoError(ec.lastErr))

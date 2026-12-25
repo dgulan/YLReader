@@ -446,10 +446,7 @@ func (f *Fetcher) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= f.cfg.MaxRedirects {
 		return fmt.Errorf("%w: more than %d redirects", ErrRedirectTooMany, f.cfg.MaxRedirects)
 	}
-	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
-		return fmt.Errorf("fetcher: unsupported redirect scheme %q", req.URL.Scheme)
-	}
-	if err := validateTargetScope(req.URL); err != nil {
+	if err := validateTarget(req.URL); err != nil {
 		return err
 	}
 	if !redirectMetadataAllowed(req.URL, via) {
@@ -498,12 +495,11 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 		return nil, fmt.Errorf("fetcher: no addresses resolved for %q", host)
 	}
 
-	var errs []error
+	var dialErrs []error
 	attempted := 0
 	blockReason := ""
 	for _, ip := range ips {
 		if IsBlockedIP(ip) {
-			errs = append(errs, fmt.Errorf("%w: %s", ErrSSRFBlocked, ip))
 			reason := ssrfBlockReason(ip)
 			switch {
 			case blockReason == "":
@@ -519,7 +515,7 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 		if err == nil {
 			return conn, nil
 		}
-		errs = append(errs, err)
+		dialErrs = append(dialErrs, err)
 	}
 	if attempted == 0 {
 		return nil, &blockedRequestError{
@@ -527,7 +523,7 @@ func dialContext(ctx context.Context, network, addr string, cfg *Config) (net.Co
 			reason: blockReason,
 		}
 	}
-	return nil, fmt.Errorf("fetcher: dial %q: %w", host, errors.Join(errs...))
+	return nil, fmt.Errorf("fetcher: dial %q: %w", host, errors.Join(dialErrs...))
 }
 
 // ssrfBlockReason labels an already-denied address without changing the policy.

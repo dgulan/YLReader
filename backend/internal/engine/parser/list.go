@@ -356,10 +356,17 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 	}
 
 	mode, _ := detectFieldMode(rule)
+	lower := asciiLower(rule)
+	inlineJS := strings.Contains(lower, "<js>") || strings.Contains(lower, "@js:")
 	if mode != ModeJS {
 		// 使用与标准管线一致的模板分类，避免 /novel/{{$.id}} 在
 		// NodeJSON 上尚未回填就被当作跨类型 XPath 拒绝。
 		classified := sourceRule{raw: rule}
+		if inlineJS {
+			if segments := splitSourceRule(rule); len(segments) > 0 {
+				classified = segments[0]
+			}
+		}
 		if err := e.initRule(&classified); err != nil {
 			return "", err
 		}
@@ -409,7 +416,7 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 
 	// （3）CSS 显式 @getter：提前提取并返回，避免 @href 被当作选择器。
 	// 仅对「非 @ 前缀、非模板、非 @put/@get」的默认模式规则生效。
-	if mode == ModeDefault && !strings.HasPrefix(rule, "@") && !strings.Contains(rule, "{{") &&
+	if mode == ModeDefault && !inlineJS && !strings.HasPrefix(rule, "@") && !strings.Contains(rule, "{{") &&
 		!strings.Contains(rule, "@put:") && !strings.Contains(rule, "@get:") &&
 		!strings.Contains(rule, "||") && !strings.Contains(rule, "&&") && !strings.Contains(rule, "%%") {
 		body, repl, replacement, first := splitReplace(rule)

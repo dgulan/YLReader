@@ -62,18 +62,20 @@ func (e *Engine) GetVariable(k string) string {
 }
 
 // sourceRule 是一条解析后的规则段落。
+type putEntry struct{ key, rule string }
+
 type sourceRule struct {
 	raw          string // 原始段落（调试用）
 	mode         Mode
 	rule         string // 去除 @put 后的规则体（仍含 ##、{{}}、@get、$n）
-	put          map[string]string
+	put          []putEntry
 	literal      bool   // $n 回填触发的 Regex：结果已是字面量，不再做正则匹配
 	traceMode    string // StepTrace.Mode 字符串（对齐 DebugStep.mode 枚举）
 	fromTemplate bool   // literal 由 {{...}} 触发（traceMode 标为 template）
 }
 
 var (
-	putPattern    = regexp.MustCompile(`(?i)@put:\{([^}]+?)\}`)
+	putPattern    = regexp.MustCompile(`(?i)@put:\{`)
 	getPattern    = regexp.MustCompile(`(?i)@get:\{([^}]+?)\}`)
 	tmplPattern   = regexp.MustCompile(`\{\{([\s\S]*?)\}\}`)
 	dollarPattern = regexp.MustCompile(`\$\d{1,2}`)
@@ -127,12 +129,16 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 	result := []string{source}
 	for i := range rules {
 		sr := &rules[i]
-		for k, v := range sr.put {
-			values, err := e.evalList(ctx, v, source, rec, false, nil)
+		putSource := source
+		if len(result) > 0 {
+			putSource = result[0]
+		}
+		for _, entry := range sr.put {
+			values, err := e.evalList(ctx, entry.rule, putSource, rec, false, nil)
 			if err != nil {
 				return nil, err
 			}
-			e.SetVariable(k, html.UnescapeString(strings.Join(values, "\n")))
+			e.SetVariable(entry.key, html.UnescapeString(strings.Join(values, "\n")))
 		}
 		input := ""
 		if len(result) > 0 {
@@ -140,7 +146,10 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 		}
 
 		start := time.Now()
-		body, repl, replacement, first := splitReplace(sr.rule)
+		body, repl, replacement, first := sr.rule, "", "", false
+		if sr.mode != ModeJS {
+			body, repl, replacement, first = splitReplace(sr.rule)
+		}
 		// JavaScript uses fixed author code and bound values, not rule makeup.
 		if sr.mode != ModeJS {
 			var err error
@@ -186,23 +195,37 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 func (e *Engine) initRule(sr *sourceRule) error {
 	explicitCSS := false
 	main := sr.raw
-	sr.put = map[string]string{}
+	sr.put = nil
 	if sr.mode == ModeJS {
 		// splitSourceRule 已把 <js>...</js> / @js:... 段落标记为 ModeJS，
 		// 这里保留，避免 detectMode 把它们误判为 CSS。
 		sr.rule = sr.raw
 	} else {
-		main = takeLeadingPuts(main, sr.put)
+		main = takeLeadingPuts(main, &sr.put)
 		explicitCSS = hasCSSPrefix(main)
 		sr.mode, sr.rule = detectMode(main)
 	}
-	for _, m := range putPattern.FindAllStringSubmatch(sr.rule, -1) {
-		sr.rule = strings.Replace(sr.rule, m[0], "", 1)
-		for _, kv := range strings.Split(m[1], ",") {
-			kv = strings.TrimSpace(kv)
-			if i := strings.Index(kv, ":"); i > 0 {
-				sr.put[strings.Trim(strings.TrimSpace(kv[:i]), `"`)] = strings.Trim(strings.TrimSpace(kv[i+1:]), `"`)
+	if sr.mode != ModeJS {
+		// Embedded puts use the same balanced assignment parser as leading
+		// puts, preserving order even when a child value contains @get:{...}.
+		var cleaned strings.Builder
+		last := 0
+		for _, loc := range putPattern.FindAllStringIndex(sr.rule, -1) {
+			if loc[0] < last {
+				continue
 			}
+			end, _ := putBlockEnd(sr.rule[loc[1]:])
+			if end <= 0 {
+				continue
+			}
+			end += loc[1] + 1
+			takeLeadingPuts(sr.rule[loc[0]:end], &sr.put)
+			cleaned.WriteString(sr.rule[last:loc[0]])
+			last = end
+		}
+		if last > 0 {
+			cleaned.WriteString(sr.rule[last:])
+			sr.rule = cleaned.String()
 		}
 	}
 	sr.rule = strings.TrimSpace(sr.rule)
@@ -234,7 +257,7 @@ func (e *Engine) initRule(sr *sourceRule) error {
 // follows. Selector lists otherwise belong to the existing value.
 var putAssignment = regexp.MustCompile("^[[:space:]]*(\"(?:[^\"\\\\]|\\\\.)*\"|[\\p{L}\\p{N}_$.-]+)[[:space:]]*:")
 
-func takeLeadingPuts(rule string, vars map[string]string) string {
+func takeLeadingPuts(rule string, vars *[]putEntry) string {
 	const prefix = "@put:{"
 	for len(rule) >= len(prefix) && strings.EqualFold(rule[:len(prefix)], prefix) {
 		body := rule[len(prefix):]
@@ -251,9 +274,9 @@ func takeLeadingPuts(rule string, vars map[string]string) string {
 			}
 			entry := body[start:next]
 			if key := putAssignment.FindStringSubmatchIndex(entry); key != nil {
-				vars[putValue(entry[key[2]:key[3]])] = putValue(entry[key[1]:])
+				*vars = append(*vars, putEntry{putValue(entry[key[2]:key[3]]), putValue(entry[key[1]:])})
 			} else if key, value, ok := strings.Cut(entry, ":"); ok && strings.TrimSpace(key) != "" {
-				vars[putValue(key)] = putValue(value)
+				*vars = append(*vars, putEntry{putValue(key), putValue(value)})
 			}
 			start = next + 1
 		}
