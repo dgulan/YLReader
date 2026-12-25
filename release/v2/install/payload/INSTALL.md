@@ -1,8 +1,8 @@
-# YLReader v2.0.0-rc.6 · 安装向导（Linux/amd64）
+# YLReader v2.0.0-rc.7 · 安装向导（Linux/amd64）
 
-**非 latest Pre-release / NOT_GA_READY。** App/Worker 由 RC6-BUILD-01 冻结 OCI 直接晋升，PG 16.16 与 Valkey 8.1.13 固定；本版真实新装尚未运行，不是覆盖升级包。RC.1–RC.5 原资产不变。
+**非 latest Pre-release / NOT_GA_READY。** App/Worker 由 RC7-BUILD-01 冻结 OCI 直接晋升，PG 16.16 与 Valkey 8.1.13 固定；本版真实新装、LXC 升级/回退尚未正式验收；同代轻量升级限定见末节，不能覆盖安装。RC.1–RC.6 原资产不变。
 
-## 1. 全新安装：可信单文件引导（RC.6 基准上的本地候选）
+## 1. 全新安装：可信单文件引导（RC.7）
 
 准备 Linux/amd64、Python 3、Bash、OpenSSL、iproute2 和可信管理员 Docker 权限（root 或自行 sudo -i）。默认书源出网要求 Docker Engine ≥ 28.0（Daemon API ≥ 1.48）、Compose ≥ 2.33.1；关闭出网至少 Engine ≥ 25.0（API ≥ 1.44）及能够实际渲染探活字段的 Compose v2 或更新版本。仍必须通过实际 healthcheck.start_interval 与 gw_priority 渲染核验。旧 NAS/Docker 不合格时明确拒绝，不自动升级或降低门禁。
 
@@ -17,7 +17,7 @@ sha256sum -c SHA256SUMS
 python3 -B ylreader-install.py
 ```
 
-引导器要求同目录唯一 ZIP，不会自动按版本号选择；混放时使用 `--archive <精确文件名>`，校验清单仍须与该 ZIP 及所有侧件完全匹配。默认解包目录 /opt/ylreader-v2-install 支持新建或安全续跑：重新执行 `python3 -B ylreader-install.py` 时，仅复用当前用户所有的 0700 目录，20 项成员（含内层清单）名称、字节、权限完全一致且无链接；空目录、不同版本、额外文件或权限漂移均拒绝，不覆盖、不清理。支持 `--from <资产目录>`、`--install-dir <绝对路径>`、`--project-name`、`--config-dir` 和 `--mode quick|dual|advanced`。不依赖 unzip。取消时不会创建私有配置、拉取镜像或启动容器。已有私有配置或同名项目仍拒绝覆盖；续跑仅复用解包目录，不是升级或恢复已有实例。
+引导器要求同目录唯一 ZIP，不会自动按版本号选择；混放时使用 `--archive <精确文件名>`，校验清单仍须与该 ZIP 及所有侧件完全匹配。默认解包目录 /opt/ylreader-v2-install 支持新建或安全续跑：重新执行 `python3 -B ylreader-install.py` 时，仅复用当前用户所有的 0700 目录，21 项成员（含内层清单）名称、字节、权限完全一致且无链接；空目录、不同版本、额外文件或权限漂移均拒绝，不覆盖、不清理。支持 `--from <资产目录>`、`--install-dir <绝对路径>`、`--project-name`、`--config-dir` 和 `--mode quick|dual|advanced`。不依赖 unzip。取消时不会创建私有配置、拉取镜像或启动容器。已有私有配置或同名项目仍拒绝覆盖；续跑仅复用解包目录，不是升级或恢复已有实例。
 
 向导默认选极速局域网：仅一个合格 LAN IPv4 时自动选中；多地址明确编号。端口 18443 空闲时采用，否则明确推荐并让用户确认其他端口；两段不冲突 RFC1918 网段自动计算。默认 LAN-only、App 专用出网开启、生成 LAN 私有 CA 与 IP SAN 证书（需管理员或 GID 10001）；模式 2 双入口安装（dual）同样自动分配 LAN 端口和容器隔离网段，自动生成 LAN CA；仅询问公网 IPv4 HTTPS 地址、转发目标端口（默认 19443）与公网 TLS 选项（默认 generate）。模式 3 高级自定义（advanced）保留端口、已有证书及手工子网配置，仅明确选择自定义网段 y/yes 后才询问子网。默认不再询问书源开关；特殊离线场景在可信解包校验后直接运行 setup.py 时显式加 --source-mode disabled（三档模式均支持）。六组独立秘密写入私有 0600 .env，不回显。最终摘要列出配置、证书、网段和缺失镜像；仅明确输入 y/yes（不区分大小写）才执行，n/no 取消；空回车或无效输入重问，连续三次未确认或 EOF 安全取消；默认值明确标注 [默认：xxx]，必填项与公网 IPv4 HTTPS 地址最多温和重问三次。四固定摘要镜像已就绪则离线不拉取，仅经确认拉缺失项，实时显示公开固定镜像下载进度，其余步骤不回显私密输出。安装仍委托既有预检、PG、迁移、最小 ACL、Valkey/双 Worker、App 及状态检查。私有地址不是 ACL；核对防火墙与 Docker 直连策略，不修改路由器或自动信任 CA。
 
@@ -47,7 +47,7 @@ python3 -B setup.py --archive /opt/ylreader-v2-download/<精确ZIP文件名> --c
 PROJECT=ylreader-v2
 CONFIG=/opt/ylreader-v2-config/.env
 INSTALL_DIR=/opt/ylreader-v2-install
-ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-rc.6-linux-amd64-install.zip
+ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-rc.7-linux-amd64-install.zip
 SHA='替换为独立核验的64位ZIP摘要'
 python3 preflight.py --project-name "$PROJECT" --env-file "$CONFIG" --archive "$ZIP" --sha256 "$SHA" --check-loaded
 YLREADER_INSTALL_SHA256="$SHA" bash install-fresh.sh "$PROJECT" "$CONFIG" "$ZIP"
@@ -70,7 +70,7 @@ bash maintain.sh "$PROJECT" "$CONFIG" start-app
 bash maintain.sh "$PROJECT" "$CONFIG" recreate-app
 ```
 
-**RC.6 只读状态自检**（仅供包含新 maintain.sh 且校验匹配的对应安装包使用；公开 RC.5 原包仍使用 status）：
+**RC.7 只读状态自检**（仅供包含新 maintain.sh 且校验匹配的对应安装包使用；公开 RC.5 原包仍使用 status）：
 
 ```bash
 bash maintain.sh "$PROJECT" "$CONFIG" diagnose
@@ -78,7 +78,7 @@ bash maintain.sh "$PROJECT" "$CONFIG" diagnose
 
 自检复用 status 前置门禁，显示已验证的 Compose 链、服务健康、重启次数、OOM/退出状态以及当前项目受管卷名称；不打印配置秘密或业务日志，不修改服务或卷。
 
-此入口验证安装时 Compose 链与 App 配置哈希，不重复迁移、不拉取/构建、不重建 PG、Valkey、Worker。不能用来改变网络模式或升级旧版。候选新增整栈启停（只适用于含对应脚本且通过校验的新版安装包，不修改已发布 RC.6）：
+此入口验证安装时 Compose 链与 App 配置哈希，不重复迁移、不拉取/构建、不重建 PG、Valkey、Worker。不能用来改变网络模式或升级旧版。RC.7 支持整栈启停（只适用于含对应脚本且通过校验的新版安装包，不修改已发布 RC.6）：
 
 ```bash
 # 先停写并排空在途任务；需要时选择一条
@@ -90,7 +90,7 @@ stop 停止 App、双 Worker、Valkey、PG，保留容器/六具名卷；start �
 
 ## 3. 已有实例的升级、备份和恢复
 
-**RC.6 更新 App 与 Worker，未取得任意旧版通用原地升级资格。** 不要在已安装的实例直接覆盖本 ZIP、配置或镜像引用。公开 RC.2、私有 fix、旧 F6/COVER 现场的实际配置链与 RC.6 安装包可能不同，不能拿 `install-fresh.sh` 直接覆盖。没有经 RC.6 验收的一键原地升级；既有实例采用保留旧项目的配对备份及独立恢复路径：
+**RC.7 提供限定同代轻量升级与回退入口（离线合同通过，真实 LXC NOT_RUN，详见末节），不是任意旧版通用原地升级。** 不要直接覆盖本 ZIP、配置或镜像引用。公开 RC.2、私有 fix、旧 F6/COVER 现场的实际配置链可能不同，不能拿 `install-fresh.sh` 直接覆盖。对于不符合轻量升级门禁的实例，采用保留旧项目的配对备份及独立恢复路径：
 
 **备份/迁出前四步核对（速查，详见下列步骤及 BACKUP-RECOVERY.md）**：
 
@@ -104,7 +104,7 @@ stop 停止 App、双 Worker、Valkey、PG，保留容器/六具名卷；start �
 3. 按该文档的恢复步骤建立新项目、新配置、新网络、新目标 PG/Valkey/Worker 与独立书库，迁移目标但**不要启动 App 或执行 seed 初始化**。新配置可使用本包 `compose-chain.sh` 的持久模式选择；不能直接运行会启动 App 的 `install-fresh.sh` 作为恢复入口。从版本匹配的维护环境执行 `/backup v2-restore`，以明确目标 DB UUID、独立书库身份和 Valkey run_id 完成恢复；恢复环境的最小权限、密钥挂载、容量和依赖必须先核定。保持目标不对公网开放。
 4. 独立核验数据、对象摘要、用户名/密码、书架、进度、书签、合法搜索以及 HTTPS 就绪，确认目标非 pending 后才能切换入口。保持原项目/配置/卷及独立备份不动。若恢复、账号、数据或网络异常，保持目标隔离、继续原服务；回执不明不自动重试，不直接切换旧卷。新写入后旧切面不能视为无损回退。
 
-这是沿用已经存在的 Format 2 版本化备份/恢复和迁移原则，不是 RC.6 已取得所有旧版/现场原地升级资格；实际旧版切换仍须逐实例独立验证。历史 App-only 工具只针对其明确合格的版本及 Compose 链，不拿来改变安装网络。V1/Format 1 不直接兼容。
+这是沿用已经存在的 Format 2 版本化备份/恢复和迁移原则，不是 RC.7 已取得所有旧版/现场原地升级资格；实际旧版切换仍须逐实例独立验证。历史 App-only 工具只针对其明确合格的版本及 Compose 链，不拿来改变安装网络。V1/Format 1 不直接兼容。
 
 ## 4. 卸载：默认保留全部数据
 
@@ -120,9 +120,11 @@ bash maintain.sh "$PROJECT" "$CONFIG" uninstall --confirm-uninstall
 
 ## 5. 资格边界
 
-RC.6 为非 latest Pre-release，真实新版新装、LXC、iPhone/Safari、真实书源、WAN 与升级仍 NOT_RUN；本候选新增整栈维护及公网 CA 仅离线合成验证；以下为 RC.5 历史证据：真实 LAN 向导新装12秒，真实 Chrome 桌面及模拟375px 八项 UX、账号隔离、阅读、App 停启重建的精确进度和书签限定通过。RC.5 当时 App 与 Worker 公开摘要等价验证通过，PG/Valkey 固定，既有网络隔离和数据恢复合同保留。稳态探活15s、启动期2s；同 VM 有界空闲采样 CPU 6.89%→1.30%（降约81.2%），平均内存136.88 MiB，OOM=0。真实手机/Safari、本轮真实书源和现场 Worker 崩溃/断电未测。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。
+RC.7 为非 latest Pre-release，真实新版新装、LXC 升级/回退、真实 iPhone 弱网/Safari、真实书源、WAN 仍 NOT_RUN；整栈维护、公网 CA 及轻量升级/回退通过离线合同验证；以下为 RC.5 历史证据：真实 LAN 向导新装12秒，真实 Chrome 桌面及模拟375px 八项 UX、账号隔离、阅读、App 停启重建的精确进度和书签限定通过。RC.5 当时 App 与 Worker 公开摘要等价验证通过，PG/Valkey 固定，既有网络隔离和数据恢复合同保留。稳态探活15s、启动期2s；同 VM 有界空闲采样 CPU 6.89%→1.30%（降约81.2%），平均内存136.88 MiB，OOM=0。真实手机/Safari、本轮真实书源和现场 Worker 崩溃/断电未测。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。
 
 ## 轻量同代原地升级与回退
+
+本入口为 RC.7 预发行功能，离线合成合同验证通过；真实 RC.6 → RC.7 LXC 升级与回退尚未正式验收。
 
 仅用于同代补丁版本（固定 App/Worker 摘要），现有 PostgreSQL、Valkey、Compose 链及数据库 Schema 必须兼容。先确认有可用的 Format 2 数据备份；PG/Valkey 摘要、Compose 网络合同或 Schema 变化时请改走 [BACKUP-RECOVERY.md](BACKUP-RECOVERY.md) 的独立备份恢复流程。
 
