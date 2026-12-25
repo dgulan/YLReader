@@ -19,3 +19,30 @@ RC.2 为非 latest 的预发行版。状态描述仅覆盖相应制品及证据�
 | 勘误 · AUD-DOCS-PROJECT-01 | 公开 RC.2 预检与部署固定项目名 `ylreader-v2-rc2`，不验证其他名称。 | 已占用、冲突或归属不明即停止；变更项目名需要另行验收。 |
 
 历史运维和隔离实验的未决记录仍保留，不增加冻结缺陷、补丁或验收计数。现行状态 `NOT_GA_READY`。
+
+
+## RC.8 集中修复收口（源码基准，尚未发布）
+
+七批 YLB-001–044 共 44 项缺陷均已完成源码修复、对应自动化红绿验证、独立审计及主干合并（P0 4 项 / P1 12 项 / P2 28 项）。其中包括导入与备份可靠性、任务回收、阅读器会话、书源规则引擎、并发安全、缓存/UI 和安装运维。历史正式统计仍为 **64/60/322/139/406**，不将本轮编号混入历史计数；当前仍为 **NOT_GA_READY**。这是源码与隔离验证结论，不代表 RC.8 制品已发布或真机/现场已验收。
+
+## RC.7 → RC.8 升级边界（方案 1）
+
+RC.8 源码为 App 新增 `stop_grace_period: 65s`，旧、新 Compose 链的逐字节一致门禁保持不变。已部署 RC.7 实例**不能**直接使用 RC.8 的轻量 `--upgrade` 跨过此差异；正式 RC.8 制品完成资格验证后，应先按对应版本的 BACKUP-RECOVERY.md 完成 Format 2 备份及独立空目标恢复（测试环境也可全新安装），核验数据与访问后才切换。不覆盖旧配置、不删除旧卷、不引入永久旧 Compose 白名单。自 RC.8 起，后续同代补丁仅在 Compose、PG/Valkey、固定摘要、Schema、原项目及备份等既有门禁全部满足时，支持 `python3 -B ylreader-install.py --upgrade` 免参入口；真实升级与回退仍须实测。
+
+## 历史审计留存待办（DEFERRED_RECORDED）
+
+| 编号 | 保留风险及边界 |
+|---|---|
+| YLB-H01 | parser 的 list/parser/regex 求值重复调用 regexp.Compile，尚无有界缓存；压测证明瓶颈前暂缓。 |
+| YLB-H02 / AUD-COVER-MIXED-01 | 同域冷封面和搜索共享域名限流存在争用；YLB-036 已消除热盘缓存排队，冷争用仍保留现有限流与隔离，不扩大并发。 |
+| YLB-H03 / AUD-B2-XPATH-01 | 相对 XPath、部分表格片段和复杂 JS 模板组合、DES/3DES 加解密的兼容边界；仅凭合法可复现夹具另议，不放宽安全合同。 |
+| YLB-H04 | 普通 LocalFS 拷贝落盘后未对父目录 fsync；灾备安全驱动已有独立实现，不能推断普通路径已具备相同断电资格。 |
+| YLB-H05 | Unix socket 超长路径缺少启动配置期前置报错；固定容器内 /ipc/worker.sock 不触发。 |
+| YLB-H06 | 接近 32 MiB 的书源 JSON 仍在前端主线程同步 JSON.parse；书架卡片未展示 override_count 标记。 |
+
+## 存量独立观察与发布前验证
+
+- 批次 5 额外探索：TestTOCStateReorderPreservesReferencesAndCache 与 TestTOCStateDefaultAndAppendVersions 在 v2_001_initial.sql 的 trg_books_version（带 WHEN 过滤触发器）下，与 v1 docs/schema.sql 预期有既有差异；原未改动基线同条件复现，legacy 12/12 通过。单独登记并评估测试预期，不作为本轮新增回归或已修复项。
+- 保留真实 iPhone/Mobile Safari（BFCache、多标签、导出 Blob URL、PWA、弱网阅读）、正式 RC.8 冻结制品新装、Format 2 备份/恢复（含只读 v2-library-check）、适用升级/回退及 SOAK 门禁。真实公网、广泛移动设备与现场资格不得由仿真或历史回执代替。
+- Wave-43/Wave-48 及外部 CF 历史归档核对另行留存；现有浅克隆外的历史不可假定已验证，不重新编号或提高已接受统计。LEAN-04（v1 备份代码与相关 CI 联动）不属于本轮。
+- LEAN-03 仅移除无活跃引用的历史过程文件、外部大样本和废弃工具。原件与证据仍在本次清理的直接父提交 `640d6b962b855b9c4fd8a78339eaca710b81cb34` / Git 历史中，可按原路径以 git show/单文件提取查阅，不改写历史或已发布资产。外部样本从工作树移除后两个既有样本测试按原逻辑 SKIP；若需要复验原 40/44 静态语法评估，可在独立闭网临时工作区从已验证父提交取回两份原样本，不把静态评估称为真实书源抓取通过。仍由受保护入口引用的 Playwright 套件和核心设计文档链接链保留，后续如需移除先处理调用链。
