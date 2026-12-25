@@ -375,6 +375,18 @@ class SetupTest(unittest.TestCase):
                 setup.run_step("fixture step",["ignored"])
         self.assertNotIn(secret,out.getvalue())
         self.assertIn("退出码 1",out.getvalue())
+        self.assertNotIn("http-proxy.conf",out.getvalue())
+
+    def test_public_pull_failure_adds_safe_proxy_hint_only(self):
+        ref = json.loads((ROOT.parent/"locks/image-identities.json").read_text())["images"]["app"]["ref"]
+        cmd = setup.DOCKER + ["pull", "--platform", "linux/amd64", ref]
+        with contextlib.redirect_stdout(out := io.StringIO()), contextlib.redirect_stderr(out), patch.object(setup.subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout=b"SyntheticOnlySecret123", stderr=b"SyntheticOnlySecret123")) as run:
+            with self.assertRaises(setup.SetupError): setup.run_step("拉取固定镜像 app", cmd, stream=True)
+        self.assertIn("退出码 1", out.getvalue())
+        self.assertIn("http-proxy.conf", out.getvalue())
+        self.assertIn("安全续跑已校验目录", out.getvalue())
+        self.assertNotIn("SyntheticOnlySecret123", out.getvalue())
+        self.assertFalse(run.call_args.kwargs["capture_output"])
 
     def test_real_openssl_lan_ca_and_leaf(self):
         # Real OpenSSL, synthetic TLS only. GID assignment needs target administrator;

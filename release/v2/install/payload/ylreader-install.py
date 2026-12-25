@@ -101,19 +101,33 @@ def launch(a, self_path):
             and read_regular(self_path) == sides["ylreader-install.py"], "外层校验失败：ZIP、引导器或侧件不匹配")
     destination = a.install_dir
     require(destination.is_absolute() and destination == destination.resolve() and
-            not destination.exists() and not destination.is_symlink() and destination.parent.is_dir() and
+            not destination.is_symlink() and destination.parent.is_dir() and
             not destination.is_relative_to(directory) and
-            not any((p/".git").exists() for p in destination.parents), "安装目录必须为下载目录和 Git 工作树之外的全新绝对路径")
+            not any((p/".git").exists() for p in destination.parents), "安装目录必须为下载目录和 Git 工作树之外的真实绝对路径")
     data = validated_members(raw, sides)
     print("SHA256SUMS 须独立核对官方来源；引导器不能为自身提供信任背书。", flush=True)
-    destination.mkdir(mode=0o700)
+    existing = destination.exists()
+    if not existing:
+        destination.mkdir(mode=0o700)
+        for name,(content,mode) in data.items():
+            target=destination/name
+            with target.open("xb") as stream:
+                stream.write(content)
+            target.chmod(mode)
+    # Reuse only a private, caller-owned extraction. No file is repaired or overwritten;
+    # hard-linked files may have a writable alias outside the private directory.
+    st = destination.lstat()
+    require(stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700 and
+            st.st_uid == os.geteuid(), "安装目录必须是当前用户所有的 0700 普通目录")
+    require(set(p.name for p in destination.iterdir()) == set(data), "解包目录成员不完全一致；禁止覆盖或清理")
     for name,(content,mode) in data.items():
         target=destination/name
-        with target.open("xb") as stream:
-            stream.write(content)
-        target.chmod(mode)
-    require(set(p.name for p in destination.iterdir()) == set(data) and
-            all(read_regular(destination/n) == v[0] for n,v in data.items()), "解包后成员校验失败")
+        st=target.lstat()
+        require(stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == mode and
+                st.st_uid == os.geteuid() and st.st_nlink == 1 and read_regular(target) == content,
+                "解包目录成员内容、权限或类型不一致；禁止覆盖或清理")
+    if existing:
+        print("检测到同版本已核验解包目录，直接续跑安装向导（不覆写已有文件）。", flush=True)
     cmd=[sys.executable,"-B",str(destination/"setup.py"),"--archive",str(archive),"--checksums",str(checksum)]
     for flag,value in (("--project-name",a.project_name),("--config-dir",a.config_dir),("--mode",a.mode)):
         if value is not None:

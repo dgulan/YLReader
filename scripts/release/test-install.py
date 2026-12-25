@@ -3,6 +3,7 @@
 import argparse
 import base64
 import copy
+import contextlib
 import hashlib
 import importlib.util
 import io
@@ -135,6 +136,64 @@ class LauncherContract(unittest.TestCase):
                 run.assert_not_called()
         self.args.install_dir=pathlib.Path("relative")
         with self.assertRaises(ValueError): self.invoke()
+
+    def existing_snapshot(self):
+        # Ignore atime (reading may update it), capture bytes/modes and inode/mtime.
+        entries = [self.target, *sorted(self.target.iterdir())] if self.target.is_dir() else [self.target]
+        snapshot = {}
+        for path in entries:
+            st = path.lstat()
+            content = os.readlink(path) if path.is_symlink() else path.read_bytes() if stat.S_ISREG(st.st_mode) else None
+            snapshot[path.name] = (st.st_ino, st.st_mode, st.st_mtime_ns, content)
+        return snapshot
+
+    def test_launcher_reuses_exact_private_extraction_without_writes(self):
+        with patch.object(self.launcher.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(self.invoke(), 0)
+            first = self.existing_snapshot()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(self.invoke(), 0)
+            self.assertIn("检测到同版本已核验解包目录", out.getvalue())
+            self.assertEqual(self.existing_snapshot(), first)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+
+    def test_launcher_refuses_every_existing_directory_drift_without_writes(self):
+        for kind in ("extra", "missing", "changed-byte", "file-mode", "dir-mode", "symlink", "hardlink", "nonregular", "different-version"):
+            with self.subTest(kind=kind):
+                self.target = self.base / ("target-" + kind)
+                self.args.install_dir = self.target
+                self.build()
+                with patch.object(self.launcher.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
+                    self.assertEqual(self.invoke(), 0)
+                path = self.target / "setup.py"
+                if kind == "extra": (self.target / "unrelated").write_bytes(b"keep")
+                elif kind == "missing": path.unlink()
+                elif kind == "changed-byte": path.write_bytes(b"Synthetic setup")
+                elif kind == "file-mode": (self.target / "install-fresh.sh").chmod(0o644)
+                elif kind == "dir-mode": self.target.chmod(0o755)
+                elif kind == "symlink":
+                    path.unlink(); path.symlink_to(self.download / "ylreader-install.py")
+                elif kind == "hardlink":
+                    other = self.base / "external-copy"; other.write_bytes(path.read_bytes()); other.chmod(0o644)
+                    path.unlink(); os.link(other, path)
+                elif kind == "nonregular": path.unlink(); path.mkdir()
+                elif kind == "different-version":
+                    old = self.files["setup.py"]; self.files["setup.py"] = b"another verified version"; self.build(); self.files["setup.py"] = old
+                before = self.existing_snapshot()
+                with patch.object(self.launcher.subprocess, "run") as run:
+                    with self.assertRaises((ValueError, OSError)):
+                        self.invoke()
+                    run.assert_not_called()
+                self.assertEqual(self.existing_snapshot(), before)
+        self.target = self.base / "target-file"; self.args.install_dir = self.target
+        self.target.write_bytes(b"unrelated file"); before = self.existing_snapshot()
+        with patch.object(self.launcher.subprocess, "run") as run:
+            with self.assertRaises((ValueError, OSError)): self.invoke()
+            run.assert_not_called()
+        self.assertEqual(self.existing_snapshot(), before)
+
 
 class InstallContract(unittest.TestCase):
     @classmethod

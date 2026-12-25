@@ -90,6 +90,8 @@ def run_step(label, command, extra_env=None, stream=False):
     # Never echo subprocess output containing private .env or Compose data.
     if result.returncode:
         print(f"✗ {label}失败（退出码 {result.returncode}）；请核对 INSTALL.md，不要覆盖或删除已有配置。", file=sys.stderr)
+        if stream:
+            print("提示：若因网络超时导致镜像拉取失败，可检查网络或为 Docker 配置 systemd 代理（http-proxy.conf）后重试；重新运行安装引导器可安全续跑已校验目录。", file=sys.stderr)
         raise SetupError("安装步骤失败，请按上方阶段名称定位问题")
 
 
