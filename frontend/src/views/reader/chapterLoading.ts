@@ -9,6 +9,7 @@ export interface ChapterRequest {
   readonly index: number
   readonly signal: AbortSignal
   readonly refresh?: boolean
+  readonly preferCache?: boolean
 }
 interface ChapterIO {
   fetch: (book: string, index: number, signal: AbortSignal, refresh?: boolean) => Promise<Model<'ChapterContent'>>
@@ -18,9 +19,14 @@ interface ChapterIO {
 }
 export async function loadChapter(request: ChapterRequest, io: ChapterIO) {
   // Destructure before awaiting even if a caller passes a reactive object.
-  const { owner, bookId, context, index, signal, refresh } = request
+  const { owner, bookId, context, index, signal, refresh, preferCache } = request
   const check = readingCacheValidity(owner, bookId, signal)
   check()
+  if (!refresh && preferCache) {
+    const cached = await io.read(owner, bookId, index, context).catch(() => undefined)
+    check()
+    if (cached) return { result: cached, cached: true }
+  }
   let result: Model<'ChapterContent'>
   try { result = await io.fetch(bookId, index, signal, refresh) }
   catch (error) {

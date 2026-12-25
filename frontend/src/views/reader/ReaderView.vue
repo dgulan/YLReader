@@ -4,7 +4,7 @@ import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { api } from '@/api/reader'
 import { getSession, getSessionGeneration, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
-import { db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache } from '@/db/chapters'
+import { db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache, readingCacheValidity } from '@/db/chapters'
 import { useReaderDeviceAppearance } from '@/stores/readerDeviceAppearance'
 import ReaderFontPicker from './ReaderFontPicker.vue'
 import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
@@ -579,15 +579,30 @@ async function changeAppearance(action: () => void) {
   finally { restoring.value = false }
   void flush()
 }
+async function boundDeadline<T>(signal: AbortSignal, ms: number, run: (signal: AbortSignal) => Promise<T>) {
+  signal.throwIfAborted()
+  try {
+    return await withDeadline(async deadline => {
+      const combined = AbortSignal.any([signal, deadline])
+      try { const value = await run(combined); combined.throwIfAborted(); return value }
+      catch (error) { signal.throwIfAborted(); deadline.throwIfAborted(); throw error }
+    }, ms)
+  } catch (error) { signal.throwIfAborted(); throw error }
+}
 function fetchChapter(request: ChapterRequest) {
-  return loadChapter(request, { fetch: api.content, read: getChapter, write: putChapter,
+  const check = readingCacheValidity(request.owner, request.bookId, request.signal)
+  return loadChapter(request, { fetch: async (id, index, signal, refresh) => {
+    const cached = !refresh && (offline.value || await getChapter(request.owner, id, index, request.context).then(Boolean, () => false))
+    check()
+    return boundDeadline(signal, cached ? 6_000 : 15_000, sig => api.content(id, index, sig, refresh))
+  }, read: getChapter, write: putChapter,
     cacheError: () => { saveError.value = '章节缓存不可用，离线阅读暂不可用' },
   })
 }
-async function openChapter(i: number, at = 0, options: { refresh?: boolean } = {}) {
+async function openChapter(i: number, at = 0, options: { refresh?: boolean; preferCache?: boolean } = {}) {
   if (!book.value) return false
   controller.abort(); controller = new AbortController(); const signal = controller.signal, serial = ++generation
-  const request = { owner, bookId: bookId.value, context: chapterContext(book.value), index: i, signal, refresh: options.refresh }, total = book.value.total_chapters
+  const request = { owner, bookId: bookId.value, context: chapterContext(book.value), index: i, signal, refresh: options.refresh, preferCache: options.preferCache }, total = book.value.total_chapters
   const current = () => !signal.aborted && serial === generation
   loading.value = true; restoring.value = true; error.value = ''; failedChapter = undefined
   try {
@@ -658,26 +673,30 @@ async function boot(refresh = false) {
   recoveryDraft.value = undefined; recoveryTrusted.value = false
   try {
     check()
-    await Promise.all([config.initialize(owner), fontAppearance.ready()])
+    // Cloud settings retain their own synchronization lifecycle, without blocking a cached book.
+    void config.initialize(owner)
+    const key = bookKey(owner, requestedBook)
+    const [local, cachedBook] = await Promise.all([
+      db.positions.get(key).catch(() => { throw new Error('本机缓存不可用') }),
+      db.books.get(key).catch(() => undefined),
+    ])
     check()
-    const local = await db.positions.get(bookKey(owner, requestedBook)).catch(() => {
-      throw new Error('本机缓存不可用')
-    })
-    check()
+    const deadline = local && cachedBook ? 6_000 : 15_000
     let liveTOC: Model<'ChapterList'> | undefined, liveBook: Model<'Book'> | undefined
     const bootstrap = await loadBookBootstrap(
       { owner, bookId: requestedBook, local, signal },
       {
-        fetchBook: async (id, sig) => { liveBook = await api.book(id, sig); return liveBook },
+        fetchBook: async (id, sig) => { liveBook = await boundDeadline(sig, deadline, request => api.book(id, request)); return liveBook },
         onBookLoaded: metadata => { check(); book.value = metadata },
-        fetchChapters: async (id, sig) => { liveTOC = await api.chapters(id, false, undefined, sig); return liveTOC },
-        fetchProgress: (id, sig) => api.progress(id, sig),
+        fetchChapters: async (id, sig) => { liveTOC = await boundDeadline(sig, deadline, request => api.chapters(id, false, undefined, request)); return liveTOC },
+        fetchProgress: (id, sig) => boundDeadline(sig, deadline, request => api.progress(id, request)),
         readCachedBook: (userId, id) => db.books.get(bookKey(userId, id)),
         writeCachedBook: entry => db.books.put(entry),
         chapterContext,
         bookKey,
       },
     )
+    await fontAppearance.ready()
     check()
     book.value = bootstrap.book; toc.value = bootstrap.toc; offline.value = bootstrap.offline
     liveDirectory.value = liveTOC === bootstrap.toc
@@ -698,10 +717,11 @@ async function boot(refresh = false) {
     const initialOffset = initialChapter !== restored.index ? 0 : restored.offset
     if (!await openChapter(initialChapter, initialOffset, {
       refresh: refresh && book.value.book_type === 'online',
+      preferCache: bootstrap.offline && !refresh,
     })) return
     check()
     if (!restored.dirty && !offline.value && current.char_offset === 0 && current.chapter_ratio > 0) {
-      const adjusted = await api.progress(requestedBook, signal)
+      const adjusted = await boundDeadline(signal, deadline, request => api.progress(requestedBook, request))
       check()
       if (adjusted.version !== confirmedBase.version) {
         const adjustedChapter = restoreReadableIndex(adjusted.chapter_index, bootstrap.book.total_chapters)
