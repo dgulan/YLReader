@@ -73,56 +73,46 @@ func cssSegment(root *goquery.Selection, seg string) []string {
 
 var (
 	trailingDotIndex     = regexp.MustCompile(`\.(-?\d+)$`)
-	trailingBracketIndex = regexp.MustCompile(`\[(-?\d+)\]$`)
-	exclusionSuffix      = regexp.MustCompile(`!(-?\d+)$`)
+	trailingBracketIndex = regexp.MustCompile(`\[([!+0-9:, \t-]+)\]$`)
+	exclusionSuffix      = regexp.MustCompile(`!([+-]?\d+(?::[+-]?\d+)*)$`)
 )
 
-// selectElements 应用 Legado 选择器简写与单索引，返回筛选后的 Selection。
-// 无索引时返回全部命中；索引越界返回空选择集。
+// selectElements preserves the legacy exclusion-before-index contract, and
+// supports closed, optionally reversed Legado ranges and discrete exclusions.
 func selectElements(root *goquery.Selection, selector string) *goquery.Selection {
-	selector = strings.TrimSpace(selector)
-	if selector == "" {
+	base := strings.TrimSpace(selector)
+	if base == "" {
 		return root
 	}
-	base := selector
-	var excluded *int
+	var excluded []int
 	stripExclusion := func() bool {
-		if m := exclusionSuffix.FindStringSubmatch(base); m != nil && !cssEscapedAt(base, len(base)-len(m[0])) {
-			n, err := strconv.Atoi(m[1])
-			if err != nil {
-				return false
+		if m := exclusionSuffix.FindStringSubmatch(base); m != nil && cssSuffixTopLevel(base, len(base)-len(m[0])) {
+			for _, token := range strings.Split(m[1], ":") {
+				n, err := strconv.Atoi(token)
+				if err != nil {
+					return false
+				}
+				excluded = append(excluded, n)
 			}
-			excluded = &n
 			base = base[:len(base)-len(m[0])]
 		}
 		return true
 	}
-	// Preserve the existing .M!N form and also accept !N.M / !N[M].
 	if !stripExclusion() {
 		return root.Slice(0, 0)
 	}
-	// `[*]` 在部分书源中表示「全部元素」，等价于无索引。
 	base = stripCSSWildcardSelectors(base)
-	var index *int
-	if m := trailingDotIndex.FindStringSubmatch(base); m != nil && !cssEscapedAt(base, len(base)-len(m[0])) {
-		n, err := strconv.Atoi(m[1])
-		if err != nil {
-			return root.Slice(0, 0)
-		}
-		index = &n
+	var spec string
+	if m := trailingDotIndex.FindStringSubmatch(base); m != nil && cssSuffixTopLevel(base, len(base)-len(m[0])) {
+		spec = m[1]
 		base = base[:len(base)-len(m[0])]
-	} else if m := trailingBracketIndex.FindStringSubmatch(base); m != nil {
-		n, err := strconv.Atoi(m[1])
-		if err != nil {
-			return root.Slice(0, 0)
-		}
-		index = &n
+	} else if m := trailingBracketIndex.FindStringSubmatch(base); m != nil && cssSuffixTopLevel(base, len(base)-len(m[0])) {
+		spec = m[1]
 		base = base[:len(base)-len(m[0])]
 	}
-	if excluded == nil && !stripExclusion() {
+	if len(excluded) == 0 && !stripExclusion() {
 		return root.Slice(0, 0)
 	}
-
 	base = strings.TrimSpace(base)
 	var sel *goquery.Selection
 	if base == "" {
@@ -130,34 +120,152 @@ func selectElements(root *goquery.Selection, selector string) *goquery.Selection
 	} else {
 		sel = findBySelector(root, base)
 	}
-	if excluded != nil {
-		n := *excluded
-		if n < 0 {
-			n += len(sel.Nodes)
+	if len(excluded) != 0 {
+		omit := make(map[int]bool, len(excluded))
+		for _, i := range excluded {
+			if i < 0 {
+				i += len(sel.Nodes)
+			}
+			if i >= 0 && i < len(sel.Nodes) {
+				omit[i] = true
+			}
 		}
-		// Slice creates the same selection stack entry as FilterFunction.
-		// Copy only node pointers and leave the original selection unmodified.
 		filtered := sel.Slice(0, 0)
-		if n >= 0 && n < len(sel.Nodes) {
-			filtered.Nodes = make([]*html.Node, 0, len(sel.Nodes)-1)
-			filtered.Nodes = append(filtered.Nodes, sel.Nodes[:n]...)
-			filtered.Nodes = append(filtered.Nodes, sel.Nodes[n+1:]...)
-		} else {
-			filtered.Nodes = append(make([]*html.Node, 0, len(sel.Nodes)), sel.Nodes...)
+		filtered.Nodes = make([]*html.Node, 0, len(sel.Nodes)-len(omit))
+		for i, node := range sel.Nodes {
+			if !omit[i] {
+				filtered.Nodes = append(filtered.Nodes, node)
+			}
 		}
 		sel = filtered
 	}
-	if index == nil {
+	if spec == "" {
 		return sel
 	}
-	idx := *index
-	if idx < 0 {
-		idx += len(sel.Nodes)
+	return cssSelectIndices(sel, spec)
+}
+
+// Only punctuation at top level can introduce an index suffix. Quoted
+// attribute values, escaped literals and selectors nested in CSS functions
+// keep their original spelling.
+func cssSuffixTopLevel(s string, end int) bool {
+	if cssEscapedAt(s, end) {
+		return false
 	}
-	if idx < 0 || idx >= len(sel.Nodes) {
-		return sel.Slice(0, 0)
+	var quote byte
+	brackets, parens := 0, 0
+	for i := 0; i < end; i++ {
+		c := s[i]
+		if c == '\\' {
+			i++
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '[':
+			brackets++
+		case ']':
+			brackets--
+		case '(':
+			if brackets == 0 {
+				parens++
+			}
+		case ')':
+			if brackets == 0 {
+				parens--
+			}
+		}
 	}
-	return sel.Eq(idx)
+	return quote == 0 && brackets == 0 && parens == 0
+}
+
+// Closed ranges may walk either direction; clamp the intersection before
+// iteration so even huge signed endpoints cannot cause unbounded work.
+func cssSelectIndices(sel *goquery.Selection, spec string) *goquery.Selection {
+	spec = strings.TrimSpace(spec)
+	exclude := strings.HasPrefix(spec, "!")
+	if exclude {
+		spec = strings.TrimSpace(spec[1:])
+	}
+	n := len(sel.Nodes)
+	picked := make(map[int]bool)
+	var order []int
+	add := func(i int) {
+		if i >= 0 && i < n && !picked[i] {
+			picked[i] = true
+			order = append(order, i)
+		}
+	}
+	parse := func(s string, otherwise int) (int, bool) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return otherwise, true
+		}
+		i, err := strconv.Atoi(s)
+		if err != nil {
+			return 0, false
+		}
+		if i < 0 {
+			i += n
+		}
+		return i, true
+	}
+	for _, part := range strings.Split(spec, ",") {
+		first, last, rangePart := strings.Cut(part, ":")
+		if !rangePart {
+			if strings.TrimSpace(first) == "" {
+				return sel.Slice(0, 0)
+			}
+			i, ok := parse(first, 0)
+			if !ok {
+				return sel.Slice(0, 0)
+			}
+			add(i)
+			continue
+		}
+		a, okA := parse(first, 0)
+		b, okB := parse(last, n-1)
+		if !okA || !okB {
+			return sel.Slice(0, 0)
+		}
+		// Omitted endpoints and positive-to-negative endpoints describe
+		// forward slices, not reversed ranges when the node list is short.
+		rawStart, _ := strconv.Atoi(strings.TrimSpace(first))
+		rawEnd, _ := strconv.Atoi(strings.TrimSpace(last))
+		forwardOnly := strings.TrimSpace(first) == "" || strings.TrimSpace(last) == "" ||
+			(rawStart >= 0 && rawEnd < 0)
+		if a <= b {
+			for i := max(a, 0); i <= min(b, n-1); i++ {
+				add(i)
+			}
+		} else if !forwardOnly {
+			for i := min(a, n-1); i >= max(b, 0); i-- {
+				add(i)
+			}
+		}
+	}
+	out := sel.Slice(0, 0)
+	if exclude {
+		out.Nodes = make([]*html.Node, 0, n-len(picked))
+		for i, node := range sel.Nodes {
+			if !picked[i] {
+				out.Nodes = append(out.Nodes, node)
+			}
+		}
+	} else {
+		out.Nodes = make([]*html.Node, 0, len(order))
+		for _, i := range order {
+			out.Nodes = append(out.Nodes, sel.Nodes[i])
+		}
+	}
+	return out
 }
 
 // cssEscapedAt distinguishes literal CSS punctuation from Legado suffix markers.
