@@ -274,7 +274,7 @@ func evalListNodesJSON(rule, content string) ([]RuleNode, error) {
 
 // evalListNodesRegex 用正则切分列表，每个匹配结果包装为 NodeText。
 func evalListNodesRegex(rule, content string) ([]RuleNode, error) {
-	re, err := regexp.Compile(rule)
+	re, err := compileCachedRegexp(rule)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRuleSyntax, err)
 	}

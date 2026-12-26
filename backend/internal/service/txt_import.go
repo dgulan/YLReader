@@ -158,20 +158,79 @@ func normalizeText(s string) string {
 }
 
 func normalizeImportedText(s string, collapseLayoutSpace bool) string {
-	s = normalizeTXTLineEndings(s)
-	lines := strings.Split(s, "\n")
-	for i, line := range lines {
-		if collapseLayoutSpace && strings.TrimSpace(line) == "" {
-			lines[i] = ""
-			continue
+	var out strings.Builder
+	start, pending := 0, 0
+	// Only line endings and trailing layout whitespace change. Delay writing
+	// newlines until the next nonempty line, capping the entire run at two.
+	writeLine := func(end int) {
+		line := strings.TrimRight(s[start:end], " \t\u3000")
+		if line == "" || collapseLayoutSpace && strings.TrimSpace(line) == "" {
+			return
 		}
-		lines[i] = strings.TrimRight(line, " \t\u3000")
+		if out.Cap() == 0 {
+			out.Grow(len(s))
+		}
+		if pending >= 1 {
+			out.WriteByte('\n')
+		}
+		if pending == 2 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(line)
+		pending = 0
 	}
-	s = strings.Join(lines, "\n")
-	for strings.Contains(s, "\n\n\n") {
-		s = strings.ReplaceAll(s, "\n\n\n", "\n\n")
+	for i := 0; i < len(s); {
+		newlines, width := 0, 1
+		switch s[i] {
+		case '\r':
+			newlines = 1
+			if i+1 < len(s) && s[i+1] == '\n' {
+				width = 2
+			}
+		case '\n':
+			newlines = 1
+		case 0xe2:
+			if i+2 < len(s) && s[i+1] == 0x80 {
+				switch s[i+2] {
+				case 0xa8:
+					newlines, width = 1, 3
+				case 0xa9:
+					newlines, width = 2, 3
+				}
+			}
+		}
+		if newlines > 0 {
+			writeLine(i)
+			pending = min(2, pending+newlines)
+			start = i + width
+		}
+		i += width
 	}
-	return strings.TrimSpace(s)
+	// A one-line text needs no builder or reallocation at all.
+	if start == 0 {
+		return strings.TrimSpace(s)
+	}
+	writeLine(len(s))
+	return strings.TrimSpace(out.String())
+}
+
+// Advance byte offsets on rune boundaries without allocating a whole []rune.
+func txtChunkEnd(s string, start int) int {
+	end := start
+	for n := 0; n < txtSingleChapterMaxRunes && end < len(s); n++ {
+		_, size := utf8.DecodeRuneInString(s[end:])
+		end += size
+	}
+	return end
+}
+
+// Decoded uploads are valid UTF-8; retain the old []rune conversion behavior
+// for direct parseTXTRaw callers supplying invalid bytes.
+func txtRuneContent(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	return strings.Map(func(r rune) rune { return r }, s)
 }
 
 type txtSplitPattern struct {
@@ -199,6 +258,7 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 		{"数字标题", reNumTitle},
 	}
 	bestIdx, bestCount := -1, 0
+	var bestLocs [][]int
 	for i, p := range patterns {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -207,53 +267,50 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 			// 数字标题仅作回退，避免正文编号盖过明确的分章。
 			continue
 		}
-		n := len(p.re.FindAllStringIndex(text, -1))
-		if n > bestCount {
-			bestIdx, bestCount = i, n
+		locs := p.re.FindAllStringIndex(text, -1)
+		if n := len(locs); n > bestCount {
+			bestIdx, bestCount, bestLocs = i, n, locs
 		}
 	}
 
 	if bestIdx < 0 || bestCount <= 1 {
-		runes := []rune(normalizeText(text))
-		if len(runes) <= txtSingleChapterMaxRunes {
+		normalized := normalizeText(text)
+		if utf8.RuneCountInString(normalized) <= txtSingleChapterMaxRunes {
 			warnings = append(warnings, "未识别到章节标题，整本作为单章")
 			title := strings.TrimSpace(bookTitle)
 			if title == "" {
 				title = "正文"
 			}
-			pb.Chapters = []parsedChapter{{Title: title, Content: string(runes)}}
+			pb.Chapters = []parsedChapter{{Title: title, Content: txtRuneContent(normalized)}}
 			return pb, warnings, nil
 		}
 		warnings = append(warnings, fmt.Sprintf("未识别到章节标题，按 %d 字符切块", txtSingleChapterMaxRunes))
-		for i := 0; i < len(runes); i += txtSingleChapterMaxRunes {
+		for i := 0; i < len(normalized); {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
 			if len(pb.Chapters) >= txtMaxChapters {
 				return nil, nil, fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
 			}
-			end := i + txtSingleChapterMaxRunes
-			if end > len(runes) {
-				end = len(runes)
-			}
+			end := txtChunkEnd(normalized, i)
 			pb.Chapters = append(pb.Chapters, parsedChapter{
 				Title:   fmt.Sprintf("第 %d 部分", len(pb.Chapters)+1),
-				Content: string(runes[i:end]),
+				Content: txtRuneContent(normalized[i:end]),
 			})
+			i = end
 		}
 		return pb, warnings, nil
 	}
 
 	re := patterns[bestIdx].re
-	locs := re.FindAllStringIndex(text, -1)
+	locs := bestLocs
 	if len(locs) > txtMaxChapters {
 		return nil, nil, fmt.Errorf("%w: txt chapter count %d exceeds %d limit", repository.ErrInvalidArgument, len(locs), txtMaxChapters)
 	}
 
 	splitWarned := false
 	appendChapter := func(title, content string, isVol bool) error {
-		runes := []rune(content)
-		if len(runes) <= txtSingleChapterMaxRunes {
+		if utf8.RuneCountInString(content) <= txtSingleChapterMaxRunes {
 			if len(pb.Chapters) >= txtMaxChapters {
 				return fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
 			}
@@ -268,14 +325,11 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 			warnings = append(warnings, fmt.Sprintf("部分超长章节超过 %d 字符，已自动分段", txtSingleChapterMaxRunes))
 			splitWarned = true
 		}
-		for part, pos := 1, 0; pos < len(runes); part, pos = part+1, pos+txtSingleChapterMaxRunes {
+		for part, pos := 1, 0; pos < len(content); part++ {
 			if len(pb.Chapters) >= txtMaxChapters {
 				return fmt.Errorf("%w: txt chapter count exceeds %d limit", repository.ErrInvalidArgument, txtMaxChapters)
 			}
-			chunkEnd := pos + txtSingleChapterMaxRunes
-			if chunkEnd > len(runes) {
-				chunkEnd = len(runes)
-			}
+			chunkEnd := txtChunkEnd(content, pos)
 			chunkTitle := title
 			if part > 1 {
 				chunkTitle = fmt.Sprintf("%s (%d)", title, part)
@@ -283,8 +337,9 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 			pb.Chapters = append(pb.Chapters, parsedChapter{
 				Title:    chunkTitle,
 				IsVolume: isVol && part == 1,
-				Content:  string(runes[pos:chunkEnd]),
+				Content:  txtRuneContent(content[pos:chunkEnd]),
 			})
+			pos = chunkEnd
 		}
 		return nil
 	}
