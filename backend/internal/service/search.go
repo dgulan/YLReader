@@ -137,7 +137,7 @@ func (s *SearchService) SearchProgress(ctx context.Context, userID uuid.UUID, ke
 	}
 	out.Failures = append(out.Failures, early...)
 
-	s.searchSources(ctx, userID, sources, keyword, page, pageSize, out, onGroup, onProbe)
+	s.searchPreparedSources(ctx, userID, sources, keyword, page, pageSize, out, onGroup, onProbe)
 	s.logSearchSummary(ctx, len(sources), out)
 	return out, nil
 }
@@ -171,7 +171,67 @@ func (s *SearchService) logSearchSummary(ctx context.Context, eligible int, out 
 		"timeouts", timeouts, "http_network_errors", upstream, "canceled", canceled, "failures", len(out.Failures), "examples", examples)
 }
 
+// A default-search eligibility check prepares rules once; explicit sources defer
+// decoding until their admitted, time-bounded probe (including invalid rules).
+type preparedSearchSource struct {
+	source   *repository.BookSource
+	rules    *searchRules
+	ruleTime time.Duration
+}
+
+func prepareSearchSource(src *repository.BookSource) preparedSearchSource {
+	start := time.Now()
+	rules := parseSearchRules(src.Rules)
+	return preparedSearchSource{source: src, rules: &rules, ruleTime: time.Since(start)}
+}
+
+func orderSearchSources(sources []preparedSearchSource) []preparedSearchSource {
+	ordered := append([]preparedSearchSource(nil), sources...)
+	tier := func(count int32) int {
+		if count <= 0 {
+			return 0
+		}
+		if count <= 2 {
+			return 1
+		}
+		return 2
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		a, b := ordered[i].source, ordered[j].source
+		at, bt := tier(a.FailureCount), tier(b.FailureCount)
+		if at != bt {
+			return at < bt
+		}
+		if at != 0 && a.FailureCount != b.FailureCount {
+			return a.FailureCount < b.FailureCount
+		}
+		if a.Weight != b.Weight {
+			return a.Weight > b.Weight
+		}
+		if (a.RespondTime > 0) != (b.RespondTime > 0) {
+			return a.RespondTime > 0
+		}
+		if a.RespondTime > 0 && a.RespondTime != b.RespondTime {
+			return a.RespondTime < b.RespondTime
+		}
+		if !a.UpdatedAt.Equal(b.UpdatedAt) {
+			return a.UpdatedAt.After(b.UpdatedAt)
+		}
+		return a.ID.String() < b.ID.String()
+	})
+	return ordered
+}
+
 func (s *SearchService) searchSources(ctx context.Context, userID uuid.UUID, sources []*repository.BookSource, keyword string, page, pageSize int, out *SearchOutcome, onGroup func(GroupResult), onProbe func(int)) {
+	prepared := make([]preparedSearchSource, len(sources))
+	for i, src := range sources {
+		prepared[i] = preparedSearchSource{source: src}
+	}
+	s.searchPreparedSources(ctx, userID, prepared, keyword, page, pageSize, out, onGroup, onProbe)
+}
+
+func (s *SearchService) searchPreparedSources(ctx context.Context, userID uuid.UUID, sources []preparedSearchSource, keyword string, page, pageSize int, out *SearchOutcome, onGroup func(GroupResult), onProbe func(int)) {
+	sources = orderSearchSources(sources)
 	type result struct {
 		group  GroupResult
 		err    error
@@ -192,7 +252,7 @@ func (s *SearchService) searchSources(ctx context.Context, userID uuid.UUID, sou
 		queuedAt = time.Now()
 	}
 	run := func(index int) (res result) {
-		src := sources[index]
+		src := sources[index].source
 		probeCtx := ctx
 		if s.diagnostics {
 			res.trace = &searchSourceTrace{Round: traceID, SourceSlot: index + 1, SourceKey: s.traceSourceKey(userID, src.ID)}
@@ -222,7 +282,7 @@ func (s *SearchService) searchSources(ctx context.Context, userID uuid.UUID, sou
 			res.trace.Started = true
 			defer func() { res.trace.ExecutionUS = time.Since(start).Microseconds() }()
 		}
-		items, err := s.searchOne(probeCtx, src, keyword, page, pageSize)
+		items, err := s.searchOneWithRules(probeCtx, sources[index], keyword, page, pageSize)
 		if err != nil {
 			res.err = err
 			return
@@ -277,7 +337,7 @@ dispatch:
 			for j := i; j < len(sources); j++ {
 				results[j].err = ctx.Err()
 				if s.diagnostics {
-					results[j].trace = &searchSourceTrace{Round: traceID, SourceSlot: j + 1, SourceKey: s.traceSourceKey(userID, sources[j].ID), QueueUS: time.Since(queuedAt).Microseconds()}
+					results[j].trace = &searchSourceTrace{Round: traceID, SourceSlot: j + 1, SourceKey: s.traceSourceKey(userID, sources[j].source.ID), QueueUS: time.Since(queuedAt).Microseconds()}
 				}
 			}
 			break dispatch
@@ -291,7 +351,7 @@ dispatch:
 			s.reportProbe(res.trace, res.err, len(res.group.Items))
 		}
 		if res.err != nil {
-			out.Failures = append(out.Failures, SearchFailure{SourceID: sources[i].ID, Err: res.err})
+			out.Failures = append(out.Failures, SearchFailure{SourceID: sources[i].source.ID, Err: res.err})
 		} else {
 			ranked = append(ranked, res)
 		}
@@ -331,14 +391,51 @@ func foldSearchText(s string) string {
 	return strings.ToLower(s)
 }
 
+// Keep displayed/raw fields unchanged; discard balanced outer book-title
+// marks only for title comparisons, never turn an empty title into a match.
+func unmarkSearchTitle(folded string) string {
+	if !strings.HasPrefix(folded, "《") || !strings.HasSuffix(folded, "》") {
+		return folded
+	}
+	// Count outer shells in a linear scan, including nested pairs. A close
+	// followed by another open at depth zero is not a single outer pair.
+	middle := folded
+	leading, trailing := 0, 0
+	for strings.HasPrefix(middle, "《") {
+		leading++
+		middle = strings.TrimSpace(strings.TrimPrefix(middle, "《"))
+	}
+	for strings.HasSuffix(middle, "》") {
+		trailing++
+		middle = strings.TrimSpace(strings.TrimSuffix(middle, "》"))
+	}
+	depth, pairs := leading, leading
+	for _, r := range middle {
+		if r == '《' {
+			depth++
+		} else if r == '》' {
+			depth--
+		}
+		pairs = min(pairs, depth)
+	}
+	if depth != trailing || pairs <= 0 || middle == "" {
+		return folded
+	}
+	for range pairs {
+		folded = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(folded, "《"), "》"))
+	}
+	return folded
+}
+
 func searchRelevance(item BookItem, foldedKeyword string) int {
-	title := foldSearchText(item.Name)
+	title := unmarkSearchTitle(foldSearchText(item.Name))
+	titleKeyword := unmarkSearchTitle(foldedKeyword)
 	switch {
-	case title == foldedKeyword:
+	case title == titleKeyword:
 		return 4
-	case strings.HasPrefix(title, foldedKeyword):
+	case strings.HasPrefix(title, titleKeyword):
 		return 3
-	case strings.Contains(title, foldedKeyword):
+	case strings.Contains(title, titleKeyword):
 		return 2
 	case strings.Contains(foldSearchText(item.Author), foldedKeyword):
 		return 1
@@ -348,17 +445,17 @@ func searchRelevance(item BookItem, foldedKeyword string) int {
 }
 
 // pickSources 解析参与搜索的书源：去重、容量防御、单次全查、内存三路分流。
-func (s *SearchService) pickSources(ctx context.Context, userID uuid.UUID, sourceIDs []uuid.UUID) ([]*repository.BookSource, []SearchFailure, error) {
+func (s *SearchService) pickSources(ctx context.Context, userID uuid.UUID, sourceIDs []uuid.UUID) ([]preparedSearchSource, []SearchFailure, error) {
 	if len(sourceIDs) == 0 {
 		list, err := s.sources.ListEnabledForSearch(ctx, s.pool, userID)
 		if err != nil {
 			return nil, nil, err
 		}
-		eligible := list[:0]
+		eligible := make([]preparedSearchSource, 0, len(list))
 		for _, src := range list {
-			rules := parseSearchRules(src.Rules)
-			if strings.TrimSpace(rules.SearchURL) != "" && strings.TrimSpace(rules.BookList) != "" {
-				eligible = append(eligible, src)
+			prepared := prepareSearchSource(src)
+			if strings.TrimSpace(prepared.rules.SearchURL) != "" && strings.TrimSpace(prepared.rules.BookList) != "" {
+				eligible = append(eligible, prepared)
 			}
 		}
 		return eligible, nil, nil
@@ -388,7 +485,7 @@ func (s *SearchService) pickSources(ctx context.Context, userID uuid.UUID, sourc
 	}
 
 	failures := make([]SearchFailure, 0, len(dedup))
-	ok := make([]*repository.BookSource, 0, len(dedup))
+	ok := make([]preparedSearchSource, 0, len(dedup))
 	for _, id := range dedup {
 		src, exists := found[id]
 		switch {
@@ -397,7 +494,7 @@ func (s *SearchService) pickSources(ctx context.Context, userID uuid.UUID, sourc
 		case !src.Enabled:
 			failures = append(failures, SearchFailure{SourceID: id, Err: ErrSourceDisabled})
 		default:
-			ok = append(ok, src)
+			ok = append(ok, preparedSearchSource{source: src})
 		}
 	}
 	return ok, failures, nil
@@ -405,6 +502,11 @@ func (s *SearchService) pickSources(ctx context.Context, userID uuid.UUID, sourc
 
 // searchOne 抓取并解析单个书源的搜索结果。
 func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSource, keyword string, page, pageSize int) ([]BookItem, error) {
+	return s.searchOneWithRules(ctx, preparedSearchSource{source: src}, keyword, page, pageSize)
+}
+
+func (s *SearchService) searchOneWithRules(ctx context.Context, prepared preparedSearchSource, keyword string, page, pageSize int) ([]BookItem, error) {
+	src := prepared.source
 	start := time.Now()
 	// 单源硬超时：慢源不得拖垮整体搜索预算（部分失败隔离）。
 	ctx, cancel := context.WithTimeout(ctx, searchSourceTimeout)
@@ -420,10 +522,15 @@ func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSourc
 	}
 	fail := func(err error) { timedSearchHealth(t, func() { s.health.RecordFailure(src.UserID, src.ID, err) }) }
 	ruleStart := time.Now()
-	rules := parseSearchRules(src.Rules)
+	var rules searchRules
+	if prepared.rules == nil {
+		rules = parseSearchRules(src.Rules)
+	} else {
+		rules = *prepared.rules
+	}
 	if rules.SearchURL == "" || rules.BookList == "" {
 		if t != nil {
-			t.RequestRuleUS = time.Since(ruleStart).Microseconds()
+			t.RequestRuleUS = (prepared.ruleTime + time.Since(ruleStart)).Microseconds()
 		}
 		err := fmt.Errorf("%w: source has no search rule", sandbox.ErrUnsupportedRule)
 		fail(err)
@@ -432,7 +539,7 @@ func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSourc
 
 	request, err := s.buildSearchRequest(ctx, src.BookSourceURL, rules.SearchURL, keyword, page)
 	if t != nil {
-		t.RequestRuleUS = time.Since(ruleStart).Microseconds()
+		t.RequestRuleUS = (prepared.ruleTime + time.Since(ruleStart)).Microseconds()
 	}
 	if err != nil {
 		fail(err)
@@ -477,7 +584,7 @@ func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSourc
 		// A fragment is client-side navigation, not a different HTTP document.
 		requestDocument, _, _ := strings.Cut(target, "#")
 		responseDocument, _, _ := strings.Cut(base, "#")
-		if item, ok := s.searchDetail(ctx, src.Rules, body, base, keyword, page, !sameContentDocument(requestDocument, responseDocument)); ok {
+		if item, ok := s.searchDetail(ctx, rules.detailFields, body, base, keyword, page, !sameContentDocument(requestDocument, responseDocument)); ok {
 			items, err = []BookItem{item}, nil
 		}
 	}
@@ -496,9 +603,8 @@ func (s *SearchService) searchOne(ctx context.Context, src *repository.BookSourc
 	return items, nil
 }
 
-func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, body, base, keyword string, page int, redirected bool) (BookItem, bool) {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || ValidateSourceURL(base) != nil {
+func (s *SearchService) searchDetail(ctx context.Context, fields map[string]json.RawMessage, body, base, keyword string, page int, redirected bool) (BookItem, bool) {
+	if ValidateSourceURL(base) != nil {
 		return BookItem{}, false
 	}
 	rule := func(field string) string {
@@ -533,7 +639,16 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 	// configured aliases used when loading a book's detail for the shelf.
 	coverRule := rule("coverUrl")
 	if coverRule == "" {
-		coverRule = parseBookInfoCoverRule(raw)
+		// Preserve the exact bookshelf cover-alias fallback order without
+		// decoding the same top-level source JSON again.
+		coverRule = firstNonEmpty(
+			nestedText(fields, "bookInfo", "coverUrl"),
+			nestedText(fields, "bookInfo", "coverURL"),
+			rawText(fields, "ruleBookInfoCoverUrl"),
+			rawText(fields, "ruleBookInfoCoverURL"),
+			nestedText(fields, "ruleBookInfo", "coverUrl"),
+			nestedText(fields, "ruleBookInfo", "coverURL"),
+		)
 	}
 	cover := firstCoverRuleURL(evalRule(coverRule), base)
 	if cover == nil {
@@ -551,6 +666,7 @@ func (s *SearchService) searchDetail(ctx context.Context, raw json.RawMessage, b
 
 type searchRules struct {
 	SearchURL, BookList, Name, Author, BookURL, TOCURL, CoverURL, Intro, Kind, LastChapter, WordCount string
+	detailFields                                                                                      map[string]json.RawMessage
 }
 
 // parseSearchRules 优先读取结构化 rules.search 对象，缺失时回退顶层扁平字段。
@@ -560,6 +676,15 @@ func parseSearchRules(raw json.RawMessage) searchRules {
 		return searchRules{}
 	}
 	var out searchRules
+	// Retain only detail fallback fields, not the full decoded source object.
+	for _, key := range []string{"bookInfo", "ruleBookInfo", "ruleBookInfoCoverUrl", "ruleBookInfoCoverURL", "ruleBookInfoIntro"} {
+		if value, ok := obj[key]; ok {
+			if out.detailFields == nil {
+				out.detailFields = make(map[string]json.RawMessage)
+			}
+			out.detailFields[key] = value
+		}
+	}
 	if nested, ok := obj["search"]; ok {
 		var m map[string]json.RawMessage
 		if json.Unmarshal(nested, &m) == nil {
