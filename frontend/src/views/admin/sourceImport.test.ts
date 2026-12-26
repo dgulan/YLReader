@@ -1,10 +1,10 @@
 import { effectScope, type EffectScope } from 'vue'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '@/api/reader'
-import { setSession, type Model } from '@/api/client'
+import { ApiError, setSession, type Model } from '@/api/client'
 import { useSourceImport } from './sourceImport'
 const scopes: EffectScope[] = []
-const report: Model<'ImportResult'> = { imported: 1, updated: 0, skipped: 0, failed: [], dry_run: true }
+const report: Model<'ImportResult'> = { imported: 1, updated: 0, skipped: 0, failed: [], dry_run: true, payload_sha256: 'a'.repeat(64) }
 function setup(confirm?: (report: Model<'ImportResult'>) => Promise<boolean>) { const scope = effectScope(); scopes.push(scope); return scope.run(() => useSourceImport(async () => undefined, confirm))! }
 beforeEach(() => setSession({ access_token: 'a', refresh_token: 'r', token_type: 'Bearer', expires_in: 900, user: { id: 'a', username: 'a', role: 'user', token_version: 1, created_at: '' } }))
 afterEach(() => { scopes.splice(0).forEach(scope => scope.stop()); setSession(null); vi.restoreAllMocks() })
@@ -44,7 +44,7 @@ it('previews and imports online book sources from URL via importSourcesFromUrl',
   await state.importUrl(false)
   expect(sendUrl.mock.calls).toEqual([
     ['https://example.com/sources.json', true, 'skip'],
-    ['https://example.com/sources.json', false, 'skip'],
+    ['https://example.com/sources.json', false, 'skip', { expected_payload_sha256: report.payload_sha256 }],
   ])
 })
 
@@ -62,7 +62,7 @@ it.each([true, false])('asks before importing duplicate online sources, decision
   expect(confirm).not.toHaveBeenCalled()
   await state.importUrl(false)
   expect(confirm).toHaveBeenCalledWith(conflict)
-  expect(send.mock.calls).toEqual([[url, true, 'skip'], [url, false, overwrite ? 'overwrite' : 'skip']])
+  expect(send.mock.calls).toEqual([[url, true, 'skip'], [url, false, overwrite ? 'overwrite' : 'skip', { expected_payload_sha256: report.payload_sha256, ...(overwrite ? { overwrite_urls: ['https://old.example/'] } : {}) }]])
   expect(state.result.value).toEqual(final)
 })
 
@@ -108,4 +108,38 @@ it('YLB-037 reset discards large private payload and invalidates late preview/fi
  let fileFinish!: (s:string)=>void
  const file=state.readFile({name:'stale.json',size:10,text:()=>new Promise(resolve=>{fileFinish=resolve})})
  state.reset();fileFinish('old text');await file;expect(state.text.value).toBe('');expect(state.fileLabel.value).toBe('')
+})
+
+it('A02 binds confirmed URL commit to exact preview digest and duplicate URLs', async () => {
+  const state = setup(async () => true), url = 'https://fixture.invalid/sources.json', digest = 'a'.repeat(64)
+  const preview = { ...report, skipped: 1, duplicate_count: 1, duplicates: [{ book_source_url: 'https://a.fixture.invalid', book_source_name: 'A' }], payload_sha256: digest }
+  const send = vi.spyOn(api, 'importSourcesFromUrl').mockResolvedValueOnce(preview).mockResolvedValueOnce(report)
+  state.sourceUrl.value = url
+  await state.importUrl(true); await state.importUrl(false)
+  expect(send.mock.calls[1]).toEqual([url, false, 'overwrite', { expected_payload_sha256: digest, overwrite_urls: ['https://a.fixture.invalid'] }])
+})
+
+it('A06 rejects an escaped JSON body above 32 MiB before sending', async () => {
+  const state = setup(), payload = JSON.stringify([{ bookSourceUrl: 'https://fixture.invalid', rule: '\\'.repeat(9 * 1024 * 1024) }])
+  expect(new TextEncoder().encode(payload).length).toBeLessThan(32 * 1024 * 1024)
+  expect(new TextEncoder().encode(JSON.stringify({ format:'legado_json', data:payload, dry_run:true, conflict_mode:'skip' })).length).toBeGreaterThan(32 * 1024 * 1024)
+  const send = vi.spyOn(api, 'importSources').mockResolvedValue(report)
+  state.text.value = payload
+  await state.importText(true)
+  expect(send).not.toHaveBeenCalled()
+  expect(state.error.value).toContain('32 MiB')
+  expect(state.dryRun.value).toBeUndefined()
+})
+
+it('A02 clears the preview and requires new confirmation on a changed remote payload', async () => {
+  const state = setup(), url = 'https://fixture.invalid/sources.json'
+  const send = vi.spyOn(api, 'importSourcesFromUrl').mockResolvedValueOnce(report)
+  send.mockRejectedValueOnce(new ApiError(409,'import_preview_changed',null))
+  state.sourceUrl.value = url
+  await state.importUrl(true); await state.importUrl(false)
+  expect(state.dryRun.value).toBeUndefined()
+  expect(state.canCommitUrl.value).toBe(false)
+  expect(state.error.value).toContain('重新预览')
+  await state.importUrl(false)
+  expect(send).toHaveBeenCalledTimes(2)
 })

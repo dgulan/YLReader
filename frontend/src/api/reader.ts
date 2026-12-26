@@ -1,5 +1,23 @@
 import { currentProfile, loginSession, request, requestJsonDocument, requestSearchStream, jsonBody, type Model } from './client'
 const id = encodeURIComponent
+
+const sourceRawUpdates = new WeakMap<object, { rules?: string; header?: string }>()
+export function preserveSourceUpdate(data: Model<'SourceUpdate'>, raw: { rules?: string; header?: string }) {
+  sourceRawUpdates.set(data, raw)
+  return data
+}
+function sourceUpdateBody(data: Model<'SourceUpdate'>): RequestInit {
+  const raw = sourceRawUpdates.get(data)
+  if (!raw) return jsonBody(data)
+  const metadata = JSON.stringify({ ...data, rules: undefined, header: undefined })
+  return { headers: { 'Content-Type': 'application/json' }, body: metadata.slice(0, -1) +
+    (raw.rules === undefined ? '' : ',"rules":' + raw.rules) +
+    (raw.header === undefined ? '' : ',"header":' + raw.header) + '}' }
+}
+export function sourceImportBody(data: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite') {
+  return JSON.stringify({ format: 'legado_json', data, dry_run, conflict_mode })
+}
+
 export const api = {
   replaceRules: () => request<Model<'ReplaceRule'>[]>('/replace-rules'),
   createReplaceRule: (data: Model<'ReplaceRuleCreate'>) => request<Model<'ReplaceRule'>>('/replace-rules', { method: 'POST', ...jsonBody(data) }),
@@ -17,10 +35,10 @@ export const api = {
   updateBook: (bookId: string, data: Model<'BookUpdate'>) => request<Model<'Book'>>(`/books/${id(bookId)}`, { method: 'PATCH', ...jsonBody(data) }),
   deleteBook: (bookId: string) => request<void>(`/books/${id(bookId)}`, { method: 'DELETE' }),
   importBook: (file: File) => request<Model<'BookImportResult'>>(`/books/import?filename=${id(file.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file }),
-  source: (sourceId: string, signal?: AbortSignal) => request<Model<'Source'>>(`/sources/${id(sourceId)}`, { signal }),
+  source: (sourceId: string, signal?: AbortSignal) => requestJsonDocument<Model<'Source'>>(`/sources/${id(sourceId)}`, { signal }),
   createSource: (data: Model<'SourceCreate'>) => request<Model<'Source'>>('/sources', { method: 'POST', ...jsonBody(data) }),
   exportSources: (ids?: string[]) => requestJsonDocument<Model<'Source'>[]>(`/sources/export${ids?.length ? `?ids=${ids.map(id).join(',')}` : ''}`),
-  updateSource: (sourceId: string, data: Model<'SourceUpdate'>) => request<Model<'Source'>>(`/sources/${id(sourceId)}`, { method: 'PUT', ...jsonBody(data) }),
+  updateSource: (sourceId: string, data: Model<'SourceUpdate'>) => request<Model<'Source'>>(`/sources/${id(sourceId)}`, { method: 'PUT', ...sourceUpdateBody(data) }),
   deleteSource: (sourceId: string) => request<void>(`/sources/${id(sourceId)}`, { method: 'DELETE' }),
   debugSource: (sourceId: string, data: Model<'DebugRequest'>) => request<Model<'DebugResult'>>(`/sources/${id(sourceId)}/debug`, { method: 'POST', ...jsonBody(data) }),
   mappings: (bookId: string, signal?: AbortSignal) => request<Model<'BookSourceMapping'>[]>(`/books/${id(bookId)}/mappings`, { signal }),
@@ -31,8 +49,8 @@ export const api = {
   switchSource: (bookId: string, data: Model<'SwitchSourceRequest'>, signal?: AbortSignal) => request<Model<'SwitchSourceResult'>>(`/books/${id(bookId)}/switch-source`, { method: 'POST', signal, ...jsonBody(data) }),
   sources: (page = 1, q = '', options?: { enabled?: boolean; signal?: AbortSignal }) =>
     request<Model<'SourcePage'>>(`/sources?page=${page}&page_size=100&q=${id(q)}${options?.enabled === undefined ? '' : '&enabled=' + options.enabled}`, { signal: options?.signal }),
-  importSources: (data: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite' = 'skip') => request<Model<'ImportResult'>>('/sources/import', { method: 'POST', ...jsonBody({ format: 'legado_json', data, dry_run, conflict_mode }) }),
-  importSourcesFromUrl: (url: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite' = 'skip') => request<Model<'ImportResult'>>('/sources/import-url', { method: 'POST', ...jsonBody({ url, dry_run, conflict_mode }) }),
+  importSources: (data: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite' = 'skip') => request<Model<'ImportResult'>>('/sources/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sourceImportBody(data, dry_run, conflict_mode) }),
+  importSourcesFromUrl: (url: string, dry_run: boolean, conflict_mode: 'skip' | 'overwrite' = 'skip', binding?: Pick<Model<'ImportURLRequest'>, 'expected_payload_sha256' | 'overwrite_urls'>) => request<Model<'ImportResult'>>('/sources/import-url', { method: 'POST', ...jsonBody({ url, dry_run, conflict_mode, ...binding }) }),
   search: (keyword: string, signal?: AbortSignal, onGroup?: (group: Model<'SearchGroup'>) => void, onProbe?: (searched: number) => void, sourceIds?: readonly string[]) => {
     const dedup = [...new Set((sourceIds ?? []).map(value => value.trim()).filter(Boolean))]
     if (dedup.length > 200) throw new RangeError('Too many explicit search sources')

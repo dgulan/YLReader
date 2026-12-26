@@ -224,3 +224,33 @@ it.each(['success', 'failure'])('CF-0376 isolates late cache %s after switching 
   await vi.waitFor(() => expect(root.querySelector('.reader-notice')?.textContent).toContain('已提交缓存任务'))
   expect(root.querySelector('#reader-settings')).toBeNull()
 })
+
+it('A08 loads raw unknown numeric lexemes and submits only modified rules or header', async () => {
+ const raw = JSON.stringify(source('a')).replace('"rules":{}','"rules":{"future":{"code":9007199254740993,"decimal":0.1234567890123456789}},"header":{"X-Future":9007199254740993}')
+ const calls: string[] = []
+ const network = vi.fn(async (_path: string | URL | Request, init?: RequestInit) => {
+   if (init?.method === 'PUT') calls.push(String(init.body))
+   return new Response(raw, {status:200,headers:{'Content-Type':'application/json'}})
+ })
+ vi.stubGlobal('fetch',network)
+ try {
+   const { root } = await mount(SourceEditorView,'/source/:sourceId','/source/a')
+   const rules=()=>root.querySelector<HTMLTextAreaElement>('[aria-label="解析规则 JSON"]')!
+   const header=()=>root.querySelector<HTMLTextAreaElement>('[aria-label="请求头 JSON"]')!
+   await vi.waitFor(()=>expect(rules().value).toContain('future'))
+   expect.soft(rules().value).toContain('9007199254740993')
+   expect.soft(header().value).toContain('9007199254740993')
+   enterText(root.querySelector<HTMLInputElement>('[aria-label="书源名称"]')!, 'Renamed fixture')
+   root.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))
+   await vi.waitFor(()=>expect(calls).toHaveLength(1))
+   expect.soft(JSON.parse(calls[0])).not.toHaveProperty('rules')
+   expect.soft(JSON.parse(calls[0])).not.toHaveProperty('header')
+   await vi.waitFor(()=>expect(root.textContent).toContain('书源已保存'))
+   enterText(rules(),'{"future":{"code":9007199254740993,"decimal":0.1234567890123456789},"edit":true}')
+   root.querySelector('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))
+   await vi.waitFor(()=>expect(calls).toHaveLength(2))
+   expect(calls[1]).toContain('9007199254740993')
+   expect(calls[1]).toContain('0.1234567890123456789')
+   expect(JSON.parse(calls[1])).not.toHaveProperty('header')
+ } finally { vi.unstubAllGlobals() }
+})
