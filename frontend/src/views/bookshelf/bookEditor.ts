@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, reactive, ref, watch, type Ref } from 'vue'
 import { api } from '@/api/reader'
 import { loadSourceChoices } from '@/api/sourceChoices'
-import { ApiError, errorText, getSession, sessionEvents, type Model } from '@/api/client'
+import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import { bookKey, clearBookCache, db } from '@/db/chapters'
 import { invalidateBookCover } from './coverCache'
 export interface BookDraft { name: string; author: string; status: Model<'Book'>['status']; intro: string }
@@ -12,22 +12,30 @@ export function bookPatch(draft: BookDraft, version: number): Model<'BookUpdate'
   return { version, name: draft.name.trim(), author: draft.author.trim(), status: draft.status, intro: draft.intro }
 }
 export function useBookEditor(bookId: Ref<string>) {
-  const owner = getSession()?.user.id ?? '', book = ref<Model<'Book'>>(), draft = reactive(empty()), busy = ref(false), error = ref(''), notice = ref(''), deleted = ref(false)
+  let owner = getSession()?.user.id ?? '', sessionGen = getSessionGeneration(), recoveryOwner = owner
+  const book = ref<Model<'Book'>>(), draft = reactive(empty()), busy = ref(false), error = ref(''), notice = ref(''), deleted = ref(false)
   const mappings = ref<Model<'BookSourceMapping'>[]>([]), sources = ref<Model<'Source'>[]>([])
   const activeSourceName = ref('')
   const mappingBusy = ref(false), mappingError = ref(''), mappingNotice = ref('')
   const baseline = ref(JSON.stringify(draft)), dirty = computed(() => JSON.stringify(draft) !== baseline.value)
   let generation = 0
-  const valid = (token: number) => Boolean(owner) && token === generation && getSession()?.user.id === owner
+  const valid = (token: number) => Boolean(owner) && token === generation && sessionGen === getSessionGeneration() && getSession()?.user.id === owner
   function reset() {
     generation++; book.value = undefined; Object.assign(draft, empty()); baseline.value = JSON.stringify(draft)
     busy.value = false; error.value = ''; notice.value = ''; deleted.value = false
     mappings.value = []; sources.value = []; activeSourceName.value = ''; mappingBusy.value = false; mappingError.value = ''; mappingNotice.value = ''
   }
-  function sessionChanged() { if (getSession()?.user.id !== owner) reset() }
+  function sessionChanged() {
+    const next = getSession()?.user.id ?? '', gen = getSessionGeneration()
+    if (next === owner && gen === sessionGen) return
+    const recovering = Boolean(next) && next === recoveryOwner
+    reset(); owner = next; sessionGen = gen
+    if (next && !recovering) recoveryOwner = ''
+    if (recovering && bookId.value) void load()
+  }
   sessionEvents.addEventListener('change', sessionChanged)
   watch(bookId, reset, { flush: 'sync' })
-  onScopeDispose(() => { sessionEvents.removeEventListener('change', sessionChanged); reset() })
+  onScopeDispose(() => { sessionEvents.removeEventListener('change', sessionChanged); reset(); owner = ''; recoveryOwner = '' })
   function apply(value: Model<'Book'>) { book.value = value; Object.assign(draft, { name: value.name, author: value.author || '', status: value.status, intro: value.intro || '' }); baseline.value = JSON.stringify(draft) }
   async function loadMappings(token: number, id: string, activeSource?: string | null) {
     mappingBusy.value = true; mappingError.value = ''; sources.value = []
@@ -51,6 +59,7 @@ export function useBookEditor(bookId: Ref<string>) {
   }
   async function load(refreshIntro = false) {
     if (!valid(generation) || busy.value) return
+    recoveryOwner = owner
     const token = generation, id = bookId.value; busy.value = true; error.value = ''; notice.value = ''
     try {
       const value = await api.book(id)
@@ -114,13 +123,13 @@ export function useBookEditor(bookId: Ref<string>) {
   }
   async function save() {
     if (!valid(generation) || busy.value || !book.value || deleted.value) return false
-    const token = generation, id = bookId.value; error.value = ''; notice.value = ''
+    const token = generation, id = bookId.value, operationOwner = owner; error.value = ''; notice.value = ''
     try {
       const patch = bookPatch(draft, book.value.version); busy.value = true
       const value = await api.updateBook(id, patch); if (!valid(token)) return false
-      invalidateBookCover(owner, id, value.custom_cover_url || value.cover_url || undefined, undefined, value.version)
+      invalidateBookCover(operationOwner, id, value.custom_cover_url || value.cover_url || undefined, undefined, value.version)
       apply({ ...value, progress: value.progress ?? book.value?.progress })
-      try { await db.transaction('rw', db.books, db.chapters, async () => { await db.books.delete(bookKey(owner, id)); await db.chapters.where('[owner+bookId]').equals([owner, id]).delete() }); if (valid(token)) notice.value = '书籍信息已保存，重新打开章节即可更新本机缓存' }
+      try { await db.transaction('rw', db.books, db.chapters, async () => { await db.books.delete(bookKey(operationOwner, id)); await db.chapters.where('[owner+bookId]').equals([operationOwner, id]).delete() }); if (valid(token)) notice.value = '书籍信息已保存，重新打开章节即可更新本机缓存' }
       catch { if (valid(token)) notice.value = '书籍信息已保存，但本机缓存更新失败，请联网重新打开章节' }
       if (!valid(token)) return false
       return true
@@ -129,13 +138,13 @@ export function useBookEditor(bookId: Ref<string>) {
   }
   async function remove() {
     if (!valid(generation) || busy.value || !book.value || deleted.value) return false
-    const token = generation, id = bookId.value; busy.value = true; error.value = ''; notice.value = ''
+    const token = generation, id = bookId.value, operationOwner = owner; busy.value = true; error.value = ''; notice.value = ''
     try {
       try { await api.deleteBook(id) } catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e }
-      invalidateBookCover(owner, id)
       if (!valid(token)) return false
+      invalidateBookCover(operationOwner, id)
       deleted.value = true
-      try { await clearBookCache(owner, id, { deletedBook: true }); if (valid(token)) notice.value = '书籍已删除' }
+      try { await clearBookCache(operationOwner, id, { deletedBook: true }); if (valid(token)) notice.value = '书籍已删除' }
       catch { if (valid(token)) notice.value = '书籍已从服务端删除，但本机缓存清理失败，请保持联网' }
       if (!valid(token)) return false
       return true

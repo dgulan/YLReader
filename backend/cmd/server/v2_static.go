@@ -46,7 +46,11 @@ func v2StaticHandler(root string, apiHandler http.Handler) (http.Handler, error)
 			http.NotFound(w, r)
 			return
 		}
+		trailingSPA := p != "/" && !strings.HasPrefix(p, "/assets/") && strings.HasSuffix(p, "/") && !strings.HasSuffix(p, "//")
 		name := strings.TrimPrefix(p, "/")
+		if trailingSPA {
+			name = strings.TrimSuffix(name, "/")
+		}
 		if name == "" {
 			name = "index.html"
 		}
@@ -55,12 +59,19 @@ func v2StaticHandler(root string, apiHandler http.Handler) (http.Handler, error)
 			return
 		}
 		entry, e := fs.Stat(files, name)
-		if e != nil || !entry.Mode().IsRegular() {
+		if trailingSPA || e != nil || !entry.Mode().IsRegular() {
 			if strings.HasPrefix(name, "assets/") || strings.Contains(filepath.Base(name), ".") {
 				http.NotFound(w, r)
 				return
 			}
 			name = "index.html"
+			if trailingSPA {
+				// ServeFileFS would redirect a file request whose URL ends in '/'.
+				// Preserve the SPA URL externally and normalize only the internal request.
+				r = r.Clone(r.Context())
+				r.URL.Path = strings.TrimSuffix(p, "/")
+				r.URL.RawPath = ""
+			}
 		}
 		if strings.HasPrefix(name, "assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

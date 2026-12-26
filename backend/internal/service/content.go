@@ -153,10 +153,18 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 		targetSourceID = o.SourceID
 		targetURL = o.ChapterURL
 		isOverridden = true
+	} else if oerr != nil && !errors.Is(oerr, repository.ErrNotFound) {
+		return nil, oerr
 	}
 
 	src, err := s.sources.Get(ctx, s.pool, userID, targetSourceID)
-	if err != nil || !src.Enabled {
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, fmt.Errorf("%w: content source unavailable", repository.ErrInvalidArgument)
+		}
+		return nil, err
+	}
+	if !src.Enabled {
 		return nil, fmt.Errorf("%w: content source unavailable", repository.ErrInvalidArgument)
 	}
 

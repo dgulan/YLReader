@@ -91,3 +91,21 @@ it.each([true, false])('asks before overwriting, decision %s', async overwrite =
     expect(state.result.value).toEqual(conflict)
   }
 })
+
+it('YLB-037 reset discards large private payload and invalidates late preview/file read',async()=>{
+ const state=setup(),raw=' '.repeat(600000)+'[{"header":"synthetic-old-private"}]'
+ const send=vi.spyOn(api,'importSources').mockResolvedValue(report)
+ await state.readFile({name:'old-private.json',size:raw.length,text:async()=>raw})
+ expect(state.fileLabel.value).toContain('old-private')
+ await state.importText(true);expect(state.canCommitText.value).toBe(true)
+ let finish!: (value:Model<'ImportResult'>)=>void
+ send.mockReturnValueOnce(new Promise(resolve=>{finish=resolve}))
+ const pending=state.importText(true)
+ state.reset();expect(state.busy.value).toBe(false)
+ expect(state.fileLabel.value).toBe('');expect(state.canCommitText.value).toBe(false)
+ finish(report);await pending;expect(state.dryRun.value).toBeUndefined()
+ await state.importText(false);expect(send).toHaveBeenCalledTimes(2)
+ let fileFinish!: (s:string)=>void
+ const file=state.readFile({name:'stale.json',size:10,text:()=>new Promise(resolve=>{fileFinish=resolve})})
+ state.reset();fileFinish('old text');await file;expect(state.text.value).toBe('');expect(state.fileLabel.value).toBe('')
+})

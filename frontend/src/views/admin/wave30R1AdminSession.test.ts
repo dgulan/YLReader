@@ -63,7 +63,7 @@ vi.mock('element-plus', async () => {
     ElSelect: wrap('select'),
     ElOption: wrap('option'),
     ElInputNumber: wrap('input'),
-    ElMessageBox: { confirm: vi.fn() },
+    ElMessageBox: { confirm: vi.fn(), close: vi.fn() },
   }
 })
 
@@ -277,4 +277,79 @@ describe('AUD-W30-02 AdminView session boundary, stale list cleanup, and loading
     await settle()
     expect(deleteSpy).not.toHaveBeenCalled()
   })
+})
+
+async function fillBatch6(label: string, value: string) {
+  const el = host.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+  expect(el).not.toBeNull(); el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); await nextTick()
+}
+it('YLB-037 clears old account import preview, private text, filter and create draft', async () => {
+  const read = vi.spyOn(api, 'sources').mockResolvedValue(pageOf([]))
+  vi.spyOn(api, 'importSources').mockResolvedValue({ imported: 1, updated: 0, skipped: 0, failed: [], dry_run: true })
+  await mountAdmin()
+  buttonByText('展开导入')!.click(); buttonByText('新建单个书源')!.click(); await nextTick()
+  await fillBatch6('书源 JSON','[{"header":"synthetic-old-secret"}]')
+  await fillBatch6('在线书源网址','https://old.fixture.invalid/sources')
+  await fillBatch6('新建书源名称','old-draft')
+  await fillBatch6('筛选书源','old-filter')
+  host.querySelector('form.source-filter')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))
+  await nextTick(); [...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='预检')!.click(); await settle()
+  expect(buttonByText('确认导入')?.disabled).toBe(false)
+  login('owner-b','s2'); await settle()
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="书源 JSON"]')?.value).toBe('')
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="筛选书源"]')?.value).toBe('')
+  expect(read.mock.calls.at(-1)?.[1]).toBe('')
+  expect(buttonByText('展开导入')).toBeDefined()
+  expect(buttonByText('确认导入')?.disabled).toBe(true)
+  buttonByText('新建单个书源')!.click(); await nextTick()
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="新建书源名称"]')?.value).toBe('')
+})
+it('YLB-037 ignores late create from prior session without clearing new draft', async () => {
+  vi.spyOn(api, 'sources').mockResolvedValue(pageOf([]))
+  const pending = deferred<Model<'Source'>>()
+  const create = vi.spyOn(api, 'createSource').mockReturnValue(pending.promise)
+  await mountAdmin(); buttonByText('新建单个书源')!.click(); await nextTick()
+  await fillBatch6('新建书源地址','https://a.fixture.invalid'); await fillBatch6('新建书源名称','old-draft')
+  host.querySelector<HTMLInputElement>('input[aria-label="新建书源名称"]')!.closest('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))
+  await vi.waitFor(()=>expect(create).toHaveBeenCalledTimes(1))
+  login('owner-b','s2'); await settle()
+  if(buttonByText('新建单个书源')){buttonByText('新建单个书源')!.click();await nextTick()}
+  await fillBatch6('新建书源名称','new-draft')
+  pending.resolve(makeSource('old','OLD PRIVATE SOURCE')); await settle()
+  expect(host.textContent).not.toContain('OLD PRIVATE SOURCE')
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="新建书源名称"]')?.value).toBe('new-draft')
+})
+it('YLB-037 holds download Blob URL until after Safari-compatible delay and ignores stale export', async () => {
+  vi.spyOn(api,'sources').mockResolvedValue(pageOf([]))
+  const stale=deferred<Model<'Source'>[]>()
+  vi.spyOn(api,'exportSources').mockResolvedValueOnce([makeSource('current','current')]).mockReturnValueOnce(stale.promise)
+  const RealURL=URL, revoke=vi.fn(), create=vi.fn(()=> 'blob:synth-export')
+  vi.stubGlobal('URL',class extends RealURL {static createObjectURL=create;static revokeObjectURL=revoke})
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  await mountAdmin()
+  buttonByText('导出 JSON')!.click()
+  await vi.waitFor(()=>expect(click).toHaveBeenCalledTimes(1))
+  expect(revoke).not.toHaveBeenCalled()
+  await vi.waitFor(()=>expect(revoke).toHaveBeenCalledWith('blob:synth-export'),{timeout:1800})
+  buttonByText('导出 JSON')!.click(); await nextTick()
+  login('owner-b','s2');await settle()
+  stale.resolve([makeSource('old','old private export')]);await settle()
+  expect(click).toHaveBeenCalledTimes(1);expect(create).toHaveBeenCalledTimes(1)
+})
+
+it('YLB-037 closes private duplicate-source confirmation on session change',async()=>{
+ vi.spyOn(api,'sources').mockResolvedValue(pageOf([]))
+ const report:Model<'ImportResult'>={ imported:0,updated:0,skipped:1,failed:[],dry_run:true,duplicate_count:1,duplicates:[{book_source_url:'https://old.fixture.invalid',book_source_name:'old private name'}] }
+ const imports=vi.spyOn(api,'importSources').mockResolvedValueOnce(report).mockResolvedValueOnce({...report,dry_run:false})
+ const confirmation=deferred<Awaited<ReturnType<typeof ElMessageBox.confirm>>>()
+ vi.mocked(ElMessageBox.confirm).mockReturnValueOnce(confirmation.promise);vi.mocked(ElMessageBox.close).mockClear()
+ await mountAdmin();buttonByText('展开导入')!.click();await nextTick()
+ await fillBatch6('书源 JSON','[{"bookSourceUrl":"https://old.fixture.invalid"}]')
+ ;[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='预检')!.click();await settle()
+ buttonByText('确认导入')!.click()
+ await vi.waitFor(()=>expect(ElMessageBox.confirm).toHaveBeenCalledWith(expect.stringContaining('old private name'),expect.anything(),expect.anything()))
+ login('owner-b','s2');await settle()
+ expect(ElMessageBox.close).toHaveBeenCalledTimes(1)
+ confirmation.resolve('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>);await settle()
+ expect(imports).toHaveBeenCalledTimes(2)
 })

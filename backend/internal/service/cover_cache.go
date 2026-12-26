@@ -327,6 +327,20 @@ func (c *coverCache) get(ctx context.Context, key string, fetch func(context.Con
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
+	if c.ctx.Err() != nil {
+		return nil, "", repository.ErrNotFound
+	}
+	// Authenticated hot disk reads do not compete with bounded network flights.
+	// FetchCover still validates the owner and current revision before returning.
+	if data, mime := c.read(key); data != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		if c.ctx.Err() != nil {
+			return nil, "", repository.ErrNotFound
+		}
+		return data, mime, nil
+	}
 	c.mu.Lock()
 	x, ok := c.flights[key]
 	if !ok {

@@ -382,7 +382,8 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 	if mode.binaryLimit == 0 {
 		detected, name, certain := charset.DetermineEncoding(raw, ct)
 		if !certain && !htmlCharsetDeclared(raw, detected) {
-			switch strings.ToLower(mode.charset) {
+			hint := strings.ToLower(strings.TrimSpace(mode.charset))
+			switch hint {
 			case "gb18030":
 				detected = simplifiedchinese.GB18030
 			case "gbk", "gb2312":
@@ -390,7 +391,13 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 			case "utf-8", "utf8":
 				detected, _ = charset.Lookup("utf-8")
 			default:
-				if name == "windows-1252" && !utf8.Valid(raw) {
+				var explicit encoding.Encoding
+				if hint != "" {
+					explicit, _ = charset.Lookup(hint)
+				}
+				if explicit != nil {
+					detected = explicit
+				} else if name == "windows-1252" && !utf8.Valid(raw) {
 					detected = simplifiedchinese.GB18030
 				}
 			}

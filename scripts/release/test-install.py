@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 
-ZIP = "YLReader-v2.0.0-rc.7-linux-amd64-install.zip"
+ZIP = "YLReader-v2.0.0-rc.8-linux-amd64-install.zip"
 DIGEST = None  # independently supplied candidate identity, not derived from the output under test
 REFS = {"IMAGE-IDENTITIES.json", "RELEASE-NOTES.md", "SHA256SUMS", "ylreader-install.py", ZIP}
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -431,6 +431,7 @@ class InstallContract(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stderr)
                 doc = json.loads(r.stdout)
                 app = doc["services"]["app"]
+                self.assertEqual(app["stop_grace_period"],"1m5s")
                 pr = {k: (v or {}).get("gw_priority", 0) for k, v in app["networks"].items()}
                 self.assertEqual(pr, {"private": 0, "loopback_edge": 0} if disabled else
                                  {"private": -1, "loopback_edge": 0, "source_egress": 100})

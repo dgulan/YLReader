@@ -108,6 +108,8 @@ func ClassifySourceFailure(err error) (kind, errorCode, safeMessage string) {
 		return "", "validation_error", "keyword cannot be represented in source charset"
 	case errors.Is(err, sandbox.ErrSandboxTimeout):
 		return repository.FailureKindTimeout, "sandbox_timeout", "sandbox script execution timed out"
+	case errors.Is(err, fetcher.ErrRateLimit):
+		return repository.FailureKindBlocked, "rate_limited", "domain rate limit exceeded"
 	case errors.Is(err, context.DeadlineExceeded):
 		return repository.FailureKindTimeout, "source_timeout", "upstream request timed out"
 	case errors.Is(err, fetcher.ErrSSRFBlocked):
@@ -116,8 +118,6 @@ func ClassifySourceFailure(err error) (kind, errorCode, safeMessage string) {
 		return repository.FailureKindBlocked, "unsafe_url", "unsafe target URL"
 	case errors.Is(err, fetcher.ErrChallengeRequired):
 		return repository.FailureKindBlocked, "source_request_failed", "upstream requires browser verification"
-	case errors.Is(err, fetcher.ErrRateLimit):
-		return repository.FailureKindBlocked, "rate_limited", "domain rate limit exceeded"
 	case errors.Is(err, sandbox.ErrUnsupportedRule):
 		return repository.FailureKindUnsupported, "unsupported_rule", "unsupported source rule"
 	case errors.Is(err, sandbox.ErrSandboxOutputLimit):

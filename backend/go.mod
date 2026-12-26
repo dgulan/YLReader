@@ -5,7 +5,6 @@ go 1.26.11
 toolchain go1.27.5
 
 require (
-	filippo.io/age v1.3.2
 	github.com/PuerkitoBio/goquery v1.9.2
 	github.com/antchfx/htmlquery v1.3.2
 	github.com/dop251/goja v0.0.0-20241024094426-79f3a7efcdbd
@@ -22,8 +21,6 @@ require (
 	golang.org/x/sync v0.25.0
 	golang.org/x/text v0.44.0
 )
-
-require filippo.io/hpke v0.4.0 // indirect
 
 require (
 	github.com/andybalholm/cascadia v1.3.2 // indirect

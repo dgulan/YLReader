@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { api } from '@/api/reader'
-import { errorText, getSession, type Model } from '@/api/client'
+import { errorText, getSession, getSessionGeneration, type Model } from '@/api/client'
 
 // input has already passed JSON.parse. Slice validated top-level records
 // so the overwrite subset keeps original number tokens and other raw fields.
@@ -42,6 +42,11 @@ export function useSourceImport(reload: () => Promise<void>, confirmOverwrite: (
   const canCommitUrl = computed(() => Boolean(dryRun.value && dryRunMode.value === 'url') && !busy.value)
   watch(text, () => { revision++; payload = ''; fileLabel.value = ''; dryRun.value = undefined; dryRunMode.value = ''; result.value = undefined }, { flush: 'sync' })
   watch(sourceUrl, () => { revision++; dryRun.value = undefined; dryRunMode.value = ''; result.value = undefined }, { flush: 'sync' })
+  function reset() {
+    revision++; activity++; payload = ''
+    text.value = ''; sourceUrl.value = ''; fileLabel.value = ''; error.value = ''; busy.value = false
+    dryRun.value = undefined; dryRunMode.value = ''; result.value = undefined
+  }
   onScopeDispose(() => { disposed = true; revision++; activity++; payload = '' })
   async function readFile(file: Pick<File, 'name' | 'size' | 'text'>) {
     const token = ++activity
@@ -61,10 +66,10 @@ export function useSourceImport(reload: () => Promise<void>, confirmOverwrite: (
     finally { if (!disposed && token === activity) busy.value = false }
   }
   async function importText(preview: boolean) {
-    const owner = getSession()?.user.id, input = fileLabel.value ? payload : text.value, at = revision
+    const owner = getSession()?.user.id, gen = getSessionGeneration(), input = fileLabel.value ? payload : text.value, at = revision
     if (!owner || busy.value || !input.trim() || (!preview && !canCommitText.value)) return
     const token = ++activity
-    const valid = () => !disposed && revision === at && getSession()?.user.id === owner
+    const valid = () => !disposed && revision === at && gen === getSessionGeneration() && getSession()?.user.id === owner
     busy.value = true; error.value = ''
     try {
       const original: unknown = JSON.parse(input)
@@ -101,10 +106,10 @@ export function useSourceImport(reload: () => Promise<void>, confirmOverwrite: (
     }
   }
   async function importUrl(preview: boolean) {
-    const owner = getSession()?.user.id, target = sourceUrl.value.trim(), at = revision
+    const owner = getSession()?.user.id, gen = getSessionGeneration(), target = sourceUrl.value.trim(), at = revision
     if (!owner || busy.value || !/^https?:\/\/\S+$/i.test(target) || (!preview && (!dryRun.value || dryRunMode.value !== 'url'))) return
     const token = ++activity
-    const valid = () => !disposed && revision === at && getSession()?.user.id === owner
+    const valid = () => !disposed && revision === at && gen === getSessionGeneration() && getSession()?.user.id === owner
     busy.value = true; error.value = ''
     try {
       if (preview) {
@@ -122,5 +127,5 @@ export function useSourceImport(reload: () => Promise<void>, confirmOverwrite: (
     } catch (e) { if (valid()) error.value = errorText(e) }
     finally { if (!disposed && token === activity) busy.value = false }
   }
-  return { text, sourceUrl, fileLabel, error, busy, dryRun, result, canPreview, canPreviewUrl, canCommitText, canCommitUrl, readFile, importText, importUrl }
+  return { reset, text, sourceUrl, fileLabel, error, busy, dryRun, result, canPreview, canPreviewUrl, canCommitText, canCommitUrl, readFile, importText, importUrl }
 }

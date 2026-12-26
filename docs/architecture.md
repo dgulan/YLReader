@@ -350,6 +350,8 @@ erDiagram
 
 **并发规则**：`PUT /books/{id}/progress` 必须携带 `If-Match: "<version>"`；缺失 → 428，版本不匹配 → 409 并返回双方进度（`details.current` / `details.incoming`）。服务端**不采用**「新者胜」启发式——参考仓库的 `preserve_newer_reading_progress` 在用户回翻场景会丢进度。
 
+**保存结果未知**：超时、断网或 5xx 后，前端保留本机记录和原版本，不直接重放 `PUT`，而是按 5、15、30、60 秒间隔（之后每 60 秒）只读核对，网络恢复约 1 秒后也会核对。版本未变时用原版本重试一次，由版本锁拒绝重复写入；服务器记录与本页提交过的完全一致（版本加一、章节、偏移、客户端时间戳均相同）时以其为新基线继续；其他版本升高一律交由用户选择。
+
 **version 维护责任归属（MUST）**：
 
 - `version` 的递增**只归应用层**，DB 触发器**绝不自增**（`touch_progress_updated_at` 仅刷新 `server_updated_at`）。
