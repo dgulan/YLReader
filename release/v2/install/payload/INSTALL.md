@@ -1,8 +1,8 @@
-# YLReader v2.0.0-rc.8 · 安装向导（Linux/amd64）
+# YLReader v2.0.0-rc.9 · 安装向导（Linux/amd64）
 
-**非 latest Pre-release / NOT_GA_READY。** App/Worker 由 RC8-BUILD-01 冻结 OCI 直接晋升，PG 16.16 与 Valkey 8.1.13 固定；本版真实新装、LXC 升级/回退尚未正式验收；同代轻量升级限定见末节，不能覆盖安装。RC.1–RC.7 原资产不变。
+**非 latest Pre-release / NOT_GA_READY。** App/Worker 由 RC9-BUILD-01 冻结 OCI 直接晋升，PG 16.16 与 Valkey 8.1.13 固定；本版真实新装、LXC 升级/回退尚未正式验收；同代轻量升级限定见末节，不能覆盖安装。RC.1–RC.8 原资产不变。
 
-## 1. 全新安装：可信单文件引导（RC.8）
+## 1. 全新安装：可信单文件引导（RC.9）
 
 准备 Linux/amd64、Python 3、Bash、OpenSSL、iproute2 和可信管理员 Docker 权限（root 或自行 sudo -i）。默认书源出网要求 Docker Engine ≥ 28.0（Daemon API ≥ 1.48）、Compose ≥ 2.33.1；关闭出网至少 Engine ≥ 25.0（API ≥ 1.44）及能够实际渲染探活字段的 Compose v2 或更新版本。仍必须通过实际 healthcheck.start_interval 与 gw_priority 渲染核验。旧 NAS/Docker 不合格时明确拒绝，不自动升级或降低门禁。
 
@@ -30,7 +30,7 @@ cd /opt/ylreader-v2-install
 python3 -B setup.py --archive /opt/ylreader-v2-download/<精确ZIP文件名> --checksums /opt/ylreader-v2-download/SHA256SUMS --mode advanced
 ```
 
-将占位符替换为真实 ZIP 文件名；支持旧 `--sha256 <可信ZIP摘要>` 或交互粘贴独立核验摘要，禁止使用包内清单自证 ZIP。高级模式保留原配置能力。安装成功后按中文信息卡片独立核对并传输公共 ca.pem、在客户端安装并启用信任，然后打开 HTTPS 地址，以 admin 登录。初始密码仅在无日志/录屏的可信本机终端查看私有 .env（默认 `grep '^YLREADER_SEED_PASSWORD=' /opt/ylreader-v2-config/.env`），不要分享输出。账号改名改密后不得把旧 seed 写回配置。冻结 RC.8 镜像已在独立闭网全栈完成限定动态验收；真实 LXC 向导新装仍未运行。此前 RC.5 动态结果不是新版验证。
+将占位符替换为真实 ZIP 文件名；支持旧 `--sha256 <可信ZIP摘要>` 或交互粘贴独立核验摘要，禁止使用包内清单自证 ZIP。高级模式保留原配置能力。安装成功后按中文信息卡片独立核对并传输公共 ca.pem、在客户端安装并启用信任，然后打开 HTTPS 地址，以 admin 登录。初始密码仅在无日志/录屏的可信本机终端查看私有 .env（默认 `grep '^YLREADER_SEED_PASSWORD=' /opt/ylreader-v2-config/.env`），不要分享输出。账号改名改密后不得把旧 seed 写回配置。冻结 RC.9 镜像已在独立闭网全栈完成限定动态验收；真实 LXC 向导新装仍未运行。此前 RC.5 动态结果不是新版验证。
 
 ### 保留原网络与手工安装选择
 
@@ -47,7 +47,7 @@ python3 -B setup.py --archive /opt/ylreader-v2-download/<精确ZIP文件名> --c
 PROJECT=ylreader-v2
 CONFIG=/opt/ylreader-v2-config/.env
 INSTALL_DIR=/opt/ylreader-v2-install
-ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-rc.8-linux-amd64-install.zip
+ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-rc.9-linux-amd64-install.zip
 SHA='替换为独立核验的64位ZIP摘要'
 python3 preflight.py --project-name "$PROJECT" --env-file "$CONFIG" --archive "$ZIP" --sha256 "$SHA" --check-loaded
 YLREADER_INSTALL_SHA256="$SHA" bash install-fresh.sh "$PROJECT" "$CONFIG" "$ZIP"
@@ -70,7 +70,7 @@ bash maintain.sh "$PROJECT" "$CONFIG" start-app
 bash maintain.sh "$PROJECT" "$CONFIG" recreate-app
 ```
 
-**RC.8 只读状态自检**（仅供包含新 maintain.sh 且校验匹配的对应安装包使用；公开 RC.5 原包仍使用 status）：
+**RC.9 只读状态自检**（仅供包含新 maintain.sh 且校验匹配的对应安装包使用；公开 RC.5 原包仍使用 status）：
 
 ```bash
 bash maintain.sh "$PROJECT" "$CONFIG" diagnose
@@ -78,7 +78,7 @@ bash maintain.sh "$PROJECT" "$CONFIG" diagnose
 
 自检复用 status 前置门禁，显示已验证的 Compose 链、服务健康、重启次数、OOM/退出状态以及当前项目受管卷名称；不打印配置秘密或业务日志，不修改服务或卷。
 
-此入口验证安装时 Compose 链与 App 配置哈希，不重复迁移、不拉取/构建、不重建 PG、Valkey、Worker。不能用来改变网络模式或升级旧版。RC.8 支持整栈启停（只适用于含对应脚本且通过校验的新版安装包，不修改已发布 RC.6）：
+此入口验证安装时 Compose 链与 App 配置哈希，不重复迁移、不拉取/构建、不重建 PG、Valkey、Worker。不能用来改变网络模式或升级旧版。RC.9 支持整栈启停（只适用于含对应脚本且通过校验的新版安装包，不修改已发布 RC.6）：
 
 ```bash
 # 先停写并排空在途任务；需要时选择一条
@@ -90,7 +90,9 @@ stop 停止 App、双 Worker、Valkey、PG，保留容器/六具名卷；start �
 
 ## 3. 已有实例的升级、备份和恢复
 
-**RC.7 → RC.8：不得原地轻量升级。** RC.8 的 Compose 新增 65s `stop_grace_period`，不符合旧版 Compose 一致性门禁；请用原版本匹配的 Format 2 应用归档、独立书库副本和清单，在独立空目标按 BACKUP-RECOVERY.md 恢复并验证后切换，或全新安装。保留原实例、配置、卷和备份。自 RC.8 起，同代补丁仅在 Compose 链、PG/Valkey、Schema、资源身份及全部既有安全门禁满足时，才可使用免参 `python3 -B ylreader-install.py --upgrade`；不兼容即拒绝。真实 LXC 升级和回退尚未验收。 不要直接覆盖本 ZIP、配置或镜像引用。公开 RC.2、私有 fix、旧 F6/COVER 现场的实际配置链可能不同，不能拿 `install-fresh.sh` 直接覆盖。对于不符合轻量升级门禁的实例，采用保留旧项目的配对备份及独立恢复路径：
+**RC.8 → RC.9：支持符合全部既有门禁的同代免参原地升级与回退。** Compose 链、固定 PostgreSQL 16.16、Valkey 8.1.13 与数据库 Schema 逐字节一致。先完成并验证配对 Format 2 数据归档、独立书库副本，下载本版五件资产并独立核验摘要，再执行 `python3 -B ylreader-install.py --upgrade`；失败或需退回时使用升级工具显示的精确 `upgrade.py --rollback` 命令和原备份配置。回退只恢复 App/Worker 与配置，不回滚业务数据。真实 LXC 原地升级/回退与现场恢复尚未运行；不兼容即拒绝。
+
+**RC.7 → RC.8 / RC.9：不得原地轻量升级。** RC.8 的 Compose 新增 65s `stop_grace_period`，不符合旧版 Compose 一致性门禁；请用原版本匹配的 Format 2 应用归档、独立书库副本和清单，在独立空目标按 BACKUP-RECOVERY.md 恢复并验证后切换，或全新安装。保留原实例、配置、卷和备份。自 RC.8 起，同代补丁仅在 Compose 链、PG/Valkey、Schema、资源身份及全部既有安全门禁满足时，才可使用免参 `python3 -B ylreader-install.py --upgrade`；不兼容即拒绝。真实 LXC 升级和回退尚未验收。 不要直接覆盖本 ZIP、配置或镜像引用。公开 RC.2、私有 fix、旧 F6/COVER 现场的实际配置链可能不同，不能拿 `install-fresh.sh` 直接覆盖。对于不符合轻量升级门禁的实例，采用保留旧项目的配对备份及独立恢复路径：
 
 **备份/迁出前四步核对（速查，详见下列步骤及 BACKUP-RECOVERY.md）**：
 
@@ -104,7 +106,7 @@ stop 停止 App、双 Worker、Valkey、PG，保留容器/六具名卷；start �
 3. 按该文档的恢复步骤建立新项目、新配置、新网络、新目标 PG/Valkey/Worker 与独立书库，迁移目标但**不要启动 App 或执行 seed 初始化**。新配置可使用本包 `compose-chain.sh` 的持久模式选择；不能直接运行会启动 App 的 `install-fresh.sh` 作为恢复入口。从版本匹配的维护环境执行 `/backup v2-restore`，以明确目标 DB UUID、独立书库身份和 Valkey run_id 完成恢复；恢复环境的最小权限、密钥挂载、容量和依赖必须先核定。保持目标不对公网开放。
 4. 独立核验数据、对象摘要、用户名/密码、书架、进度、书签、合法搜索以及 HTTPS 就绪，确认目标非 pending 后才能切换入口。保持原项目/配置/卷及独立备份不动。若恢复、账号、数据或网络异常，保持目标隔离、继续原服务；回执不明不自动重试，不直接切换旧卷。新写入后旧切面不能视为无损回退。
 
-这是沿用已经存在的 Format 2 版本化备份/恢复和迁移原则，不是 RC.8 已取得所有旧版/现场原地升级资格；实际旧版切换仍须逐实例独立验证。历史 App-only 工具只针对其明确合格的版本及 Compose 链，不拿来改变安装网络。RC.8 /backup 公开入口仅支持 Format 2；Format 1 不直接兼容，请使用与旧归档匹配的旧版工具。
+这是沿用已经存在的 Format 2 版本化备份/恢复和迁移原则，不是 RC.9 已取得所有旧版/现场原地升级资格；实际旧版切换仍须逐实例独立验证。历史 App-only 工具只针对其明确合格的版本及 Compose 链，不拿来改变安装网络。RC.9 /backup 公开入口仅支持 Format 2；Format 1 不直接兼容，请使用与旧归档匹配的旧版工具。
 
 ## 4. 卸载：默认保留全部数据
 
@@ -120,11 +122,13 @@ bash maintain.sh "$PROJECT" "$CONFIG" uninstall --confirm-uninstall
 
 ## 5. 资格边界
 
-RC.8 冻结镜像在隔离全栈通过 Format 2 备份/恢复、只读 v2-library-check、0.282s 在途任务优雅停机与 610s SOAK；为非 latest Pre-release，真实 LXC 向导新装、LXC 升级/回退、真实 iPhone 弱网/Safari、真实书源、WAN 仍 NOT_RUN；整栈维护、公网 CA 及轻量升级/回退通过离线合同验证；以下为 RC.5 历史证据：真实 LAN 向导新装12秒，真实 Chrome 桌面及模拟375px 八项 UX、账号隔离、阅读、App 停启重建的精确进度和书签限定通过。RC.5 当时 App 与 Worker 公开摘要等价验证通过，PG/Valkey 固定，既有网络隔离和数据恢复合同保留。稳态探活15s、启动期2s；同 VM 有界空闲采样 CPU 6.89%→1.30%（降约81.2%），平均内存136.88 MiB，OOM=0。真实手机/Safari、本轮真实书源和现场 Worker 崩溃/断电未测。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。
+RC.9 四阶段更新：弱网缓存优先、会话与后台阅读进度保护、TOC 版本触发器和导入可靠性、封面资源管理；TXT / 正则热点优化、阅读器 CSS 精简；阅读器和 Shell 移动端 UX 精简；后端健康优先的书源调度与前端聚合优选。 冻结镜像在隔离全栈通过 Format 2 备份/恢复、只读 v2-library-check、0.284s 在途任务优雅停机与 310s SOAK（909 次 HTTP200、零非预期5xx/OOM/重启）；为非 latest Pre-release，真实 LXC 向导新装、LXC 升级/回退、真实 iPhone 弱网/Safari、真实书源、WAN 仍 NOT_RUN；整栈维护、公网 CA 及轻量升级/回退通过离线合同验证；以下为 RC.5 历史证据：真实 LAN 向导新装12秒，真实 Chrome 桌面及模拟375px 八项 UX、账号隔离、阅读、App 停启重建的精确进度和书签限定通过。RC.5 当时 App 与 Worker 公开摘要等价验证通过，PG/Valkey 固定，既有网络隔离和数据恢复合同保留。稳态探活15s、启动期2s；同 VM 有界空闲采样 CPU 6.89%→1.30%（降约81.2%），平均内存136.88 MiB，OOM=0。真实手机/Safari、本轮真实书源和现场 Worker 崩溃/断电未测。历史 R1 在隔离环境验证 LAN 登录/阅读、账号持久性、App 停启重建；速读谷单源搜索、目录、非缓存正文曾限定通过，不等于全源/完整 G3。真实公网入站、dual 向导新装、冷启动、通用原地升级及完整出网安全矩阵仍未验证。NOT_GA_READY。
 
 ## 轻量同代原地升级与回退
 
-**RC.7 → RC.8：不得原地轻量升级。** RC.8 的 Compose 新增 65s `stop_grace_period`，不符合旧版 Compose 一致性门禁；请用原版本匹配的 Format 2 应用归档、独立书库副本和清单，在独立空目标按 BACKUP-RECOVERY.md 恢复并验证后切换，或全新安装。保留原实例、配置、卷和备份。自 RC.8 起，同代补丁仅在 Compose 链、PG/Valkey、Schema、资源身份及全部既有安全门禁满足时，才可使用免参 `python3 -B ylreader-install.py --upgrade`；不兼容即拒绝。真实 LXC 升级和回退尚未验收。
+**RC.8 → RC.9：支持符合全部既有门禁的同代免参原地升级与回退。** Compose 链、固定 PostgreSQL 16.16、Valkey 8.1.13 与数据库 Schema 逐字节一致。先完成并验证配对 Format 2 数据归档、独立书库副本，下载本版五件资产并独立核验摘要，再执行 `python3 -B ylreader-install.py --upgrade`；失败或需退回时使用升级工具显示的精确 `upgrade.py --rollback` 命令和原备份配置。回退只恢复 App/Worker 与配置，不回滚业务数据。真实 LXC 原地升级/回退与现场恢复尚未运行；不兼容即拒绝。
+
+**RC.7 → RC.8 / RC.9：不得原地轻量升级。** RC.8 的 Compose 新增 65s `stop_grace_period`，不符合旧版 Compose 一致性门禁；请用原版本匹配的 Format 2 应用归档、独立书库副本和清单，在独立空目标按 BACKUP-RECOVERY.md 恢复并验证后切换，或全新安装。保留原实例、配置、卷和备份。自 RC.8 起，同代补丁仅在 Compose 链、PG/Valkey、Schema、资源身份及全部既有安全门禁满足时，才可使用免参 `python3 -B ylreader-install.py --upgrade`；不兼容即拒绝。真实 LXC 升级和回退尚未验收。
 
 仅用于同代补丁版本（固定 App/Worker 摘要），现有 PostgreSQL、Valkey、Compose 链及数据库 Schema 必须兼容。先确认有可用的 Format 2 数据备份；PG/Valkey 摘要、Compose 网络合同或 Schema 变化时请改走 [BACKUP-RECOVERY.md](BACKUP-RECOVERY.md) 的独立备份恢复流程。
 
@@ -135,12 +139,12 @@ cd /opt/ylreader-v2-rcX-download
 sha256sum -c SHA256SUMS && python3 -B ylreader-install.py --upgrade
 ```
 
-将下载目录换成实际路径。升级默认创建由可信 ZIP 版本名生成的新安装目录（例如 `/opt/ylreader-v2.0.0-rc.8-install`），只读探测本机 App 容器的项目、固定镜像以及 TLS 绑定，精确核对原 0600 配置。唯一匹配时直接采用，多实例按编号选择；外置 TLS 无法定位原配置时询问真实绝对路径，不猜测、不覆盖，无匹配即拒绝。自动化或特殊目录仍可显式传入 `--install-dir`、`--project-name`、`--config-dir`；同时指定项目名及配置目录会跳过自动探测，仍执行全部原安全校验。不要覆盖旧安装目录，不与安装、维护或其他 Compose 操作并发。确认前不拉镜像、不更改容器或正式配置。确认后仅拉缺失的变更镜像，先做只读 schema-v2 check（不迁移），逐字节备份原 .env 到同目录 0600 文件，原子切换 App/Worker 镜像配置。仅重建需要更新的双 Worker 及 App；不删除或重建 PG/Valkey/六个数据卷，不修改密码、密钥、证书、网络及端口。升级会短暂中断阅读。
+将下载目录换成实际路径。升级默认创建由可信 ZIP 版本名生成的新安装目录（例如 `/opt/ylreader-v2.0.0-rc.9-install`），只读探测本机 App 容器的项目、固定镜像以及 TLS 绑定，精确核对原 0600 配置。唯一匹配时直接采用，多实例按编号选择；外置 TLS 无法定位原配置时询问真实绝对路径，不猜测、不覆盖，无匹配即拒绝。自动化或特殊目录仍可显式传入 `--install-dir`、`--project-name`、`--config-dir`；同时指定项目名及配置目录会跳过自动探测，仍执行全部原安全校验。不要覆盖旧安装目录，不与安装、维护或其他 Compose 操作并发。确认前不拉镜像、不更改容器或正式配置。确认后仅拉缺失的变更镜像，先做只读 schema-v2 check（不迁移），逐字节备份原 .env 到同目录 0600 文件，原子切换 App/Worker 镜像配置。仅重建需要更新的双 Worker 及 App；不删除或重建 PG/Valkey/六个数据卷，不修改密码、密钥、证书、网络及端口。升级会短暂中断阅读。
 
 结束后使用新安装目录的 maintain.sh。中途失败或需要退回旧版时，请保留原安装和屏幕显示的备份路径，执行屏幕给出的精确 --rollback 命令，例如：
 
 ```bash
-python3 -B /opt/ylreader-v2.0.0-rc.8-install/upgrade.py \
+python3 -B /opt/ylreader-v2.0.0-rc.9-install/upgrade.py \
   --rollback /opt/ylreader-v2-config/.env.pre-upgrade-实际时间.bak \
   --project-name ylreader-v2 --config-dir /opt/ylreader-v2-config
 ```

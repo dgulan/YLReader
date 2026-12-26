@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 
-ZIP = "YLReader-v2.0.0-rc.8-linux-amd64-install.zip"
+ZIP = "YLReader-v2.0.0-rc.9-linux-amd64-install.zip"
 DIGEST = None  # independently supplied candidate identity, not derived from the output under test
 REFS = {"IMAGE-IDENTITIES.json", "RELEASE-NOTES.md", "SHA256SUMS", "ylreader-install.py", ZIP}
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -133,8 +133,8 @@ class LauncherContract(unittest.TestCase):
         self.args.upgrade=False
         self.assertEqual(self.launcher.install_destination(self.args,self.archive),pathlib.Path("/opt/ylreader-v2-install"))
         self.args.upgrade=True
-        self.assertEqual(self.launcher.install_destination(self.args,self.download/"YLReader-v2.0.0-rc.8-linux-amd64-install.zip"),
-                         pathlib.Path("/opt/ylreader-v2.0.0-rc.8-install"))
+        self.assertEqual(self.launcher.install_destination(self.args,self.download/"YLReader-v2.0.0-rc.9-linux-amd64-install.zip"),
+                         pathlib.Path("/opt/ylreader-v2.0.0-rc.9-install"))
         for version in ("..","v2..0",".v2","v2."):
             with self.subTest(version=version),self.assertRaises(ValueError):
                 self.launcher.install_destination(self.args,self.download/f"YLReader-{version}-linux-amd64-install.zip")

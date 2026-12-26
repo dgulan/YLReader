@@ -2,9 +2,9 @@
 
 YLReader V2 是自托管的私人书房，支持本地 EPUB/TXT、受控在线书源搜索、多账号隔离、书架、阅读进度、书签和移动端阅读。服务由 Go App、Vue 3/TypeScript/PWA、PostgreSQL、Valkey 和两个无网络 Worker 组成。
 
-## v2.0.0-rc.8 · 稳定性与数据可靠性预发行
+## v2.0.0-rc.9 · 阅读体验、可靠性与搜索优化预发行
 
-[下载 RC.8 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.8)：`YLReader-v2.0.0-rc.8-linux-amd64-install.zip`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`ylreader-install.py`、`SHA256SUMS`。非 latest Pre-release，NOT_GA_READY。App/Worker 验收 OCI 直接晋升，PG 16.16 和 Valkey 8.1.13 固定，latest = v1.1.4，历史 RC.1–RC.7 不变。
+[下载 RC.9 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.9)：`YLReader-v2.0.0-rc.9-linux-amd64-install.zip`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`ylreader-install.py`、`SHA256SUMS`。非 latest Pre-release，NOT_GA_READY。App/Worker 验收 OCI 直接晋升，PG 16.16 和 Valkey 8.1.13 固定，latest = v1.1.4，历史 RC.1–RC.8 不变。
 
 ### 全新安装 · 中文极速向导
 
@@ -19,7 +19,9 @@ python3 -B ylreader-install.py
 
 默认 LAN HTTPS 和 App 专用出网，自动准备配置、私有 CA、无冲突网段；多地址/端口冲突需明确选择。最终输入 y/yes 开始，仅拉缺失固定镜像，取消不创建配置、不拉镜像或启动服务（保留已解包目录）。免 unzip；极速 LAN-only、双入口和高级自定义三个模式支持现有证书、独立公网 IPv4+端口转发及关闭出网，不自动修改路由器。客户端独立核对并手动信任 ca.pem，使用中文信息卡片的地址、admin 和私有终端初始密码查看命令登录。不要分享密码或关闭证书验证。
 
-**RC.7 → RC.8：不得原地轻量升级。** RC.8 的 Compose 新增 65s `stop_grace_period`，不符合旧版 Compose 一致性门禁；请用原版本匹配的 Format 2 应用归档、独立书库副本和清单，在独立空目标按 BACKUP-RECOVERY.md 恢复并验证后切换，或全新安装。保留原实例、配置、卷和备份。自 RC.8 起，同代补丁仅在 Compose 链、PG/Valkey、Schema、资源身份及全部既有安全门禁满足时，才可使用免参 `python3 -B ylreader-install.py --upgrade`；不兼容即拒绝。真实 LXC 升级和回退尚未验收。
+**RC.8 → RC.9：支持符合全部既有门禁的同代免参原地升级与回退。** Compose 链、固定 PostgreSQL 16.16、Valkey 8.1.13 与数据库 Schema 逐字节一致。先完成并验证配对 Format 2 数据归档、独立书库副本，下载本版五件资产并独立核验摘要，再执行 `python3 -B ylreader-install.py --upgrade`；失败或需退回时使用升级工具显示的精确 `upgrade.py --rollback` 命令和原备份配置。回退只恢复 App/Worker 与配置，不回滚业务数据。真实 LXC 原地升级/回退与现场恢复尚未运行；不兼容即拒绝。
+
+**RC.7 → RC.8 / RC.9：不得原地轻量升级。** RC.8 的 Compose 新增 65s `stop_grace_period`，不符合旧版 Compose 一致性门禁；请用原版本匹配的 Format 2 应用归档、独立书库副本和清单，在独立空目标按 BACKUP-RECOVERY.md 恢复并验证后切换，或全新安装。保留原实例、配置、卷和备份。自 RC.8 起，同代补丁仅在 Compose 链、PG/Valkey、Schema、资源身份及全部既有安全门禁满足时，才可使用免参 `python3 -B ylreader-install.py --upgrade`；不兼容即拒绝。真实 LXC 升级和回退尚未验收。
 
 同代兼容补丁仅在按 INSTALL.md 完成配对备份、独立核验新版本五件资产后执行：
 
@@ -29,7 +31,11 @@ python3 -B ylreader-install.py --upgrade
 
 无固定公网 IPv4 时可自行使用 Tailscale/WireGuard 私有组网，沿用既有 LAN HTTPS Origin 与匹配的可信 CA；软件不自动配置组网、防火墙或路由器，真实跨网接入未验证。
 
-RC.8 集中完成七批 44/44 项稳定性与数据可靠性整改、两轮仓库精简、冻结镜像隔离全栈与 Format 2 备份恢复、610s SOAK。真实 LXC 新装/升级/回退、iPhone/Safari、公网及全量真实书源仍待验收。详见包内 INSTALL.md、RELEASE-NOTES.md。
+RC.9 四阶段更新：弱网缓存优先、会话与后台阅读进度保护、TOC 版本触发器和导入可靠性、封面资源管理；TXT / 正则热点优化、阅读器 CSS 精简；阅读器和 Shell 移动端 UX 精简；后端健康优先的书源调度与前端聚合优选。 冻结镜像隔离全栈实测、Format 2 独立恢复、310s SOAK（909 次业务 HTTP200、零非预期5xx/OOM/重启）通过。真实 LXC 新装/升级/回退、iPhone/Safari、公网及全量真实书源仍待验收。详见包内 INSTALL.md、RELEASE-NOTES.md。
+
+## 历史预发行版：v2.0.0-rc.8
+
+[下载 RC.8 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.8)。原五件资产不变；曾完成七批 44/44 项稳定性与数据可靠性整改和两轮仓库精简。
 
 ## 历史预发行版：v2.0.0-rc.7
 
