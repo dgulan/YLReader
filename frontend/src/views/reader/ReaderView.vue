@@ -1024,17 +1024,17 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       <div class="reader-settings-head"><h2>阅读设置</h2><button ref="settingsClose" type="button" @click="toggleSettings(false)">完成</button></div>
       <div class="reader-settings-scroll"><div class="reader-settings-grid">
         <section class="reader-setting-card reader-quick-card" aria-label="书签与进度"><h3>书签与进度</h3>
+        <div v-if="book?.book_type === 'online'" class="reader-setting-group">
+          <div class="reader-setting-actions">
+            <button v-if="canSwitchSource" type="button" :disabled="loading || saving" @click="openSwitcherFromSettings">换源</button>
+            <button v-if="book?.book_type === 'online'" type="button" :disabled="loading || restoring || !content" @click="openOverrideFromSettings">{{ content?.is_overridden ? '单章覆盖中' : '单章换源' }}</button>
+          </div>
+        </div>
         <div class="reader-setting-group">
           <div class="reader-setting-actions">
             <button v-if="book?.book_type === 'online'" type="button" :disabled="loading || restoring || !content || !!error" @click="reloadChapter">刷新本章</button>
             <button ref="bookmarkTrigger" :disabled="loading || restoring || !book" @click="openBookmarks">书签</button>
             <button :disabled="loading || restoring || saving || reviewing" @click="capture(); flush(true)">保存进度</button>
-          </div>
-        </div>
-        <div v-if="book?.book_type === 'online'" class="reader-setting-group">
-          <div class="reader-setting-actions">
-            <button v-if="canSwitchSource" type="button" :disabled="loading || saving" @click="openSwitcherFromSettings">换源</button>
-            <button v-if="book?.book_type === 'online'" type="button" :disabled="loading || restoring || !content" @click="openOverrideFromSettings">{{ content?.is_overridden ? '单章覆盖中' : '单章换源' }}</button>
           </div>
         </div>
         <div v-if="canQuickCache" class="reader-setting-group">
