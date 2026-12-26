@@ -32,11 +32,12 @@ function pick(event: Event) {
   </div>
 </template>
 <style scoped>
-.reader-font-options { display: grid; align-items: start; gap: 8px; min-width: 0; }
-.reader-font-choice { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
-.reader-font-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.reader-font-options button, .reader-font-options select { box-sizing: border-box; min-height: 44px; min-width: 44px; max-width: 100%; font-size: 16px; }
+.reader-font-options { display: grid; align-items: start; gap: 6px; min-width: 0; }
+.reader-font-choice { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; align-items: center; }
+.reader-font-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.reader-font-options button, .reader-font-options select { box-sizing: border-box; min-height: 34px; min-width: 0; max-width: 100%; font-size: 13px; }
+.reader-font-options select { min-height: 36px; font-size: 16px; }
 .reader-font-options p { margin: 0; overflow-wrap: anywhere; }
-.reader-font-help { font-size: 12px; opacity: .8; }
-.reader-font-preview { padding: 8px; border-radius: 8px; background: #8881; }
+.reader-font-help { font-size: 12px; opacity: 1; }
+.reader-font-preview { padding: 6px 8px; border-radius: 8px; background: #8881; font-size: 13px; }
 </style>
