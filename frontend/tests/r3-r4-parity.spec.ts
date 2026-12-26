@@ -314,7 +314,8 @@ test.describe('R3/R4 Parity', () => {
       )
       expect(hasElementStyles).toBe(false)
 
-      await page.getByRole('button', { name: '单章换源', exact: true }).click()
+      await page.getByRole('button', { name: '设置', exact: true }).click()
+      await page.locator('#reader-settings').getByRole('button', { name: '单章换源', exact: true }).click()
       const dialog = page.locator('dialog.override-dialog')
       await expect(dialog).toBeVisible()
       expect(await dialog.evaluate(el => el.tagName)).toBe('DIALOG')
@@ -336,15 +337,17 @@ test.describe('R3/R4 Parity', () => {
 
       await expect(page.locator('.chapter-body')).toHaveText('覆盖源第一章正文内容。')
       await expect(page.locator('.reader-kicker')).toContainText('已单章换源')
-      await expect(page.getByRole('button', { name: '单章覆盖中', exact: true })).toBeVisible()
+      await page.getByRole('button', { name: '设置', exact: true }).click()
+      await expect(page.locator('#reader-settings').getByRole('button', { name: '单章覆盖中', exact: true })).toBeVisible()
 
       // 3. 打开并一键清除本章覆盖
-      await page.getByRole('button', { name: '单章覆盖中', exact: true }).click()
+      await page.locator('#reader-settings').getByRole('button', { name: '单章覆盖中', exact: true }).click()
       await expect(dialog.getByText('本章当前正在使用单章源覆盖', { exact: true })).toBeVisible()
       await dialog.getByRole('button', { name: '清除本章覆盖', exact: true }).click()
       await expect(dialog).toBeHidden()
       await expect(page.locator('.chapter-body')).toHaveText('主源第1章正文内容。')
-      await expect(page.getByRole('button', { name: '单章换源', exact: true })).toBeVisible()
+      await page.getByRole('button', { name: '设置', exact: true }).click()
+      await expect(page.locator('#reader-settings').getByRole('button', { name: '单章换源', exact: true })).toBeVisible()
     } finally {
       await page.request.delete(`/api/v1/books/${book.id}`, { headers })
       await page.request.delete(`/api/v1/sources/${srcA.id}`, { headers })
