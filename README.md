@@ -2,9 +2,9 @@
 
 YLReader V2 是自托管的私人书房，支持本地 EPUB/TXT、受控在线书源搜索、多账号隔离、书架、阅读进度、书签和移动端阅读。服务由 Go App、Vue 3/TypeScript/PWA、PostgreSQL、Valkey 和两个无网络 Worker 组成。
 
-## v2.0.0-rc.7 · 轻量升级与移动阅读预发行
+## v2.0.0-rc.8 · 稳定性与数据可靠性预发行
 
-[下载 RC.7 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.7)：`YLReader-v2.0.0-rc.7-linux-amd64-install.zip`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`ylreader-install.py`、`SHA256SUMS`。非 latest Pre-release，NOT_GA_READY。App/Worker 验收 OCI 直接晋升，PG 16.16 和 Valkey 8.1.13 固定，latest = v1.1.4，历史 RC.1–RC.6 不变。
+[下载 RC.8 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.8)：`YLReader-v2.0.0-rc.8-linux-amd64-install.zip`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`ylreader-install.py`、`SHA256SUMS`。非 latest Pre-release，NOT_GA_READY。App/Worker 验收 OCI 直接晋升，PG 16.16 和 Valkey 8.1.13 固定，latest = v1.1.4，历史 RC.1–RC.7 不变。
 
 ### 全新安装 · 中文极速向导
 
@@ -19,20 +19,21 @@ python3 -B ylreader-install.py
 
 默认 LAN HTTPS 和 App 专用出网，自动准备配置、私有 CA、无冲突网段；多地址/端口冲突需明确选择。最终输入 y/yes 开始，仅拉缺失固定镜像，取消不创建配置、不拉镜像或启动服务（保留已解包目录）。免 unzip；极速 LAN-only、双入口和高级自定义三个模式支持现有证书、独立公网 IPv4+端口转发及关闭出网，不自动修改路由器。客户端独立核对并手动信任 ca.pem，使用中文信息卡片的地址、admin 和私有终端初始密码查看命令登录。不要分享密码或关闭证书验证。
 
-**同版本续跑与同代轻量升级**：新版引导器仅允许安全复用 0700、21 项解包文件字节与权限一致的同版本目录，拒绝覆盖其他版本。已有实例先完成 Format 2 备份，使用新版本五件资产与全新的安装目录，按包内 INSTALL.md 执行：
+**RC.7 → RC.8：不得原地轻量升级。** RC.8 的 Compose 新增 65s `stop_grace_period`，不符合旧版 Compose 一致性门禁；请用原版本匹配的 Format 2 应用归档、独立书库副本和清单，在独立空目标按 BACKUP-RECOVERY.md 恢复并验证后切换，或全新安装。保留原实例、配置、卷和备份。自 RC.8 起，同代补丁仅在 Compose 链、PG/Valkey、Schema、资源身份及全部既有安全门禁满足时，才可使用免参 `python3 -B ylreader-install.py --upgrade`；不兼容即拒绝。真实 LXC 升级和回退尚未验收。
+
+同代兼容补丁仅在按 INSTALL.md 完成配对备份、独立核验新版本五件资产后执行：
 
 ```bash
-python3 -B ylreader-install.py --upgrade \
-  --install-dir /opt/ylreader-v2-rc7-install \
-  --project-name ylreader-v2 \
-  --config-dir /opt/ylreader-v2-config
+python3 -B ylreader-install.py --upgrade
 ```
-
-务必使用实际原项目名与配置目录。仅兼容同代固定摘要、同 Compose 链、PG/Valkey 不变且只读 Schema 门禁通过的实例；保存原 .env 备份，按屏幕回退指令恢复 App/Worker，不改数据库和数据卷。真实升级/回退尚未验收；不兼容时退出并采用独立备份恢复。镜像拉取超时可核对 Docker daemon 网络/代理。未授权不改现网。
 
 无固定公网 IPv4 时可自行使用 Tailscale/WireGuard 私有组网，沿用既有 LAN HTTPS Origin 与匹配的可信 CA；软件不自动配置组网、防火墙或路由器，真实跨网接入未验证。
 
-RC.7 包含整栈维护、账号原子更新、阅读与搜索细节、弱网阅读缓存和移动书源/书架、简易三档安装、限定同代升级/回退。五常驻自动重启，PG/Valkey 私网，双 Worker 无网络。真实 LXC 新装/升级/回退、iPhone 弱网/Safari、公网与真实书源尚未正式验收，NOT_GA_READY。详见包内 INSTALL.md、RELEASE-NOTES.md。
+RC.8 集中完成七批 44/44 项稳定性与数据可靠性整改、两轮仓库精简、冻结镜像隔离全栈与 Format 2 备份恢复、610s SOAK。真实 LXC 新装/升级/回退、iPhone/Safari、公网及全量真实书源仍待验收。详见包内 INSTALL.md、RELEASE-NOTES.md。
+
+## 历史预发行版：v2.0.0-rc.7
+
+[下载 RC.7 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.7)。原五件资产不变，遵循 RC.7 包内说明。
 
 ## 历史预发行版：v2.0.0-rc.6
 
