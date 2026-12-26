@@ -7,6 +7,44 @@ export function normalized(value: string | null | undefined) {
   return (value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, ' ')
 }
 
+// Keep normalized() unchanged: search history and generic query normalization
+// must not strip book-specific metadata formatting.
+export function normalizedBookTitle(value: string | null | undefined): string {
+  const original = normalized(value)
+  let title = original
+  while (title.startsWith('《') && title.endsWith('》')) {
+    // Only strip an enclosing pair, not adjacent titles or unmatched brackets.
+    let depth = 0, end = 0
+    for (; end < title.length; end++) {
+      if (title[end] === '《') depth++
+      else if (title[end] === '》' && --depth === 0) break
+    }
+    if (depth !== 0 || end !== title.length - 1) break
+    title = title.slice(1, -1).trim()
+  }
+  return title || original
+}
+
+export function normalizedBookAuthor(value: string | null | undefined): string {
+  const original = normalized(value)
+  return original.replace(/^(?:作者|著)\s*[:：]?\s*/u, '').replace(/\s*著$/u, '').trim() || original
+}
+
+export function bookGroupIdentity(name: string | null | undefined, author: string | null | undefined): string {
+  return JSON.stringify([normalizedBookTitle(name), normalizedBookAuthor(author)])
+}
+
+export function pickPreferredVariant(variants: readonly Variant[]): Variant | undefined {
+  let preferred: Variant | undefined, best = -1
+  for (const variant of variants) {
+    const { latest_chapter, cover_url, intro, word_count } = variant.book
+    const score = Number(Boolean(latest_chapter?.trim())) + Number(Boolean(cover_url?.trim())) + Number(Boolean(intro?.trim()))
+      + Number(typeof word_count === 'number' && Number.isFinite(word_count) && word_count > 0)
+    if (score > best) { best = score; preferred = variant }
+  }
+  return preferred
+}
+
 export function searchBookIdentity(source: string, bookURL: string) { return JSON.stringify([source, bookURL]) }
 
 export function groupSearchResults(groups: Model<'SearchGroup'>[]): BookGroup[] {
@@ -17,7 +55,7 @@ export function groupSearchResults(groups: Model<'SearchGroup'>[]): BookGroup[] 
       const variantKey = searchBookIdentity(book.source_id, book.book_url)
       if (seen.has(variantKey)) continue
       seen.add(variantKey)
-      const key = JSON.stringify([normalized(book.name), normalized(book.author)])
+      const key = bookGroupIdentity(book.name, book.author)
       let result = results.get(key)
       if (!result) {
         result = { key, variants: [] }
@@ -33,11 +71,12 @@ export type SearchResultSort = 'relevance' | 'sources_desc' | 'arrival'
 
 function relevance(result: BookGroup, keyword: string): number {
   if (!keyword) return 0
+  const titleTerm = normalizedBookTitle(keyword), authorTerm = normalizedBookAuthor(keyword)
   return result.variants.reduce((best, { book }) => {
-    const name = normalized(book.name), author = normalized(book.author)
-    const score = name === keyword ? 3
-      : name.startsWith(keyword) || author === keyword ? 2
-      : name.includes(keyword) || author.includes(keyword) ? 1 : 0
+    const name = normalizedBookTitle(book.name), author = normalizedBookAuthor(book.author)
+    const score = name === titleTerm ? 3
+      : name.startsWith(titleTerm) || author === authorTerm ? 2
+      : name.includes(titleTerm) || author.includes(authorTerm) ? 1 : 0
     return Math.max(best, score)
   }, 0)
 }

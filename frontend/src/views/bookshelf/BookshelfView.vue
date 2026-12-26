@@ -11,7 +11,7 @@ import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
 import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
 import { isCacheJobId } from '@/views/admin/cacheTask'
-import { filterMultiSource, groupSearchResults, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
+import { bookGroupIdentity, filterMultiSource, groupSearchResults, normalizedBookTitle, pickPreferredVariant, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
 import { createSearchHistory } from './searchHistory'
 import { buildSearchScopeOptions, resolveSearchScope, SEARCH_SOURCE_LIMIT } from './searchScope'
 import { detectHorizontalSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
@@ -124,7 +124,7 @@ const results = computed(() => sortSearchResults(filterMultiSource(allResults.va
   return [{
   ...result,
   variants,
-  current: variants.find(variant => variant.key === selectedVariants.value[result.key]) ?? variants[0]!,
+  current: variants.find(variant => variant.key === selectedVariants.value[result.key]) ?? pickPreferredVariant(variants)!,
   }]
 }))
 const removing = ref(false)
@@ -234,7 +234,10 @@ watch(query, (next, prev) => {
 function isBookInShelf(item: Model<'SearchBook'>): boolean {
   if (addedUrls.value[searchBookIdentity(item.source_id, item.book_url)]) return true
   const list = books.value?.items ?? []
-  return list.some(b => (b.active_source_id === item.source_id && b.active_book_url === item.book_url) || (b.name.trim() === item.name.trim() && (b.author || '').trim() === (item.author || '').trim()))
+  const title = normalizedBookTitle(item.name)
+  const identity = bookGroupIdentity(item.name, item.author)
+  return list.some(b => (b.active_source_id === item.source_id && b.active_book_url === item.book_url)
+    || (Boolean(title) && bookGroupIdentity(b.name, b.author) === identity))
 }
 let listOwner = getSession()?.user.id
 let loadSerial = 0
