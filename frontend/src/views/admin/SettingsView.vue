@@ -19,7 +19,7 @@ async function reset() { try { await ElMessageBox.confirm('恢复默认主题和
 </script>
 <template>
   <main class="page-width settings-density settings-home">
-    <div class="page-heading"><div><h1>设置<span class="heading-dot">.</span></h1></div></div>
+    <div class="page-heading"><div><h1>设置</h1></div></div>
     <section class="surface account-security" aria-labelledby="account-security-heading">
       <h2 id="account-security-heading">账号与安全</h2>
       <div class="button-row">
@@ -46,7 +46,7 @@ async function reset() { try { await ElMessageBox.confirm('恢复默认主题和
       <p class="muted">主题和字号按账号同步，书卷主题和导入字体仅保存在本机。</p><ElForm class="appearance-controls" label-position="top" :disabled="config.loading"><ElFormItem label="阅读主题"><ElSelect :model-value="config.theme" aria-label="阅读主题" @update:model-value="config.setTheme"><ElOption label="日间" value="day" /><ElOption label="夜间" value="night" /><ElOption label="羊皮纸" value="paper" /><ElOption label="护眼" value="green" /><ElOption label="书卷" value="scroll" /></ElSelect></ElFormItem><ElFormItem label="正文字号"><ElInputNumber :model-value="config.fontSize" aria-label="正文字号" :min="14" :max="32" :step="1" :precision="0" @update:model-value="value => value != null && config.setFont(value)" /></ElFormItem></ElForm>
       <ReaderFontPicker :appearance="fontAppearance" />
       <p role="status" class="muted">{{ config.saveStatus }}</p><div class="button-row"><ElButton v-if="config.error || config.dirty" :disabled="config.loading || config.saving" @click="config.retry">重试设置同步</ElButton><ElButton :disabled="config.loading || config.saving" @click="reset">恢复默认阅读设置</ElButton></div>
-    </section><section class="surface appearance-preview" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), fontFamily: fontAppearance.family.value }" aria-label="阅读外观预览"><p>外观预览</p><h2>山间来信</h2><p :style="{ fontSize: `${config.fontSize}px` }">翻开书页，让文字按照你喜欢的方式呈现。风穿过山林，故事在下一页继续。</p></section>
+    </section><section class="surface appearance-preview" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), fontFamily: fontAppearance.family.value }" aria-label="阅读外观预览"><h2>山间来信</h2><p :style="{ fontSize: `${config.fontSize}px` }">翻开书页，让文字按照你喜欢的方式呈现。风穿过山林，故事在下一页继续。</p></section>
   </main>
 </template>
 <style scoped>
