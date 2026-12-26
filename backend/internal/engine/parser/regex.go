@@ -2,7 +2,6 @@ package parser
 
 import (
 	"fmt"
-	"regexp"
 )
 
 // evalRegex 用 RE2 求值正则规则（`:` 前缀触发）。提取每个匹配的 group 1
@@ -11,7 +10,7 @@ func evalRegex(rule, content string) ([]string, error) {
 	if rule == "" {
 		return []string{content}, nil
 	}
-	re, err := regexp.Compile(rule)
+	re, err := compileCachedRegexp(rule)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRuleSyntax, err)
 	}

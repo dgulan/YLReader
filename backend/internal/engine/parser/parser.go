@@ -546,7 +546,7 @@ func splitReplace(rule string) (body, repl, replacement string, first bool) {
 // applyReplace 对列表逐项做正则替换。re 为 RE2 语法（与 Legado Java 正则存在
 // 差异，仅支持 RE2 子集）。
 func applyReplace(list []string, re, replacement string, first bool) []string {
-	rege, err := regexp.Compile(re)
+	rege, err := compileCachedRegexp(re)
 	if err != nil {
 		return list
 	}
