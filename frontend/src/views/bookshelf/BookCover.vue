@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getSession, getSessionGeneration, sessionEvents } from '@/api/client'
-import { cachedBookCover, coverBase, invalidateBookCover, loadBookCover, prioritizeBookCover } from './coverCache'
+import { cachedBookCover, coverBase, invalidateBookCover, loadBookCover, prioritizeBookCover, retainBookCover } from './coverCache'
 
 const props = defineProps<{ title: string; bookId?: string; revision?: number; shelfOwner?: string; url?: string | null; base?: string | null; local?: boolean }>()
 const host = ref<HTMLElement>(), visible = ref(false), src = ref('')
@@ -11,6 +11,8 @@ const owner = ref(getSession()?.user.id)
 const generation=ref(getSessionGeneration())
 let observer: IntersectionObserver | undefined, viewportObserver: IntersectionObserver | undefined
 let foreground = false
+let retainedKey = '', release: (() => void) | undefined
+function unpin() { release?.(); release = undefined; retainedKey = '' }
 const label = computed(() => props.local ? '私人藏书' : '在线阅读')
 const shortTitle = computed(() => Array.from(props.title).slice(0, 6).join(''))
 
@@ -43,6 +45,7 @@ onMounted(() => {
   observer.observe(host.value)
 })
 onBeforeUnmount(() => {
+  unpin()
   sessionEvents.removeEventListener('change', syncOwner)
   observer?.disconnect()
   viewportObserver?.disconnect()
@@ -67,6 +70,9 @@ function onImageError(event: Event) {
 watch(() => [visible.value, props.bookId, props.url, owner.value, props.base, props.shelfOwner, props.local, generation.value, props.revision] as const, async ([shown, id, raw, user, base, shelfOwner, local, startGeneration, revision], _, cleanup) => {
   const coverKey = raw || (local && id ? 'local:imported-cover' : '')
   const context = coverBase(coverKey, base)
+  const identity = id && user && coverKey && (shelfOwner === undefined || shelfOwner === user)
+    ? JSON.stringify([user, startGeneration, id, coverKey, context, revision]) : ''
+  if (retainedKey !== identity) unpin()
   if (shelfOwner !== undefined && shelfOwner !== user) {
     src.value = ''
     return
@@ -77,6 +83,10 @@ watch(() => [visible.value, props.bookId, props.url, owner.value, props.base, pr
     // A remounted card can already have this decoded Blob when the observer
     // fires. Do not clear and reassign the same src in one Vue render batch:
     // the DOM image survives, but no new load event would restore imageReady.
+    if ((cached || shown) && coverKey && !release) {
+      retainedKey = identity
+      release = retainBookCover(user, id, coverKey, context, revision)
+    }
     if (cached) { src.value = cached; return }
   }
   src.value = ''
