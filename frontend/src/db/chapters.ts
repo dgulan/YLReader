@@ -43,8 +43,8 @@ export async function getChapter(owner: string, bookId: string, index: number, c
 export async function deleteChapter(owner: string, bookId: string, index: number) {
   await db.chapters.delete(chapterKey(owner, bookId, index))
 }
-export async function retainWindow(owner: string, bookId: string, center: number) {
-  await db.chapters.where('[owner+bookId]').equals([owner, bookId]).filter(c => Math.abs(c.index - center) > 2).delete()
+export async function retainWindow(owner: string, bookId: string, center: number, keep?: ReadonlySet<number>) {
+  await db.chapters.where('[owner+bookId]').equals([owner, bookId]).filter(c => keep ? !keep.has(c.index) : Math.abs(c.index - center) > 2).delete()
 }
 export async function clearUserCache(owner: string) {
   ownerClears.set(owner, Symbol())

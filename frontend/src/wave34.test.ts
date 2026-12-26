@@ -243,7 +243,9 @@ it('W34 0283 trims the active book window even if obsolete neighbors never finis
   })
   const context = chapterContext(makeBook(id))
   for (const [u, b, i] of [[owner, id, 0], [owner, id, 2], [owner, other, 0], [peer, id, 0]] as const)
-    await putChapter(u, b, i, context, body(i))
+    await putChapter(u, b, i, context, u === owner && b === id && i === 2
+      ? { ...body(i), chapter: { ...chapter(i), url: 'https://fixture.invalid/stale-chapter/2' } }
+      : body(i))
   await db.positions.put({ owner: peer, key: bookKey(peer, id), base: { book_id: id, chapter_index: 0, char_offset: 7, chapter_ratio: 0, version: 1 }, index: 0, offset: 7, dirty: true })
   vi.spyOn(api, 'settings').mockResolvedValue({})
   vi.spyOn(api, 'book').mockImplementation(async id => makeBook(id))
@@ -251,8 +253,12 @@ it('W34 0283 trims the active book window even if obsolete neighbors never finis
   vi.spyOn(api, 'progress').mockResolvedValue({ book_id: id, chapter_index: 3, char_offset: 0, chapter_ratio: 0, version: 1 })
   vi.spyOn(api, 'saveProgress').mockResolvedValue({ book_id: id, chapter_index: 4, char_offset: 0, chapter_ratio: 0, version: 2 })
   const requests: { index: number; signal?: AbortSignal }[] = []
+  let firstForward = true
   vi.spyOn(api, 'content').mockImplementation(async (_book, index, signal) => {
     requests.push({ index, signal })
+    // Forward-first queue now reaches 5 before 2. Fail just that initial
+    // attempt so the prior-trim fixture still has only chapters 2 and 3.
+    if (index === 5 && firstForward) { firstForward = false; throw new Error('fixture prefetch unavailable') }
     if ((index === 4 || index === 2) && !waiting.has(index)) {
       waiting.add(index)
       return index === 4 ? first.promise : second.promise

@@ -314,10 +314,11 @@ const entries = computed(() => {
 })
 const directoryUnavailable = computed(() => Boolean(toc.value && toc.value.total > 0 && toc.value.items.length === 0))
 const readableChapterCount = computed(() => (toc.value?.items ?? []).filter(chapter => !chapter.is_volume).length)
-const readableChapterIndices = computed(() => new Set((toc.value?.items ?? []).flatMap(chapter =>
+const readableChapterOrder = computed(() => [...new Set((toc.value?.items ?? []).flatMap(chapter =>
   !chapter.is_volume && typeof chapter.chapter_index === 'number' && Number.isSafeInteger(chapter.chapter_index)
     && chapter.chapter_index >= 0 ? [chapter.chapter_index] : [],
-)))
+))])
+const readableChapterIndices = computed(() => new Set(readableChapterOrder.value))
 const directoryComplete = computed(() => liveDirectory.value && !!toc.value && toc.value.total > 0 &&
   toc.value.total === book.value?.total_chapters && readableChapterCount.value === toc.value.total &&
   readableChapterIndices.value.size === toc.value.total)
@@ -682,9 +683,29 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean; pref
     restoring.value = false
     if (!bootstrapOffline.value && cacheOwnerActive.value && request.bookId === bookId.value &&
         book.value && chapterContext(book.value) === request.context) {
-      // Prune the committed online chapter's window before its neighbors can stall.
-      void retainWindow(request.owner, request.bookId, i).catch(() => undefined)
-      const neighbors = [i + 1, i + 2, i - 1, i - 2].filter(n => n >= 0 && n < total)
+      const order = readableChapterOrder.value, pos = order.indexOf(i)
+      let neighbors: number[], keep: ReadonlySet<number> | undefined
+      if (pos >= 0) {
+        // Directory indices can be sparse. Retain and prefetch adjacent
+        // readable positions, rather than inventing numeric chapter indices.
+        neighbors = [pos + 1, pos + 2, pos - 1, pos - 2].flatMap(p => order[p] === undefined ? [] : [order[p]!])
+        keep = new Set([i, ...neighbors])
+      } else {
+        // Incomplete/missing directory: preserve the numeric fallback, but
+        // prefer actual immediate neighbours reported by the chapter API.
+        const valid = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n !== i
+        const next = loaded.result.next_chapter_index, prev = loaded.result.prev_chapter_index
+        const reported = [next, prev].filter(valid)
+        // Do not guess a numeric successor on a side that explicitly reports
+        // a non-contiguous adjacent chapter or end of the book.
+        const side = (neighbor: number | null | undefined, delta: number) =>
+          neighbor === null ? [] : valid(neighbor) && neighbor !== i + delta ? [neighbor]
+            : [i + delta, i + 2 * delta].filter(n => n >= 0 && n < total)
+        neighbors = [...new Set([...reported, ...side(next, 1), ...side(prev, -1)])].slice(0, 4)
+        if (reported.some(n => Math.abs(n - i) > 2)) keep = new Set([i, ...neighbors])
+      }
+      // Prune before neighbors can stall, retaining known sparse positions.
+      void retainWindow(request.owner, request.bookId, i, keep).catch(() => undefined)
       void preloadChapters(neighbors, signal, async index => {
         if (current()) await fetchChapter({ ...request, index, refresh: false, preferCache: true })
       })
@@ -920,6 +941,7 @@ function online() {
   })
 }
 function checkpoint() {
+  if (!sameSession(ownerSession) || disposed) return
   clearTimeout(timer); capture()
   const epoch = saveEpoch
   // A slow in-flight PUT must not delay the newest local checkpoint.

@@ -42,11 +42,24 @@ export const restoreSession = ()=>browserOp(()=>browser.restore())
 export const logoutSession = ()=>browserOp(()=>browser.logout())
 export const listDevices = (after?:string)=>browserOp(()=>browser.devices(after))
 export const revokeDevice = (id?:string)=>browserOp(()=>browser.revokeDevice(id))
+// Synchronous pagehide hooks start owner-scoped local checkpoints before
+// invalidating the session projection. No asynchronous work is awaited here.
+const beforeSessionInvalidate = new Set<(event: Event) => void>()
+export function onBeforeSessionInvalidate(callback: (event: Event) => void) {
+  beforeSessionInvalidate.add(callback)
+  return () => { beforeSessionInvalidate.delete(callback) }
+}
 export function startSessionLifecycle() {
   try { clearLegacyBrowserCredentialKeys(sessionStorage); clearLegacyBrowserCredentialKeys(localStorage) } catch { /* No legacy credentials are ever read. */ }
   const resync=()=>{ if(sessionSnapshot().state!=='logout-unconfirmed') void restoreSession().catch(()=>{}) }
   window.addEventListener('storage',e=>{if(e.key!==changeKey)return; browser.invalidate();resync()})
-  window.addEventListener('pagehide',()=>{ if(sessionSnapshot().state==='signed-in') browser.invalidate() })
+  window.addEventListener('pagehide',event=>{
+    if(sessionSnapshot().state!=='signed-in')return
+    for(const checkpoint of [...beforeSessionInvalidate]) {
+      try { checkpoint(event) } catch { /* Checkpoint failure cannot delay hiding the protected UI. */ }
+    }
+    browser.invalidate()
+  })
   window.addEventListener('pageshow',e=>{if(e.persisted)resync()})
   window.addEventListener('online',resync)
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')resync()})
