@@ -367,8 +367,13 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 				break
 			}
 		}
-		if err := s.books.UpdateTOCMeta(ctx, tx, userID, book.ID, newTotal, latestTitle, latestAt); err != nil {
-			return err
+		// Skip even a no-op UPDATE: the legacy trigger increments on every write.
+		// The locked live book and directory are the comparison baseline.
+		if !sameTOCContents(old, chapters) || newTotal != int(current.TotalChapters) ||
+			!sameOptionalString(current.LatestChapterTitle, &latestTitle) || !sameTOCTime(current.LatestChapterAt, latestAt) {
+			if err := s.books.UpdateTOCContext(ctx, tx, userID, book.ID, newTotal, latestTitle, latestAt); err != nil {
+				return err
+			}
 		}
 		if newTotal < int(current.TotalChapters) {
 			if err := s.overrides.MarkStaleFrom(ctx, tx, userID, book.ID, int32(newTotal)); err != nil {
@@ -391,6 +396,29 @@ func sameSource(a, b *uuid.UUID) bool {
 
 func sameOptionalString(a, b *string) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+// Compare the persisted catalogue payload, not surrogate IDs or write timestamps
+// (ReplaceTOC recreates rows), so identical refreshes do not invalidate caches.
+func sameTOCContents(old []*repository.Chapter, next []repository.Chapter) bool {
+	if len(old) != len(next) {
+		return false
+	}
+	for i, prior := range old {
+		ch := next[i]
+		if (prior.ChapterIndex == nil) != (ch.ChapterIndex == nil) ||
+			(prior.ChapterIndex != nil && *prior.ChapterIndex != *ch.ChapterIndex) ||
+			prior.SortOrder != ch.SortOrder || prior.Title != ch.Title || prior.NormalizedTitle != ch.NormalizedTitle ||
+			prior.URL != ch.URL || prior.URLHash != ch.URLHash || prior.IsVolume != ch.IsVolume ||
+			prior.IsVIP != ch.IsVIP || prior.WordCount != ch.WordCount || !sameTOCTime(prior.PublishedAt, ch.PublishedAt) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameTOCTime(a, b *time.Time) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && a.Equal(*b))
 }
 
 func sameTOCSnapshot(a, b []*repository.Chapter) bool {

@@ -414,13 +414,25 @@ func (r *MappingRepository) ListByBook(ctx context.Context, q Querier, userID, b
 }
 
 // UpdateTOCMeta 更新书籍目录元数据（总数 / 最新章节）。
-// latestAt 为 nil 时保持原值（COALESCE），避免目录缺少发布时间时把已有值清空。
+// latestAt is the caller's resolved date (nil clears the prior date).
 func (r *BookRepository) UpdateTOCMeta(ctx context.Context, q Querier, userID, bookID uuid.UUID, totalChapters int, latestTitle string, latestAt *time.Time) error {
+	return r.updateTOCMeta(ctx, q, userID, bookID, totalChapters, latestTitle, latestAt, false)
+}
+
+// UpdateTOCContext invalidates cached chapter context for a changed active directory.
+// The legacy trigger assigns OLD.version + 1, not NEW.version + 1, so both
+// schemas advance exactly once. Call only when the actual directory/summary changed.
+func (r *BookRepository) UpdateTOCContext(ctx context.Context, q Querier, userID, bookID uuid.UUID, totalChapters int, latestTitle string, latestAt *time.Time) error {
+	return r.updateTOCMeta(ctx, q, userID, bookID, totalChapters, latestTitle, latestAt, true)
+}
+
+func (r *BookRepository) updateTOCMeta(ctx context.Context, q Querier, userID, bookID uuid.UUID, totalChapters int, latestTitle string, latestAt *time.Time, bumpVersion bool) error {
 	_, err := q.Exec(ctx, `UPDATE books SET
 			total_chapters = $3,
 			latest_chapter_title = $4,
-			latest_chapter_at = $5
-		WHERE id = $1 AND user_id = $2`, bookID, userID, totalChapters, latestTitle, latestAt)
+			latest_chapter_at = $5,
+			version = CASE WHEN $6 THEN version + 1 ELSE version END
+		WHERE id = $1 AND user_id = $2`, bookID, userID, totalChapters, latestTitle, latestAt, bumpVersion)
 	return err
 }
 
