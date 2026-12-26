@@ -18,6 +18,7 @@ import (
 
 type tocStateFetcher struct {
 	urls   []string
+	titles map[string]string
 	before func()
 }
 
@@ -31,7 +32,11 @@ func (f *tocStateFetcher) Get(_ context.Context, target string, _ http.Header) (
 	if target == "https://example.com/book" || target == "https://example.com/target" {
 		body = "<ul>"
 		for _, url := range f.urls {
-			body += fmt.Sprintf(`<li><a href="/%s">%s</a></li>`, url, url)
+			title := url
+			if f.titles[url] != "" {
+				title = f.titles[url]
+			}
+			body += fmt.Sprintf(`<li><a href="/%s">%s</a></li>`, url, title)
 		}
 		body += "</ul>"
 	}
@@ -315,5 +320,60 @@ func TestTOCStateDatabaseFailureRollsBackAllWrites(t *testing.T) {
 	book2, _ := s.books.Get(ctx, f.pool, f.user, f.book)
 	if len(rows) != 3 || rows[0].URL != "https://example.com/a" || got.Version != p.Version || got.ChapterIndex != 0 || len(marks) != 1 || marks[0].ID != mark.ID || marks[0].ChapterIndex != 0 || book.Version != book2.Version {
 		t.Fatal("partial refresh survived rollback", got, marks, book2)
+	}
+}
+
+func TestTOCStateChangedContextOnceAndUnchangedRefresh(t *testing.T) {
+	f, s, ft := tocStateSeed(t)
+	ctx := context.Background()
+	get := func() *repository.Book {
+		t.Helper()
+		b, err := s.books.Get(ctx, f.pool, f.user, f.book)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	refresh := func() {
+		t.Helper()
+		if err := tocStateRefresh(t, f, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := get()
+	refresh() // Reorder
+	after := get()
+	if after.Version != before.Version+1 {
+		t.Fatalf("reorder version %d -> %d, want +1", before.Version, after.Version)
+	}
+	refresh() // Identical persisted directory and summary
+	if b := get(); b.Version != after.Version {
+		t.Fatalf("identical directory bumped version %d -> %d", after.Version, b.Version)
+	}
+	ft.titles = map[string]string{"a": "renamed"} // Non-final chapter, same positions and summary
+	refresh()
+	renamed := get()
+	if renamed.Version != after.Version+1 {
+		t.Fatalf("non-final label change version %d -> %d, want +1", after.Version, renamed.Version)
+	}
+	refresh()
+	if b := get(); b.Version != renamed.Version {
+		t.Fatalf("identical renamed directory bumped version %d -> %d", renamed.Version, b.Version)
+	}
+	// Legacy deliberately increments on every book update. Preserve that
+	// frozen behavior, and specifically assert that v2 reading touches do not.
+	var v2 bool
+	if err := f.pool.QueryRow(ctx, `SELECT to_regclass('public.product_database_identity') IS NOT NULL`).Scan(&v2); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.books.TouchLastRead(ctx, f.pool, f.user, f.book); err != nil {
+		t.Fatal(err)
+	}
+	want := renamed.Version
+	if !v2 {
+		want++
+	}
+	if b := get(); b.Version != want || b.LastReadAt == nil {
+		t.Fatalf("TouchLastRead v2=%v version=%d want=%d last_read=%v", v2, b.Version, want, b.LastReadAt)
 	}
 }
