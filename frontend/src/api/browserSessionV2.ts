@@ -139,12 +139,16 @@ export class BrowserSessionV2 {
     if (this.snapshot().state === 'logout-unconfirmed') throw new BrowserSessionError(409, 'logout_unconfirmed')
     if (this.recover?.generation === generation) return this.recover.work
     const work = (async () => {
-      const r = await this.perform('/auth/me')
+      // Bound the whole response, including a stalled body. Only the
+      // winning result may publish; a late response cannot adopt an account.
+      const { r, a } = await withDeadline(async signal => {
+        const r = await this.perform('/auth/me', { signal })
+        if (generation !== this.generation) throw new BrowserSessionError(409, 'stale_session_projection')
+        return { r, a: r.ok ? accountFrom(await r.json()) : null }
+      }, 8_000)
       if (generation !== this.generation) throw new BrowserSessionError(409, 'stale_session_projection')
       if (r.status === 401) { this.publish('signed-out', null); return null }
-      if (!r.ok) throw new BrowserSessionError(r.status, 'account_recovery_unavailable')
-      const a = accountFrom(await r.json())
-      if (generation !== this.generation) throw new BrowserSessionError(409, 'stale_session_projection')
+      if (!r.ok || !a) throw new BrowserSessionError(r.status, 'account_recovery_unavailable')
       this.publish('signed-in', a, this.receipt(r))
       return a
     })().finally(() => { if (this.recover?.work === work) this.recover = undefined })
