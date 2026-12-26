@@ -145,7 +145,7 @@ function cacheSessionChanged() {
 }
 const book = ref<Model<'Book'>>(), toc = ref<Model<'ChapterList'>>(), content = ref<Model<'ChapterContent'>>()
 const baseProgress = ref<Model<'Progress'>>(), conflict = ref<Model<'Progress'>>()
-const liveDirectory = ref(false)
+const liveDirectory = ref(false), bootstrapOffline = ref(false)
 const recovery = ref<{ draft: boolean }>()
 const recoveryDraft = ref<{ index: number; offset: number }>()
 const recoveryTrusted = ref(false)
@@ -287,8 +287,9 @@ async function openBookmarks() {
 async function visitBookmark(mark: Model<'Bookmark'>) { await changeChapter(mark.chapter_index, mark.char_offset) }
 async function openOverride() { clearTimeout(timer); capture(); void flush(); await overrideDialog.value?.open() }
 async function overrideUpdated(targetIndex: number) {
+  controller.abort()
   try { await deleteChapter(owner, bookId.value, targetIndex) } catch { /* Best-effort cache invalidation. */ }
-  if (index.value === targetIndex) await openChapter(targetIndex, offset.value)
+  if (index.value === targetIndex) await openChapter(targetIndex, offset.value, { refresh: true })
 }
 async function openSwitcher() { if (!canSwitchSource.value) return; clearTimeout(timer); capture(); if (!await flush()) { saveError.value = '请先同步阅读进度或解决冲突，再切换书源'; return }; await switcher.value?.open() }
 async function switched() {
@@ -313,10 +314,11 @@ const entries = computed(() => {
 })
 const directoryUnavailable = computed(() => Boolean(toc.value && toc.value.total > 0 && toc.value.items.length === 0))
 const readableChapterCount = computed(() => (toc.value?.items ?? []).filter(chapter => !chapter.is_volume).length)
-const readableChapterIndices = computed(() => new Set((toc.value?.items ?? []).flatMap(chapter =>
+const readableChapterOrder = computed(() => [...new Set((toc.value?.items ?? []).flatMap(chapter =>
   !chapter.is_volume && typeof chapter.chapter_index === 'number' && Number.isSafeInteger(chapter.chapter_index)
     && chapter.chapter_index >= 0 ? [chapter.chapter_index] : [],
-)))
+))])
+const readableChapterIndices = computed(() => new Set(readableChapterOrder.value))
 const directoryComplete = computed(() => liveDirectory.value && !!toc.value && toc.value.total > 0 &&
   toc.value.total === book.value?.total_chapters && readableChapterCount.value === toc.value.total &&
   readableChapterIndices.value.size === toc.value.total)
@@ -631,16 +633,36 @@ async function boundDeadline<T>(signal: AbortSignal, ms: number, run: (signal: A
     return await withDeadline(async deadline => {
       const combined = AbortSignal.any([signal, deadline])
       try { const value = await run(combined); combined.throwIfAborted(); return value }
-      catch (error) { signal.throwIfAborted(); deadline.throwIfAborted(); throw error }
+      catch (error) {
+        signal.throwIfAborted(); deadline.throwIfAborted()
+        // An interrupted transport can reject with AbortError without either
+        // of our controllers being cancelled (e.g. mobile network handover).
+        if (typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError') {
+          throw new TypeError('网络连接中断，请重试')
+        }
+        throw error
+      }
     }, ms)
   } catch (error) { signal.throwIfAborted(); throw error }
 }
 function fetchChapter(request: ChapterRequest) {
+  // Compare against this request's own live directory row, not the current
+  // visible chapter. Missing/offline rows cannot prove a cached copy stale.
+  const matches = (cached: Model<'ChapterContent'>) => {
+    const row = liveDirectory.value && toc.value?.items.find(c => c.chapter_index === request.index && !c.is_volume)
+    if (!row) return true
+    if (row.url && cached.chapter?.url && cached.chapter.url !== row.url) return false
+    if (Boolean(cached.is_overridden) !== Boolean(row.is_overridden)) return false
+    return !row.is_overridden || (
+      (!row.override_source_id || cached.source_id === row.override_source_id) &&
+      (!row.override_url || !cached.chapter?.override_url || cached.chapter.override_url === row.override_url)
+    )
+  }
   const check = readingCacheValidity(request.owner, request.bookId, request.signal)
-  return loadChapter(request, { fetch: async (id, index, signal, refresh) => {
-    const cached = !refresh && (offline.value || await getChapter(request.owner, id, index, request.context).then(Boolean, () => false))
+  return loadChapter({ ...request, matches }, { fetch: async (id, index, signal, refresh) => {
+    const cached = !refresh && await getChapter(request.owner, id, index, request.context).then(c => Boolean(c && matches(c)), () => false)
     check()
-    return boundDeadline(signal, cached ? 6_000 : 15_000, sig => api.content(id, index, sig, refresh))
+    return boundDeadline(signal, cached ? 2_500 : 15_000, sig => api.content(id, index, sig, refresh))
   }, read: getChapter, write: putChapter,
     cacheError: () => { saveError.value = '章节缓存不可用，离线阅读暂不可用' },
   })
@@ -648,8 +670,8 @@ function fetchChapter(request: ChapterRequest) {
 async function openChapter(i: number, at = 0, options: { refresh?: boolean; preferCache?: boolean } = {}) {
   if (!book.value) return false
   controller.abort(); controller = new AbortController(); const signal = controller.signal, serial = ++generation
-  const request = { owner, bookId: bookId.value, context: chapterContext(book.value), index: i, signal, refresh: options.refresh, preferCache: options.preferCache }, total = book.value.total_chapters
-  const current = () => !signal.aborted && serial === generation
+  const request = { owner, bookId: bookId.value, context: chapterContext(book.value), index: i, signal, refresh: options.refresh, preferCache: options.preferCache ?? !options.refresh }, total = book.value.total_chapters
+  const current = () => !signal.aborted && serial === generation && sameSession(ownerSession)
   loading.value = true; restoring.value = true; error.value = ''; failedChapter = undefined
   try {
     const loaded = await fetchChapter(request)
@@ -659,16 +681,38 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean; pref
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     if (!current()) return false
     restoring.value = false
-    if (!loaded.cached && cacheOwnerActive.value && request.bookId === bookId.value &&
+    if (!bootstrapOffline.value && cacheOwnerActive.value && request.bookId === bookId.value &&
         book.value && chapterContext(book.value) === request.context) {
-      // Prune the committed online chapter's window before its neighbors can stall.
-      void retainWindow(request.owner, request.bookId, i).catch(() => undefined)
-      const neighbors = [i + 1, i - 1, i + 2, i - 2].filter(n => n >= 0 && n < total)
-      void preloadChapters(neighbors, signal, index => fetchChapter({ ...request, index, refresh: false }))
+      const order = readableChapterOrder.value, pos = order.indexOf(i)
+      let neighbors: number[], keep: ReadonlySet<number> | undefined
+      if (pos >= 0) {
+        // Directory indices can be sparse. Retain and prefetch adjacent
+        // readable positions, rather than inventing numeric chapter indices.
+        neighbors = [pos + 1, pos + 2, pos - 1, pos - 2].flatMap(p => order[p] === undefined ? [] : [order[p]!])
+        keep = new Set([i, ...neighbors])
+      } else {
+        // Incomplete/missing directory: preserve the numeric fallback, but
+        // prefer actual immediate neighbours reported by the chapter API.
+        const valid = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n !== i
+        const next = loaded.result.next_chapter_index, prev = loaded.result.prev_chapter_index
+        const reported = [next, prev].filter(valid)
+        // Do not guess a numeric successor on a side that explicitly reports
+        // a non-contiguous adjacent chapter or end of the book.
+        const side = (neighbor: number | null | undefined, delta: number) =>
+          neighbor === null ? [] : valid(neighbor) && neighbor !== i + delta ? [neighbor]
+            : [i + delta, i + 2 * delta].filter(n => n >= 0 && n < total)
+        neighbors = [...new Set([...reported, ...side(next, 1), ...side(prev, -1)])].slice(0, 4)
+        if (reported.some(n => Math.abs(n - i) > 2)) keep = new Set([i, ...neighbors])
+      }
+      // Prune before neighbors can stall, retaining known sparse positions.
+      void retainWindow(request.owner, request.bookId, i, keep).catch(() => undefined)
+      void preloadChapters(neighbors, signal, async index => {
+        if (current()) await fetchChapter({ ...request, index, refresh: false, preferCache: true })
+      })
     }
     return true
   } catch (e) {
-    if (current() && !(e instanceof DOMException && e.name === 'AbortError')) {
+    if (current()) {
       failedChapter = { index: i, offset: at }
       error.value = errorText(e)
     }
@@ -715,7 +759,7 @@ async function boot(refresh = false) {
   function check() { signal.throwIfAborted(); if (!owner || getSession()?.user.id !== owner) throw new DOMException('Aborted', 'AbortError') }
   booting.value = true; loading.value = true; restoring.value = false; offline.value = false; content.value = undefined; error.value = ''; conflict.value = undefined; dirty.value = false; saveError.value = ''
   book.value = undefined; toc.value = undefined; baseProgress.value = undefined; failedChapter = undefined
-  recovery.value = undefined; liveDirectory.value = false
+  recovery.value = undefined; liveDirectory.value = false; bootstrapOffline.value = false
   recoveryDraft.value = undefined; recoveryTrusted.value = false
   try {
     check()
@@ -727,7 +771,7 @@ async function boot(refresh = false) {
       db.books.get(key).catch(() => undefined),
     ])
     check()
-    const deadline = local && cachedBook ? 6_000 : 15_000
+    const deadline = local && cachedBook ? 2_500 : 15_000
     let liveTOC: Model<'ChapterList'> | undefined, liveBook: Model<'Book'> | undefined
     const bootstrap = await loadBookBootstrap(
       { owner, bookId: requestedBook, local, signal },
@@ -744,7 +788,7 @@ async function boot(refresh = false) {
     )
     await fontAppearance.ready()
     check()
-    book.value = bootstrap.book; toc.value = bootstrap.toc; offline.value = bootstrap.offline
+    book.value = bootstrap.book; toc.value = bootstrap.toc; offline.value = bootstrap.offline; bootstrapOffline.value = bootstrap.offline
     liveDirectory.value = liveTOC === bootstrap.toc
     const current = bootstrap.progress
     if (!toc.value.total) throw new Error('目录中没有可读章节，请检查书源或导入内容')
@@ -763,7 +807,6 @@ async function boot(refresh = false) {
     const initialOffset = initialChapter !== restored.index ? 0 : restored.offset
     if (!await openChapter(initialChapter, initialOffset, {
       refresh: refresh && book.value.book_type === 'online',
-      preferCache: bootstrap.offline && !refresh,
     })) return
     check()
     if (!restored.dirty && !offline.value && current.char_offset === 0 && current.chapter_ratio > 0) {
@@ -780,7 +823,7 @@ async function boot(refresh = false) {
     // Checkpoints can use the restored progress once its chapter has opened successfully.
     baseProgress.value = confirmedBase; dirty.value = restored.dirty; conflict.value = restored.conflict
     await persistLocal().catch(() => { if (!signal.aborted) saveError.value = '本机缓存不可用' }); if (!signal.aborted && dirty.value && !conflict.value) void flush()
-  } catch (e) { if (!signal.aborted && !(e instanceof DOMException && e.name === 'AbortError')) { error.value = errorText(e); loading.value = false } }
+  } catch (e) { if (!signal.aborted && sameSession(ownerSession)) { error.value = errorText(e); loading.value = false; restoring.value = false } }
   finally { if (!signal.aborted) booting.value = false }
 }
 async function changeChapter(i: string | number, at = 0) {
@@ -898,6 +941,7 @@ function online() {
   })
 }
 function checkpoint() {
+  if (!sameSession(ownerSession) || disposed) return
   clearTimeout(timer); capture()
   const epoch = saveEpoch
   // A slow in-flight PUT must not delay the newest local checkpoint.

@@ -95,6 +95,10 @@ describe('TestR1SparseReaderComposition', () => {
     await vi.waitFor(() => expect(host?.querySelector('dialog.bookmarks-dialog .virtual-list button')).not.toBeNull())
     host!.querySelector<HTMLButtonElement>('dialog.bookmarks-dialog .virtual-list button')!.click()
     await vi.waitFor(() => expect(byLabel('跳到书签位置')?.disabled).toBe(false))
+    // Exercise the real bookmark network path with a cache miss, now that
+    // sparse directory neighbors have already been prefetched.
+    await vi.waitFor(async () => expect(await db.chapters.get(key + ':10')).toBeDefined())
+    await db.chapters.delete(key + ':10')
     const before = content.mock.calls.length
     byLabel('跳到书签位置')!.click()
     await vi.waitFor(() => expect(content.mock.calls.slice(before).some(call => call[1] === 10)).toBe(true))

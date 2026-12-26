@@ -133,3 +133,19 @@ describe('cache preference after an offline bootstrap', () => {
     await expect(work).rejects.toMatchObject({ name: 'AbortError' }); expect(io.fetch).not.toHaveBeenCalled()
   })
 })
+
+describe('FM-1 realtime directory mismatch', () => {
+  it('rejects a stale cached chapter and fetches replacement', async () => {
+    const { request, io } = fixture()
+    const fresh = { ...content, content: 'fresh' }
+    io.fetch.mockResolvedValue(fresh)
+    const checked = { ...request, preferCache: true, matches: (cached: Model<'ChapterContent'>) => cached.content === 'fresh' }
+    expect(await loadChapter(checked, io)).toEqual({ result: fresh, cached: false })
+  })
+  it('refuses stale cache even when network fails', async () => {
+    const { request, io } = fixture()
+    io.fetch.mockRejectedValue(new TypeError('offline'))
+    const checked = { ...request, preferCache: true, matches: () => false }
+    await expect(loadChapter(checked, io)).rejects.toThrow('当前章节未缓存')
+  })
+})

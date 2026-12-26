@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setSession, type Model } from '@/api/client'
 import { api } from '@/api/reader'
-import { bookKey, db } from '@/db/chapters'
+import { bookKey, db, deleteChapter } from '@/db/chapters'
 import ReaderView from './ReaderView.vue'
 
 let app: App | undefined
@@ -51,6 +51,9 @@ afterEach(() => { app?.unmount(); app = undefined; host?.remove(); setSession(nu
 describe('TestOPT17CurrentChapterProgressVisibility', () => {
   it('hides_the_previous_percentage_while_the_next_chapter_loads', async () => {
     const read = await open()
+    // Exercise actual network loading/error with a genuine cache miss.
+    await vi.waitFor(async () => expect(await db.chapters.get(bookKey('owner', 'book') + ':1')).toBeDefined())
+    await deleteChapter('owner', 'book', 1)
     let finish!: (value: Model<'ChapterContent'>) => void
     read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     button('下一章').click()
@@ -66,6 +69,9 @@ describe('TestOPT17CurrentChapterProgressVisibility', () => {
   })
   it('keeps_an_error_from_looking_like_a_completed_chapter', async () => {
     const read = await open()
+    // Exercise actual network loading/error with a genuine cache miss.
+    await vi.waitFor(async () => expect(await db.chapters.get(bookKey('owner', 'book') + ':1')).toBeDefined())
+    await deleteChapter('owner', 'book', 1)
     read.mockRejectedValueOnce(new Error('fixture chapter unavailable'))
     button('下一章').click()
     await vi.waitFor(() => expect(host.querySelector('.reader-state')?.textContent ?? '').toContain('fixture chapter unavailable'))

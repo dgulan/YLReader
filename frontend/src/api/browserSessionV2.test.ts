@@ -45,7 +45,7 @@ describe('v2 browser cookie transport', () => {
       .mockResolvedValueOnce(new Response(null,{status:204}))
     const s=new BrowserSessionV2(f)
     const check=s.restore()
-    await Promise.resolve()
+    await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(1))
     s.invalidate()
     reply(body(alice))
     await expect(check).rejects.toThrow('stale_session_projection')
@@ -127,4 +127,28 @@ it('keeps unconfirmed logout for an unrelated 409 and never clears a newer sessi
   finish(body({error:{code:'session_account_changed'}},409))
   await expect(pending).rejects.toThrow('logout_unconfirmed')
   expect(s.snapshot()).toMatchObject({state:'signed-in',user:{id:bob.id},device:'new'})
+})
+
+it.each(['fetch', 'body'])('FM-5 times out stalled me %s and permits a new restore without stale publication', async mode => {
+  vi.useFakeTimers()
+  let late!: (v: unknown) => void
+  const hang = new Promise<unknown>(resolve => { late = resolve })
+  const first = mode === 'fetch' ? hang as Promise<Response> : Promise.resolve({
+    ok: true, status: 200, json: () => hang, headers: new Headers(),
+  } as Response)
+  const f = vi.fn<typeof fetch>().mockReturnValueOnce(first).mockResolvedValueOnce(body(bob))
+  const s = new BrowserSessionV2(f)
+  try {
+    const old = s.restore().catch(e => e)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(f.mock.calls[0]![1]?.signal?.aborted).toBe(true)
+    expect(await old).toMatchObject({ name: 'RequestDeadlineError' })
+    expect((await s.restore())?.id).toBe(bob.id)
+    expect(f).toHaveBeenCalledTimes(2)
+    late(mode === 'fetch' ? body(alice) : alice)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(s.snapshot().user?.id).toBe(bob.id)
+  } finally { late?.(mode === 'fetch' ? body(alice) : alice); vi.useRealTimers() }
 })
