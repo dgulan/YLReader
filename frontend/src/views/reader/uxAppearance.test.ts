@@ -30,6 +30,7 @@ async function setup(opts: {
   initial: Model<'Progress'>; indices?: number[]; reportedTotal?: number; adjusted?: Model<'Progress'>;
   draft?: { index: number; offset: number; base: Model<'Progress'> }; bookmark?: number;
   extras?: Model<'Chapter'>[]; tocOffline?: boolean; failIndex?: number; hold?: Promise<void>;
+  bookType?: 'online' | 'local'; overridden?: boolean;
 }) {
   for (const name of ['showModal', 'close'] as const) if (!HTMLDialogElement.prototype[name]) Object.defineProperty(HTMLDialogElement.prototype, name, {
     configurable: true, value(this: HTMLDialogElement) { this.open = name === 'showModal' },
@@ -44,11 +45,11 @@ async function setup(opts: {
   const draft = opts.draft ? { ...opts.draft, key, owner, dirty: true } : undefined
   if (draft) await db.positions.put(draft)
   const localPut = vi.spyOn(db.positions, 'put')
-  const rows = (opts.indices ?? [0, 10]).map(i => row(i))
+  const rows = (opts.indices ?? [0, 10]).map(i => ({ ...row(i), is_overridden: Boolean(opts.overridden) }))
   const total = opts.reportedTotal ?? rows.length
   vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('unexpected fetch'))))
   vi.spyOn(api, 'settings').mockResolvedValue({})
-  vi.spyOn(api, 'book').mockImplementation(async id => ({ id, name: 'R2 样书', book_type: 'online',
+  vi.spyOn(api, 'book').mockImplementation(async id => ({ id, name: 'R2 样书', book_type: opts.bookType ?? 'online',
     status: 'unknown', active_source_id: source, total_chapters: total, version: 1 } as Model<'Book'>))
   const chapterApi = vi.spyOn(api, 'chapters')
   if (opts.tocOffline) chapterApi.mockRejectedValue(new TypeError('synthetic TOC unavailable'))
@@ -57,7 +58,7 @@ async function setup(opts: {
   const content = vi.spyOn(api, 'content').mockImplementation(async (requestedBook, requested) => {
     if (opts.hold && requestedBook === bookId && requested === 10) await opts.hold
     if (opts.failIndex === requested || !rows.some(c => c.chapter_index === requested)) throw new Error('夹具：没有正文')
-    return { chapter: row(requested), source_id: source, content: '当前是有足够码点校验偏移的合成正文第 ' + requested + ' 章。', cached: false, word_count: 40, is_overridden: false }
+    return { chapter: { ...row(requested), is_overridden: Boolean(opts.overridden) }, source_id: source, content: '当前是有足够码点校验偏移的合成正文第 ' + requested + ' 章。', cached: false, word_count: 40, is_overridden: Boolean(opts.overridden) }
   })
   const save = vi.spyOn(api, 'saveProgress').mockImplementation(async (_book, data, version) =>
     pos(data.chapter_index, data.char_offset ?? 0, version + 1, data.chapter_ratio ?? 0))
@@ -484,4 +485,80 @@ it('shows the actual chapter title and percentage without a false partial-direct
   await vi.waitFor(() => expect(host!.querySelector('.reader-chapter-mark-title')?.textContent).toBe('可读目录条目 10'))
   expect(host!.querySelector('.reader-chapter-mark-percent')?.textContent).toBe('· 100%')
   expect(host!.querySelector('.reader-immersive-progress')).toBeNull()
+})
+
+const headerLabels = () => Array.from(host!.querySelectorAll('.reader-header-actions button')).map(b => b.textContent?.trim())
+const settingsAction = (text: string) => Array.from(host!.querySelectorAll<HTMLButtonElement>('#reader-settings button')).find(b => b.textContent?.trim() === text)
+async function openSettingsDrawer() {
+  await vi.waitFor(() => expect(byLabel('设置')?.disabled).toBe(false))
+  byLabel('设置')!.click()
+  await vi.waitFor(() => expect(host!.querySelector('#reader-settings')).not.toBeNull())
+}
+
+it('UXR-1 keeps exactly three top-bar actions and opens the source dialog from the drawer after closing it', async () => {
+  await setup({ initial: pos(0, 0, 3) })
+  const mappings = vi.spyOn(api, 'mappings').mockResolvedValue([])
+  vi.spyOn(api, 'source').mockRejectedValue(new Error('synthetic source metadata unavailable'))
+  await vi.waitFor(() => expect(visibleTitle()).toContain('0'))
+  expect(headerLabels()).toEqual(['目录', '夜间', '设置'])
+  await openSettingsDrawer()
+  expect(settingsAction('单章换源')?.disabled).toBe(false)
+  const trigger = settingsAction('换源')
+  expect(trigger?.disabled).toBe(false)
+  trigger!.click()
+  const dialog = host!.querySelector<HTMLDialogElement>('.switch-dialog')!
+  await vi.waitFor(() => expect(dialog.open).toBe(true))
+  expect(host!.querySelector('#reader-settings')).toBeNull()
+  expect(mappings).toHaveBeenCalledWith(bookId, expect.any(AbortSignal))
+  expect(host!.querySelector('.reader-header-actions button[aria-controls="reader-settings"]')?.getAttribute('aria-expanded')).toBe('false')
+})
+
+it.each([false, true])('UXR-1 moves override action to the drawer (covered=%s), closes drawer and opens the same override dialog', async overridden => {
+  await setup({ initial: pos(0, 0, 3), overridden })
+  const sources = vi.spyOn(api, 'sources').mockResolvedValue({ page: 1, page_size: 100, total: 0, items: [] })
+  await vi.waitFor(() => expect(visibleTitle()).toContain('0'))
+  expect(headerLabels()).toEqual(['目录', '夜间', '设置'])
+  const label = overridden ? '单章覆盖中' : '单章换源'
+  if (overridden) expect(host!.querySelector('.reader-kicker')?.textContent).toContain('已单章换源')
+  await openSettingsDrawer()
+  expect(settingsAction(label)?.disabled).toBe(false)
+  settingsAction(label)!.click()
+  await vi.waitFor(() => expect(host!.querySelector<HTMLDialogElement>('.override-dialog')?.open).toBe(true))
+  expect(host!.querySelector('#reader-settings')).toBeNull()
+  expect(sources).toHaveBeenCalled()
+})
+
+it('UXR-1 local book has no source or override entry even with the drawer open', async () => {
+  await setup({ initial: pos(0, 0, 3), bookType: 'local' })
+  await vi.waitFor(() => expect(visibleTitle()).toContain('0'))
+  expect(headerLabels()).toEqual(['目录', '夜间', '设置'])
+  await openSettingsDrawer()
+  expect(settingsAction('换源')).toBeUndefined()
+  expect(settingsAction('单章换源')).toBeUndefined()
+  expect(settingsAction('单章覆盖中')).toBeUndefined()
+})
+
+it('UXR-1 keeps the direct error-screen source entry and disables override without content', async () => {
+  await setup({ initial: pos(0, 0, 3), failIndex: 0 })
+  await vi.waitFor(() => expect(host!.querySelector('.reader-error-actions')).not.toBeNull())
+  expect(headerLabels()).toEqual(['目录', '夜间', '设置'])
+  const error = host!.querySelector('.reader-error-actions')!
+  expect(Array.from(error.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['重新加载', '换源'])
+  expect(error.querySelector<HTMLButtonElement>('.reader-error-switch')?.disabled).toBe(false)
+  await openSettingsDrawer()
+  expect(settingsAction('换源')?.disabled).toBe(false)
+  expect(settingsAction('单章换源')?.disabled).toBe(true)
+})
+
+it('UXR-1 drawer source switching still refuses unresolved progress conflict', async () => {
+  await setup({ initial: pos(10, 0, 3), draft: { index: 0, offset: 2, base: pos(0, 0, 2) } })
+  const mappings = vi.spyOn(api, 'mappings').mockResolvedValue([])
+  await vi.waitFor(() => expect(host!.querySelector('.reader-conflict')).not.toBeNull())
+  await openSettingsDrawer()
+  expect(settingsAction('换源')?.disabled).toBe(false)
+  settingsAction('换源')!.click()
+  await vi.waitFor(() => expect(host!.textContent).toContain('请先同步阅读进度或解决冲突，再切换书源'))
+  expect(host!.querySelector<HTMLDialogElement>('.switch-dialog')?.open).toBe(false)
+  expect(host!.querySelector('#reader-settings')).toBeNull()
+  expect(mappings).not.toHaveBeenCalled()
 })

@@ -292,6 +292,10 @@ async function overrideUpdated(targetIndex: number) {
   if (index.value === targetIndex) await openChapter(targetIndex, offset.value, { refresh: true })
 }
 async function openSwitcher() { if (!canSwitchSource.value) return; clearTimeout(timer); capture(); if (!await flush()) { saveError.value = '请先同步阅读进度或解决冲突，再切换书源'; return }; await switcher.value?.open() }
+// The settings trigger remains mounted so native dialogs can restore focus
+// there after the drawer's own trigger has been removed.
+async function openSwitcherFromSettings() { await toggleSettings(false); await openSwitcher() }
+async function openOverrideFromSettings() { await toggleSettings(false); await openOverride() }
 async function switched() {
   resetQuickCache()
   directoryQuery.value = ''
@@ -968,8 +972,6 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       <RouterLink to="/bookshelf" aria-label="返回书架">← 书架</RouterLink>
       <span class="reader-book-title">{{ book?.name ?? '阅读器' }}</span>
       <div class="reader-header-actions">
-        <button v-if="canSwitchSource" :disabled="loading || saving" @click="openSwitcher">换源</button>
-        <button v-if="book?.book_type === 'online'" :disabled="loading || restoring || !content" @click="openOverride">{{ content?.is_overridden ? '单章覆盖中' : '单章换源' }}</button>
         <button ref="directoryTrigger" aria-haspopup="dialog" aria-controls="reader-directory" :disabled="booting || !toc" @click="openDirectory">目录</button>
         <button type="button" class="reader-day-night" :aria-label="config.theme === 'night' ? '切换到日间模式' : '切换到夜间模式'" :disabled="config.loading || booting || loading || restoring" @click="toggleDayNight">{{ config.theme === 'night' ? '日间' : '夜间' }}</button>
         <button ref="settingsToggle" type="button" class="reader-settings-toggle" :aria-expanded="settingsOpen" aria-controls="reader-settings" :disabled="booting || loading || restoring" @click="toggleSettings()">设置</button>
@@ -1076,6 +1078,12 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
             <button v-if="book?.book_type === 'online'" type="button" :disabled="loading || restoring || !content || !!error" @click="reloadChapter">刷新本章</button>
             <button ref="bookmarkTrigger" :disabled="loading || restoring || !book" @click="openBookmarks">书签</button>
             <button :disabled="loading || restoring || saving || reviewing" @click="capture(); flush(true)">保存进度</button>
+          </div>
+        </div>
+        <div v-if="book?.book_type === 'online'" class="reader-setting-group">
+          <div class="reader-setting-actions">
+            <button v-if="canSwitchSource" type="button" :disabled="loading || saving" @click="openSwitcherFromSettings">换源</button>
+            <button v-if="book?.book_type === 'online'" type="button" :disabled="loading || restoring || !content" @click="openOverrideFromSettings">{{ content?.is_overridden ? '单章覆盖中' : '单章换源' }}</button>
           </div>
         </div>
         <div v-if="canQuickCache" class="reader-setting-group">
@@ -1189,7 +1197,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   min-height: 64px;
   height: auto;
   flex-shrink: 0;
-  padding-block: max(10px, env(safe-area-inset-top)) 10px;
+  padding-block: max(9px, env(safe-area-inset-top)) 9px;
   padding-inline: max(18px, env(safe-area-inset-left)) max(18px, env(safe-area-inset-right));
   border-bottom: 1px solid #8882;
   font-size: 13px;
@@ -1197,6 +1205,12 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 .reader-header button, .reader-header a {
   flex-shrink: 0;
   white-space: nowrap;
+}
+.reader-header a {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
 }
 .reader-header span {
   overflow: hidden;
@@ -1245,9 +1259,10 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   margin: auto;
 }
 .reader-kicker {
-  color: var(--reader-muted);
+  color: var(--reader-ink);
+  opacity: .8;
   font-size: 11px;
-  letter-spacing: 2px;
+  letter-spacing: .5px;
 }
 .reader h1 {
   font-family: var(--reader-family, system-ui);
@@ -1541,27 +1556,23 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 }
 @media (max-width: 650px) {
   .reader-header {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 8px;
   }
-  .reader :is(button, select), .reader-header a {
+  .reader :is(button, select) {
     min-height: 44px;
-  }
-  .reader-header a {
-    display: inline-flex;
-    align-items: center;
   }
   .reader-header-actions {
     gap: 4px;
     max-width: 100%;
     min-width: 0;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
   }
   .reader-header-actions button {
     padding-inline: 5px;
   }
   .reader-article {
-    padding-top: calc(104px + env(safe-area-inset-top));
+    padding-top: calc(72px + env(safe-area-inset-top));
   }
   .reader h1 {
     font-size: 25px;
@@ -1580,7 +1591,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
     font-size: 16px;
   }
   .reader-messages {
-    top: calc(104px + env(safe-area-inset-top));
+    top: calc(72px + env(safe-area-inset-top));
   }
 }
 @media (max-width: 360px) {

@@ -74,7 +74,7 @@ test('mobile source switcher keeps duration, action and the second chapter row w
       { type: 'done', result: { groups: [group], total: 1, failures: [], keyword: book.name } },
     ].map(event => JSON.stringify(event)).join('\n') + '\n' })
   })
-  await page.getByRole('button', { name: '换源', exact: true }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click(); await page.locator('#reader-settings').getByRole('button', { name: '换源', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '切换书源' })
   await dialog.getByRole('button', { name: '刷新书源' }).click()
   const card = dialog.getByRole('button', { name: /备用书源/ })

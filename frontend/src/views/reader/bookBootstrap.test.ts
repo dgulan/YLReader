@@ -266,15 +266,20 @@ describe('ReaderView source switching without a usable TOC', () => {
     expect(content).not.toHaveBeenCalled()
     rejectToc(new ApiError(422, 'rule_execution_failed', null))
     await vi.waitFor(() => expect(reader.querySelector('.reader-state[role="alert"]')?.textContent).toContain('请求失败（rule_execution_failed）'))
-    const headerAction = button('换源', reader.querySelector('.reader-header')!)
+    expect(button('换源', reader.querySelector('.reader-header')!)).toBeUndefined()
     const errorAction = button('换源', reader.querySelector('.reader-state')!)
-    expect(headerAction?.disabled).toBe(false)
     expect(errorAction?.disabled).toBe(false)
+    await vi.waitFor(() => expect(button('设置', reader.querySelector('.reader-header')!)?.disabled).toBe(false))
+    button('设置', reader.querySelector('.reader-header')!)!.click()
+    await vi.waitFor(() => expect(reader.querySelector('#reader-settings')).not.toBeNull())
+    const drawerAction = button('换源', reader.querySelector('#reader-settings')!)
+    expect(drawerAction?.disabled).toBe(false)
 
     const dialog = reader.querySelector<HTMLDialogElement>('.switch-dialog')!
-    headerAction!.click()
+    drawerAction!.click()
     await vi.waitFor(() => expect(dialog.open && button('关闭', dialog)?.disabled === false).toBe(true))
     expect(dialog.textContent).toContain('当前源：原书源')
+    expect(reader.querySelector('#reader-settings')).toBeNull()
     button('关闭', dialog)!.click()
     expect(dialog.open).toBe(false)
     errorAction!.click()
@@ -303,7 +308,11 @@ describe('ReaderView source switching without a usable TOC', () => {
 
     const reader = await mountReader()
     await vi.waitFor(() => expect(reader.querySelector('.reader-state[role="alert"]')?.textContent).toContain('目录中没有可读章节'))
-    const actions = [...reader.querySelectorAll('.reader-header button, .reader-state button')]
+    const settings = reader.querySelector<HTMLButtonElement>('.reader-settings-toggle')!
+    await vi.waitFor(() => expect(settings.disabled).toBe(false))
+    settings.click()
+    await vi.waitFor(() => expect(reader.querySelector('#reader-settings')).not.toBeNull())
+    const actions = [...reader.querySelectorAll('#reader-settings button, .reader-state button')]
       .filter(node => node.textContent?.trim() === '换源')
     expect(actions).toHaveLength(bookType === 'online' ? 2 : 0)
   })

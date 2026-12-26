@@ -26,7 +26,7 @@ test('switch preview does not mutate active source and confirmed switch invalida
   else throw new Error('Switch integration tests require an isolated E2E_DB_CONTAINER or E2E_DATABASE_URL')
   await page.route(`**/api/v1/books/${book.id}/chapters?*`, async route => { const requested = new URL(route.request().url()).searchParams.get('source_id'); const current = await (await page.request.get(`/api/v1/books/${book.id}`, { headers })).json(); return route.fulfill({ json: { book_id: book.id, source_id: requested ?? current.active_source_id, total: 2, items: [0,1].map(i => ({ id: i + 1, chapter_index: i, sort_order: i, title: `第${i + 1}章`, normalized_title: `n:${i + 1}`, url: 'https://example.com/chapter', is_volume: false, word_count: 10 })) } }) })
   await page.route(`**/api/v1/books/${book.id}/content?*`, async route => { const i = Number(new URL(route.request().url()).searchParams.get('chapter_index')), current = await (await page.request.get(`/api/v1/books/${book.id}`, { headers })).json(); return route.fulfill({ json: { chapter: { id: i + 1, chapter_index: i, sort_order: i, title: `第${i + 1}章`, normalized_title: `n:${i + 1}`, url: 'https://example.com/chapter', is_volume: false, word_count: 10 }, content: current.active_source_id === a.id ? '源A正文' : '源B正文', source_id: current.active_source_id, cached: false, word_count: 10, prev_chapter_index: i ? 0 : null, next_chapter_index: i ? null : 1 } }) })
-  await page.goto(`/reader/${book.id}`); await expect(page.getByLabel('章节阅读区')).toHaveAttribute('aria-busy','false'); await expect(page.locator('.chapter-body')).toHaveText('源A正文'); await page.getByRole('button', { name: '换源', exact: true }).click()
+  await page.goto(`/reader/${book.id}`); await expect(page.getByLabel('章节阅读区')).toHaveAttribute('aria-busy','false'); await expect(page.locator('.chapter-body')).toHaveText('源A正文'); await page.getByRole('button', { name: '设置', exact: true }).click(); await page.locator('#reader-settings').getByRole('button', { name: '换源', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '切换书源' })
   const sources = dialog.getByRole('list', { name: '换源候选列表' })
   const cachedSources = () => page.evaluate(bookId => new Promise<string[]>((resolve, reject) => {
@@ -56,7 +56,7 @@ test('switch preview does not mutate active source and confirmed switch invalida
   const failedTOC = page.waitForResponse(r => r.url().includes(`/books/${book.id}/chapters?`) && r.status() === 502)
   await page.reload(); await failedTOC
   await expect(page.locator('.chapter-body')).toHaveText('源B正文')
-  await page.getByRole('button', { name: '换源', exact: true }).click()
+  await page.getByRole('button', { name: '设置', exact: true }).click(); await page.locator('#reader-settings').getByRole('button', { name: '换源', exact: true }).click()
   await expect(sources.getByRole('button', { name: /备用源B.*当前源/ })).toBeDisabled()
   await expect(sources.getByRole('button', { name: /源A.*预览切换/ })).toBeEnabled()
 
