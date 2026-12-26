@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,7 +49,7 @@ func (s *Server) ListSources(w http.ResponseWriter, r *http.Request, params List
 		writeError(w, r, err)
 		return
 	}
-	items := make([]Source, 0, len(list))
+	items := make([]rawAPISource, 0, len(list))
 	for _, src := range list {
 		items = append(items, toAPISource(src))
 	}
@@ -55,13 +57,16 @@ func (s *Server) ListSources(w http.ResponseWriter, r *http.Request, params List
 	if pageSize > 0 {
 		totalPages = (total + pageSize - 1) / pageSize
 	}
-	writeJSON(w, http.StatusOK, SourcePage{
-		Items:      items,
-		Page:       page,
-		PageSize:   pageSize,
-		Total:      total,
-		TotalPages: &totalPages,
-	})
+	writeJSON(w, http.StatusOK, struct {
+		SourcePage
+		Items []rawAPISource `json:"items"`
+	}{
+		Items: items, SourcePage: SourcePage{
+			Page:       page,
+			PageSize:   pageSize,
+			Total:      total,
+			TotalPages: &totalPages,
+		}})
 }
 
 // CreateSource 处理 POST /sources。
@@ -125,8 +130,8 @@ func (s *Server) GetSource(w http.ResponseWriter, r *http.Request, sourceId Sour
 // UpdateSource 处理 PUT /sources/{sourceId}（version 乐观锁）。
 func (s *Server) UpdateSource(w http.ResponseWriter, r *http.Request, sourceId SourceId) {
 	uid := userIDFrom(r.Context())
-	var req SourceUpdate
-	if err := decodeJSON(w, r, &req, "version"); err != nil || req.Version < 1 {
+	var req rawSourceUpdate
+	if err := decodeJSON(w, r, &req, "version"); err != nil || req.Version < 1 || !validOptionalSourceRules(req.Rules) || !validOptionalJSONObject(req.Header) {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
@@ -286,17 +291,33 @@ func (s *Server) ImportSourcesFromUrl(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(rawData)))
+	dryRun := req.DryRun != nil && *req.DryRun
+	if !dryRun && req.ExpectedPayloadSha256 != nil && *req.ExpectedPayloadSha256 != digest {
+		resp := ErrorResponse{Error: Error{Code: ErrorCode("import_preview_changed"), Message: "remote source preview changed"}}
+		if id := requestIDFrom(r.Context()); id != "" {
+			resp.Error.RequestId = &id
+		}
+		writeJSON(w, http.StatusConflict, resp)
+		return
+	}
 	sources, err := parseImportPayload(rawData)
 	if err != nil || len(sources) > 5000 {
 		writeErrorCode(w, r, http.StatusUnprocessableEntity, "validation_error")
 		return
 	}
 
-	dryRun := req.DryRun != nil && *req.DryRun
-
+	var confirmed map[string]bool
+	if req.OverwriteUrls != nil {
+		confirmed = make(map[string]bool, len(*req.OverwriteUrls))
+		for _, url := range *req.OverwriteUrls {
+			confirmed[url] = true
+		}
+	}
 	rep, err := s.Sources.Import(r.Context(), uid, sources, repository.ImportOptions{
-		Overwrite: overwrite,
-		DryRun:    dryRun,
+		Overwrite:              overwrite,
+		DryRun:                 dryRun,
+		ConfirmedOverwriteURLs: confirmed,
 	})
 	if err != nil {
 		writeError(w, r, err)
@@ -318,6 +339,7 @@ func (s *Server) ImportSourcesFromUrl(w http.ResponseWriter, r *http.Request, _ 
 	}
 	duplicateCount := len(duplicates)
 	writeJSON(w, http.StatusOK, ImportResult{
+		PayloadSha256:    &digest,
 		ImportedCount:    &rep.Success,
 		OverwrittenCount: &rep.Updated,
 		DuplicateCount:   &duplicateCount,
@@ -429,7 +451,31 @@ func applySourceCreate(dst *repository.BookSource, req SourceCreate) {
 	}
 }
 
-func applySourceUpdate(dst *repository.BookSource, req SourceUpdate) {
+type rawSourceUpdate struct {
+	SourceUpdate
+	Header json.RawMessage `json:"header"`
+	Rules  json.RawMessage `json:"rules"`
+}
+
+func validOptionalJSONObject(raw json.RawMessage) bool {
+	value := bytes.TrimSpace(raw)
+	return len(value) == 0 || value[0] == '{' && json.Valid(value)
+}
+
+// Retain the previous typed validation of known rule groups, but only the
+// original object bytes (never this parsed projection) are written.
+func validOptionalSourceRules(raw json.RawMessage) bool {
+	if !validOptionalJSONObject(raw) {
+		return false
+	}
+	if len(raw) == 0 {
+		return true
+	}
+	var value SourceRules
+	return json.Unmarshal(raw, &value) == nil
+}
+
+func applySourceUpdate(dst *repository.BookSource, req rawSourceUpdate) {
 	if req.BookSourceGroup != nil {
 		dst.BookSourceGroup = *req.BookSourceGroup
 	}
@@ -464,34 +510,33 @@ func applySourceUpdate(dst *repository.BookSource, req SourceUpdate) {
 		dst.LoginCheckJS = req.LoginCheckJs
 	}
 	if req.Header != nil {
-		if b, err := json.Marshal(*req.Header); err == nil {
-			dst.Header = b
-		}
+		dst.Header = req.Header
 	}
 	if req.Rules != nil {
-		if b, err := json.Marshal(req.Rules); err == nil {
-			dst.Rules = b
-		}
+		dst.Rules = req.Rules
 	}
 }
 
-func toAPISource(s *repository.BookSource) Source {
+type rawAPISource struct {
+	Source
+	Header json.RawMessage `json:"header,omitempty"`
+	Rules  json.RawMessage `json:"rules"`
+}
+
+func toAPISource(s *repository.BookSource) rawAPISource {
 	bt := int(s.BookSourceType)
 	ee := s.EnabledExplore
 	rt := int(s.RespondTime)
 	fc := int(s.FailureCount)
-	var header *map[string]interface{}
-	if len(s.Header) > 0 {
-		var h map[string]interface{}
-		if json.Unmarshal(s.Header, &h) == nil {
-			header = &h
-		}
+	header := s.Header
+	if !validOptionalJSONObject(header) {
+		header = nil
 	}
-	var rules SourceRules
-	if len(s.Rules) > 0 {
-		_ = json.Unmarshal(s.Rules, &rules)
+	rules := s.Rules
+	if len(rules) == 0 || !validOptionalJSONObject(rules) {
+		rules = json.RawMessage(`{}`)
 	}
-	return Source{
+	return rawAPISource{Header: header, Rules: rules, Source: Source{
 		Id:              s.ID,
 		BookSourceUrl:   s.BookSourceURL,
 		BookSourceName:  s.BookSourceName,
@@ -503,17 +548,15 @@ func toAPISource(s *repository.BookSource) Source {
 		RespondTime:     &rt,
 		Charset:         s.Charset,
 		ConcurrentRate:  s.ConcurrentRate,
-		Header:          header,
 		LoginUrl:        s.LoginURL,
 		LoginCheckJs:    s.LoginCheckJS,
-		Rules:           rules,
 		FailureCount:    &fc,
 		LastCheckedAt:   s.LastCheckedAt,
 		LastSuccessAt:   s.LastSuccessAt,
 		Version:         int(s.Version),
 		CreatedAt:       s.CreatedAt,
 		UpdatedAt:       s.UpdatedAt,
-	}
+	}}
 }
 
 // parseImportPayload 解析导入数据：对象数组或单对象。

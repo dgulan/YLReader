@@ -821,7 +821,7 @@ export interface components {
          */
         Error: {
             /** @enum {string} */
-            code: "validation_error" | "unprocessable_entity" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "progress_conflict" | "session_account_changed" | "service_unavailable" | "source_disabled" | "precondition_required" | "unsupported_rule" | "rule_execution_failed" | "sandbox_output_limit" | "relocation_failed" | "payload_too_large" | "rate_limited" | "source_request_failed" | "response_too_large" | "redirect_limit" | "source_timeout" | "import_timeout" | "sandbox_timeout" | "unsafe_url" | "blocked_private_address" | "sandbox_panic" | "internal_error" | "no_matching_source" | "override_not_found";
+            code: "validation_error" | "unprocessable_entity" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "progress_conflict" | "session_account_changed" | "service_unavailable" | "source_disabled" | "precondition_required" | "unsupported_rule" | "rule_execution_failed" | "sandbox_output_limit" | "relocation_failed" | "payload_too_large" | "rate_limited" | "source_request_failed" | "response_too_large" | "redirect_limit" | "source_timeout" | "import_timeout" | "import_preview_changed" | "sandbox_timeout" | "unsafe_url" | "blocked_private_address" | "sandbox_panic" | "internal_error" | "no_matching_source" | "override_not_found";
             message: string;
             request_id?: string;
             details?: {
@@ -1069,6 +1069,10 @@ export interface components {
              * @enum {string}
              */
             conflict_mode?: "skip" | "overwrite";
+            /** @description 预览抓取的 SHA-256；提交时不匹配则返回 409/import_preview_changed 且不写入。 */
+            expected_payload_sha256?: string;
+            /** @description 明确确认覆盖的书源 URL；提供时未列出的重复书源跳过。 */
+            overwrite_urls?: string[];
         };
         ImportFailure: {
             index: number;
@@ -1085,6 +1089,8 @@ export interface components {
             overwritten_count?: number;
             duplicate_count?: number;
             duplicates?: components["schemas"]["ImportDuplicate"][];
+            /** @description URL 导入实际抓取内容的 SHA-256。 */
+            payload_sha256?: string;
         };
         ImportDuplicate: {
             book_source_url: string;
@@ -2326,6 +2332,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
             422: components["responses"]["UnprocessableEntity"];
             502: components["responses"]["ServerError"];

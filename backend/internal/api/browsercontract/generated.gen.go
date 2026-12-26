@@ -93,6 +93,7 @@ const (
 	ErrorCodeBlockedPrivateAddress ErrorCode = "blocked_private_address"
 	ErrorCodeConflict              ErrorCode = "conflict"
 	ErrorCodeForbidden             ErrorCode = "forbidden"
+	ErrorCodeImportPreviewChanged  ErrorCode = "import_preview_changed"
 	ErrorCodeImportTimeout         ErrorCode = "import_timeout"
 	ErrorCodeInternalError         ErrorCode = "internal_error"
 	ErrorCodeMethodNotAllowed      ErrorCode = "method_not_allowed"
@@ -181,6 +182,7 @@ const (
 	ProgressConflictErrorCodeBlockedPrivateAddress ProgressConflictErrorCode = "blocked_private_address"
 	ProgressConflictErrorCodeConflict              ProgressConflictErrorCode = "conflict"
 	ProgressConflictErrorCodeForbidden             ProgressConflictErrorCode = "forbidden"
+	ProgressConflictErrorCodeImportPreviewChanged  ProgressConflictErrorCode = "import_preview_changed"
 	ProgressConflictErrorCodeImportTimeout         ProgressConflictErrorCode = "import_timeout"
 	ProgressConflictErrorCodeInternalError         ProgressConflictErrorCode = "internal_error"
 	ProgressConflictErrorCodeMethodNotAllowed      ProgressConflictErrorCode = "method_not_allowed"
@@ -597,8 +599,11 @@ type ImportResult struct {
 	Imported         int                `json:"imported"`
 	ImportedCount    *int               `json:"imported_count,omitempty"`
 	OverwrittenCount *int               `json:"overwritten_count,omitempty"`
-	Skipped          int                `json:"skipped"`
-	Updated          int                `json:"updated"`
+
+	// PayloadSha256 URL 导入实际抓取内容的 SHA-256。
+	PayloadSha256 *string `json:"payload_sha256,omitempty"`
+	Skipped       int     `json:"skipped"`
+	Updated       int     `json:"updated"`
 }
 
 // ImportURLRequest defines model for ImportURLRequest.
@@ -606,7 +611,13 @@ type ImportURLRequest struct {
 	// ConflictMode 默认 skip。显式指定时优先于旧 overwrite 字段。
 	ConflictMode *ImportURLRequestConflictMode `json:"conflict_mode,omitempty"`
 	DryRun       *bool                         `json:"dry_run,omitempty"`
-	Overwrite    *ImportURLRequestOverwrite    `json:"overwrite,omitempty"`
+
+	// ExpectedPayloadSha256 预览抓取的 SHA-256；提交时不匹配则返回 409/import_preview_changed 且不写入。
+	ExpectedPayloadSha256 *string                    `json:"expected_payload_sha256,omitempty"`
+	Overwrite             *ImportURLRequestOverwrite `json:"overwrite,omitempty"`
+
+	// OverwriteUrls 明确确认覆盖的书源 URL；提供时未列出的重复书源跳过。
+	OverwriteUrls *[]string `json:"overwrite_urls,omitempty"`
 
 	// Url 远程书源 JSON 地址（仅允许公开 http/https）
 	Url string `json:"url"`

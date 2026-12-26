@@ -489,6 +489,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
@@ -1623,6 +1625,7 @@ components:
             - redirect_limit
             - source_timeout
             - import_timeout
+            - import_preview_changed
             - sandbox_timeout
             - unsafe_url
             - blocked_private_address
@@ -1925,6 +1928,13 @@ components:
           type: string
           enum: [skip, overwrite]
           description: 默认 skip。显式指定时优先于旧 overwrite 字段。
+        expected_payload_sha256:
+          type: string
+          description: 预览抓取的 SHA-256；提交时不匹配则返回 409/import_preview_changed 且不写入。
+        overwrite_urls:
+          type: array
+          items: { type: string }
+          description: 明确确认覆盖的书源 URL；提供时未列出的重复书源跳过。
 
     ImportFailure:
       type: object
@@ -1953,6 +1963,9 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ImportDuplicate'
+        payload_sha256:
+          type: string
+          description: URL 导入实际抓取内容的 SHA-256。
 
     ImportDuplicate:
       type: object

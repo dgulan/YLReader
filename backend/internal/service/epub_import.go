@@ -412,16 +412,61 @@ func decodeEPUBHTML(data []byte) ([]byte, error) {
 
 // extractEPUBText 把 XHTML 正文按块级元素切分成纯文本。
 func extractEPUBText(data []byte) (string, string, error) {
+	text, title, _, err := extractEPUBTextSegments(data, nil)
+	return text, title, err
+}
+
+// Segment offsets are captured during the ordinary text walk. If a requested
+// anchor is absent, ambiguous, skipped by a special renderer, or out of order,
+// return the ordinary unsplit text so the caller can conservatively retain it once.
+func extractEPUBTextSegments(data []byte, fragments []string) (string, string, []string, error) {
 	data, err := decodeEPUBHTML(data)
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	doc, err := html.Parse(bytes.NewReader(data))
 	if err != nil {
-		return "", "", err
+		return "", "", nil, err
 	}
 	var b strings.Builder
-	walkEPUBText(doc, &b)
+	offsets := make(map[string]int, len(fragments))
+	counts := make(map[string]int, len(fragments))
+	for _, f := range fragments {
+		offsets[f] = -1
+	}
+	record := func(n *html.Node) {
+		for _, at := range n.Attr {
+			if at.Namespace == "" && (at.Key == "id" || n.Type == html.ElementNode && n.Data == "a" && at.Key == "name") {
+				if _, ok := offsets[at.Val]; ok {
+					offsets[at.Val] = b.Len()
+				}
+			}
+		}
+	}
+	if len(fragments) > 1 {
+		var count func(*html.Node)
+		count = func(n *html.Node) {
+			var seen map[string]bool
+			for _, at := range n.Attr {
+				if at.Namespace == "" && (at.Key == "id" || n.Type == html.ElementNode && n.Data == "a" && at.Key == "name") {
+					if _, ok := offsets[at.Val]; ok && !seen[at.Val] {
+						counts[at.Val]++
+						if seen == nil {
+							seen = make(map[string]bool)
+						}
+						seen[at.Val] = true
+					}
+				}
+			}
+			for child := n.FirstChild; child != nil; child = child.NextSibling {
+				count(child)
+			}
+		}
+		count(doc)
+		walkEPUBTextWithAnchor(doc, &b, record)
+	} else {
+		walkEPUBText(doc, &b)
+	}
 	var title string
 	if h := firstVisibleEPUBH1(doc); h != nil {
 		value := strings.Join(strings.Fields(textOfNode(h)), " ")
@@ -432,9 +477,29 @@ func extractEPUBText(data []byte) (string, string, error) {
 	text := strings.ReplaceAll(normalizeImportedText(b.String(), true), "\x00", "")
 	title = strings.ReplaceAll(title, "\x00", "")
 	if !utf8.ValidString(text) || !utf8.ValidString(title) {
-		return "", "", repository.ErrInvalidArgument
+		return "", "", nil, repository.ErrInvalidArgument
 	}
-	return text, title, nil
+	if len(fragments) > 1 {
+		prev := -1
+		for _, f := range fragments {
+			if f == "" || counts[f] != 1 || offsets[f] <= prev {
+				return text, title, nil, nil
+			}
+			prev = offsets[f]
+		}
+		parts := make([]string, len(fragments))
+		start := 0
+		for i := range fragments {
+			end := b.Len()
+			if i+1 < len(fragments) {
+				end = offsets[fragments[i+1]]
+			}
+			parts[i] = strings.ReplaceAll(normalizeImportedText(b.String()[start:end], true), "\x00", "")
+			start = end
+		}
+		return text, title, parts, nil
+	}
+	return text, title, nil, nil
 }
 
 func epubHasHiddenAttribute(n *html.Node) bool {
@@ -470,7 +535,12 @@ func firstVisibleEPUBH1(n *html.Node) *html.Node {
 	return nil
 }
 
-func walkEPUBText(n *html.Node, b *strings.Builder) {
+func walkEPUBText(n *html.Node, b *strings.Builder) { walkEPUBTextWithAnchor(n, b, nil) }
+
+func walkEPUBTextWithAnchor(n *html.Node, b *strings.Builder, anchor func(*html.Node)) {
+	if anchor != nil {
+		anchor(n)
+	}
 	switch n.Type {
 	case html.TextNode:
 		b.WriteString(n.Data)
@@ -541,7 +611,7 @@ func walkEPUBText(n *html.Node, b *strings.Builder) {
 		}
 	}
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		walkEPUBText(c, b)
+		walkEPUBTextWithAnchor(c, b, anchor)
 	}
 }
 
@@ -1235,10 +1305,34 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		}
 	}
 
+	// Resolve the archive member independently from its fragment, retaining
+	// TOC order and avoiding a second read of the same compressed member.
+	type tocRef struct {
+		entry       int
+		fragment    string
+		hasFragment bool
+	}
+	refs := make(map[string][]tocRef)
+	for i, e := range toc {
+		target := resolveHref(tocDir, e.Href)
+		if target == "" {
+			continue
+		}
+		_, fragment, has := strings.Cut(e.Href, "#")
+		if has {
+			if decoded, err := url.PathUnescape(fragment); err == nil {
+				fragment = decoded
+			} else {
+				fragment = ""
+			}
+		}
+		refs[target] = append(refs[target], tocRef{i, fragment, has})
+	}
 	type cachedSpineText struct {
-		text  string
-		title string
-		ok    bool
+		text     string
+		title    string
+		ok       bool
+		segments map[int]string
 	}
 	spineCache := make(map[string]cachedSpineText, len(spineOrder))
 	readSpineText := func(target string) (cachedSpineText, error) {
@@ -1253,7 +1347,23 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			}
 			return cachedSpineText{}, rerr
 		}
-		text, title, perr := extractEPUBText(data)
+		group := refs[target]
+		hasFragments := false
+		var fragments []string
+		var anchorRefs []tocRef
+		for _, ref := range group {
+			hasFragments = hasFragments || ref.hasFragment
+			if !ref.hasFragment && toc[ref.entry].HasChild {
+				continue
+			}
+			fragments = append(fragments, ref.fragment)
+			anchorRefs = append(anchorRefs, ref)
+		}
+		split := len(group) > 1 && hasFragments
+		if !split {
+			fragments = nil
+		}
+		text, title, parts, perr := extractEPUBTextSegments(data, fragments)
 		if perr != nil {
 			if errors.Is(perr, repository.ErrInvalidArgument) {
 				return cachedSpineText{}, perr
@@ -1262,6 +1372,28 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			return cachedSpineText{}, nil
 		}
 		item := cachedSpineText{text: text, title: title, ok: true}
+		if split {
+			item.segments = make(map[int]string, len(group))
+			if parts != nil {
+				for i, ref := range anchorRefs {
+					item.segments[ref.entry] = parts[i]
+				}
+			} else {
+				// Keep all readable text once. Preserve unresolved leaf positions as
+				// empty chapters and parent rows as headings instead of cloning the body.
+				first := group[0].entry
+				for _, ref := range group {
+					if !toc[ref.entry].HasChild {
+						first = ref.entry
+						break
+					}
+				}
+				for _, ref := range group {
+					item.segments[ref.entry] = ""
+				}
+				item.segments[first] = text
+			}
+		}
 		spineCache[target] = item
 		return item, nil
 	}
@@ -1283,7 +1415,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		return nil
 	}
 	used := make(map[string]bool)
-	for _, entry := range toc {
+	for entryIndex, entry := range toc {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
@@ -1309,7 +1441,13 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			// A blank NCX label must not hide the readable chapter in the TOC.
 			title = fmt.Sprintf("第 %d 节", readableChapters+1)
 		}
-		if err := acceptChapter(title, item.text); err != nil {
+		body := item.text
+		if item.segments != nil {
+			body = item.segments[entryIndex]
+		}
+		if body == "" && entry.HasChild {
+			chapters = append(chapters, parsedChapter{Title: title, IsVolume: true})
+		} else if err := acceptChapter(title, body); err != nil {
 			return nil, nil, err
 		}
 		used[target] = true
