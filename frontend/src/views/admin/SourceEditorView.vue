@@ -5,13 +5,14 @@ import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vu
 import { ElButton, ElInput, ElAlert, ElForm, ElFormItem, ElSwitch, ElSelect, ElOption, ElMessageBox, ElTableV2, ElAutoResizer } from 'element-plus'
 import { api } from '@/api/reader'
 import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
-import { jsonObject, sourcePatch } from './sourceDraft'
+import { jsonObject, sourcePatch, sourceObjectText } from './sourceDraft'
 const route = useRoute(), router = useRouter(), source = ref<Model<'Source'>>()
 const name = ref(''), group = ref(''), enabled = ref(true), rules = ref('{}'), header = ref('{}'), error = ref(''), notice = ref(''), busy = ref(false), stale = ref(false)
 const ruleType = ref<Model<'DebugRequest'>['rule_type']>('content'), rule = ref(''), input = ref(''), url = ref(''), debug = ref<Model<'DebugResult'>>(), debugError = ref(''), debugging = ref(false)
 const sourceId = computed(() => String(route.params.sourceId)), readonly = computed(() => source.value?.book_source_type === 3)
 const draftSignature = () => JSON.stringify([name.value, group.value, enabled.value, rules.value, header.value])
 const savedDraft = ref('')
+let savedObjects = { rules: '{}', header: '{}' }
 let deleted = false
 let generation = 0
 let sessionOwner = getSession()?.user.id
@@ -20,7 +21,7 @@ const sessionInvalidated = ref(false)
 const ownsEditor = () => !sessionInvalidated.value && sessionOwner !== undefined && getSession()?.user.id === sessionOwner
 function clearDraft() {
   source.value = undefined; name.value = ''; group.value = ''; enabled.value = true
-  rules.value = '{}'; header.value = '{}'; savedDraft.value = ''; stale.value = false
+  rules.value = '{}'; header.value = '{}'; savedDraft.value = ''; savedObjects = { rules: '{}', header: '{}' }; stale.value = false
   notice.value = ''; error.value = ''; deleted = false
 }
 function onSessionChanged() {
@@ -62,7 +63,8 @@ async function load() {
     const s = await api.source(id)
     if (!current(token, id) || s.id !== id) return
     source.value = s; name.value = s.book_source_name; group.value = s.book_source_group; enabled.value = s.enabled
-    rules.value = JSON.stringify(s.rules, null, 2); header.value = JSON.stringify(s.header ?? {}, null, 2)
+    rules.value = sourceObjectText(s, 'rules'); header.value = sourceObjectText(s, 'header')
+    savedObjects = { rules: rules.value, header: header.value }
     savedDraft.value = draftSignature(); stale.value = false; error.value = ''
   } catch (e) { if (current(token, id)) error.value = errorText(e) }
   finally { if (current(token, id)) busy.value = false }
@@ -95,10 +97,10 @@ async function save() {
   const id = entity.id, token = generation
   busy.value = true; error.value = ''; notice.value = ''
   try {
-    const patch = sourcePatch(entity.version, name.value, group.value, enabled.value, rules.value, header.value)
+    const patch = sourcePatch(entity.version, name.value, group.value, enabled.value, rules.value, header.value, savedObjects)
     const result = await api.updateSource(id, patch)
     if (!current(token, id) || result.id !== id) return
-    source.value = result; savedDraft.value = draftSignature(); notice.value = '书源已保存'; stale.value = false
+    source.value = result; savedObjects = { rules: rules.value, header: header.value }; savedDraft.value = draftSignature(); notice.value = '书源已保存'; stale.value = false
   } catch (e) {
     if (!current(token, id)) return
     stale.value = e instanceof ApiError && e.status === 409

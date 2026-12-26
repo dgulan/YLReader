@@ -31,6 +31,8 @@ func NewImportExportRepository() *ImportExportRepository { return &ImportExportR
 type ImportOptions struct {
 	// Overwrite 决定同 URL 已存在时的处理方式："skip"（默认）或 "update"。
 	Overwrite string
+	// When non-nil, only these exact source URLs may be overwritten. Empty means none.
+	ConfirmedOverwriteURLs map[string]bool
 	// DryRun requires an outer transaction that the caller rolls back. Each
 	// valid item gets a savepoint so a database error cannot poison the preview.
 	DryRun bool
@@ -99,7 +101,11 @@ func (r *ImportExportRepository) Import(ctx context.Context, q Querier, userID u
 			}
 			itemQuerier = savepoint
 		}
-		result, itemErr := r.importOne(ctx, itemQuerier, srcRepo, s, overwrite)
+		itemMode := overwrite
+		if opts.ConfirmedOverwriteURLs != nil && !opts.ConfirmedOverwriteURLs[s.BookSourceURL] {
+			itemMode = "skip"
+		}
+		result, itemErr := r.importOne(ctx, itemQuerier, srcRepo, s, itemMode)
 		if savepoint != nil {
 			if itemErr != nil {
 				if err := savepoint.Rollback(ctx); err != nil {

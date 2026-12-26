@@ -383,7 +383,8 @@ async function importFiles(files: File[], initialFailures: string[] = []) {
       if (!current()) return
       importProgress.value = `正在导入 ${index + initialFailures.length + 1} / ${total}…`
       if (!/\.(txt|epub)$/i.test(file.name)) { failures.push(file.name + '：不支持的格式'); continue }
-      if (file.size > 100 * 1024 * 1024) { failures.push(file.name + '：文件不能超过 100 MiB'); continue }
+      const limit = /\.txt$/i.test(file.name) ? 64 : 100
+      if (file.size > limit * 1024 * 1024) { failures.push(file.name + `：文件不能超过 ${limit} MiB`); continue }
       try {
         const result = await api.importBook(file)
         if (!current()) return
