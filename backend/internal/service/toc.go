@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,11 +22,11 @@ import (
 	"yreader/backend/internal/repository"
 )
 
-// 目录抓取预算（对齐 architecture.md：单次规则流程 10s 墙钟上限）。
+// 目录分页整体预算；单条规则自身的执行上限不变。
 const (
-	maxTOCPages  = 20
-	tocPageDelay = 100 * time.Millisecond
-	tocBudget    = 10 * time.Second
+	maxTOCPages  = 100
+	tocPageDelay = 50 * time.Millisecond
+	tocBudget    = 30 * time.Second
 )
 
 // ChapterListView 是 /chapters 的服务层返回。
@@ -189,7 +190,8 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	if err != nil {
 		return err
 	}
-	if tocURL != "" {
+	explicitTOCURL := tocURL != ""
+	if explicitTOCURL {
 		bookURL = tocURL
 	}
 	if bookURL == "" {
@@ -201,7 +203,7 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	}
 
 	fetchStart := time.Now()
-	chapters, err := s.fetchTOCWithHeaders(ctx, parseTOCRules(src.Rules), bookURL, scopeHeadersForTarget(src.BookSourceURL, bookURL, parseSourceHeaders(src.Header)))
+	chapters, err := s.fetchTOCFromURL(ctx, parseTOCRules(src.Rules), bookURL, scopeHeadersForTarget(src.BookSourceURL, bookURL, parseSourceHeaders(src.Header)), explicitTOCURL)
 	if err != nil {
 		s.health.RecordFailure(userID, src.ID, err)
 		return err
@@ -257,7 +259,11 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	var refs repository.TOCReferences
 	var moves []repository.BookmarkTOCMove
 	summaryOnly, appendedTotal := false, 0
-	if active {
+	// Exact duplicates have already been removed. A remaining URL conflict
+	// must reach the repository uniqueness rejection even when its ambiguous
+	// position would otherwise cause relocation to return early.
+	conflicting := hasTOCURLConflict(chapters)
+	if active && !conflicting {
 		positions, err := planTOCPositions(old, chapters)
 		if err != nil {
 			return err
@@ -317,6 +323,11 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	}
 	if err != nil {
 		return err
+	}
+	if conflicting {
+		// The uniqueness constraint is part of the schema contract. Refuse
+		// publication even if a nonconforming database accepted the rows.
+		return fmt.Errorf("%w: duplicate chapter url with conflicting metadata", sandbox.ErrRuleExecution)
 	}
 	if progress != nil {
 		progress.UserID, progress.BookID = userID, book.ID
@@ -457,68 +468,118 @@ func (s *TOCService) fetchTOC(ctx context.Context, rules tocRules, startURL stri
 }
 
 func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, startURL string, srcHeader http.Header) ([]repository.Chapter, error) {
-	if strings.TrimSpace(rules.ChapterList) == "" {
+	return s.fetchTOCFromURL(ctx, rules, startURL, srcHeader, false)
+}
+
+func (s *TOCService) fetchTOCFromURL(ctx context.Context, rules tocRules, startURL string, srcHeader http.Header, explicitTOCURL bool) ([]repository.Chapter, error) {
+	chapterList := strings.TrimSpace(rules.ChapterList)
+	if chapterList == "" {
 		return nil, fmt.Errorf("%w: toc chapterList rule is empty", sandbox.ErrRuleExecution)
 	}
-
+	reverseOrder := false
+	if (chapterList[0] == '-' || chapterList[0] == '+') && strings.TrimSpace(chapterList[1:]) != "" {
+		reverseOrder = chapterList[0] == '-'
+		chapterList = strings.TrimSpace(chapterList[1:])
+	}
 	ctx, cancel := context.WithTimeout(ctx, tocBudget)
 	defer cancel()
 
 	engine := parser.New(s.sb)
 	out := make([]repository.Chapter, 0, 512)
-	type chapterIdentity struct {
-		url, title, normalizedTitle string
-		vip                         bool
-		wordCount                   int32
-		publishedAt                 time.Time
-		hasPublishedAt              bool
-	}
-	seen := make(map[chapterIdentity]struct{})
-	visited := make(map[string]bool, maxTOCPages)
-
-	pageURL := strings.TrimSpace(startURL)
-	prevBase := pageURL
-	sortOrder := int32(0)
-	chapterIndex := int32(0)
+	visited := make(map[string]bool, maxTOCPages+1)
+	startURL = strings.TrimSpace(startURL)
+	prevBase := startURL
+	type pendingPage struct{ url, from string }
+	queue := []pendingPage{{url: startURL, from: startURL}}
+	queued := map[string]bool{tocPageKey(startURL): true}
 	pages := 0
 
-	for pageURL != "" && pages < maxTOCPages {
+	// All requested URLs, including the optional detail→catalogue hop, go
+	// through the existing guarded fetcher and metadata origin restrictions.
+	fetch := func(pageURL, from string) (string, string, error) {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return "", "", err
+		}
+		if validateHTTPURL(pageURL) != nil {
+			return "", "", fmt.Errorf("%w: invalid toc page", sandbox.ErrRuleExecution)
 		}
 		if visited[tocPageKey(pageURL)] {
-			return nil, fmt.Errorf("%w: toc pagination cycle", sandbox.ErrRuleExecution)
+			return "", "", fmt.Errorf("%w: toc pagination cycle", sandbox.ErrRuleExecution)
 		}
 		visited[tocPageKey(pageURL)] = true
-		pages++
-
 		reqHeaders := scopeHeadersForTarget(startURL, pageURL, srcHeader)
-		if pages > 1 && len(reqHeaders) > 0 {
-			reqHeaders = scopeHeadersForTarget(prevBase, pageURL, reqHeaders)
-		}
+		reqHeaders = scopeHeadersForTarget(from, pageURL, reqHeaders)
+		reqHeaders = scopeHeadersForTarget(prevBase, pageURL, reqHeaders)
 		resp, err := s.ft.Get(ctx, pageURL, reqHeaders)
 		if err != nil {
-			return nil, err
+			return "", "", err
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return "", "", err
 		}
 		if resp.StatusCode >= 400 {
-			return nil, &fetcher.HTTPStatusError{StatusCode: resp.StatusCode}
+			return "", "", &fetcher.HTTPStatusError{StatusCode: resp.StatusCode}
 		}
-
 		base := strings.TrimSpace(resp.FinalURL)
 		if base == "" {
 			base = pageURL
 		}
+		if validateHTTPURL(base) != nil {
+			return "", "", fmt.Errorf("%w: invalid toc final page", sandbox.ErrRuleExecution)
+		}
 		if tocPageKey(base) != tocPageKey(pageURL) && visited[tocPageKey(base)] {
-			return nil, fmt.Errorf("%w: toc redirect cycle", sandbox.ErrRuleExecution)
+			return "", "", fmt.Errorf("%w: toc redirect cycle", sandbox.ErrRuleExecution)
 		}
 		visited[tocPageKey(base)] = true
-		engine.SetVariable("baseUrl", base)
-		body := string(resp.Body)
+		prevBase = base
+		return base, string(resp.Body), nil
+	}
 
-		nodes, err := engine.EvalListNodes(ctx, rules.ChapterList, body)
+	for len(queue) != 0 {
+		page := queue[0]
+		queue = queue[1:]
+		key := tocPageKey(page.url)
+		delete(queued, key)
+		// A previous redirect may already have resolved to a listed page.
+		if visited[key] {
+			continue
+		}
+		if pages == maxTOCPages {
+			return nil, fmt.Errorf("%w: toc pagination limit reached", sandbox.ErrRuleExecution)
+		}
+		if pages > 0 {
+			if err := s.sleep(ctx, tocPageDelay); err != nil {
+				return nil, err
+			}
+		}
+		base, body, err := fetch(page.url, page.from)
+		if err != nil {
+			return nil, err
+		}
+		if pages == 0 && !explicitTOCURL && strings.TrimSpace(rules.BookInfoTOCURL) != "" {
+			engine.ResetVars()
+			engine.SetVariable("baseUrl", base)
+			next, err := engine.EvalNextURL(ctx, rules.BookInfoTOCURL, body)
+			if err != nil {
+				return nil, err
+			}
+			if next != "" {
+				target := resolveURL(base, next)
+				if validateHTTPURL(target) != nil {
+					return nil, fmt.Errorf("%w: invalid book info toc page", sandbox.ErrRuleExecution)
+				}
+				if tocPageKey(target) != tocPageKey(base) {
+					base, body, err = fetch(target, base)
+					if err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+		pages++
+		engine.ResetVars()
+		engine.SetVariable("baseUrl", base)
+		nodes, err := engine.EvalListNodes(ctx, chapterList, body)
 		if err != nil {
 			return nil, err
 		}
@@ -543,7 +604,6 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 				return nil, fmt.Errorf("%w: invalid toc chapter", sandbox.ErrRuleExecution)
 			}
 			chapter := repository.Chapter{
-				SortOrder:       sortOrder,
 				Title:           strings.TrimSpace(title),
 				URL:             resolveURL(base, rawURL),
 				IsVolume:        isVolume,
@@ -554,68 +614,116 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 			}
 			if isVolume {
 				chapter.NormalizedTitle = textnorm.NormalizeChapterTitle(chapter.Title)
-				chapter.URLHash = fmt.Sprintf("volume:%d", sortOrder)
-				chapter.ChapterIndex = nil
 			} else {
-				// 单参数调用：仅从标题文本提取章节号，不含章节号时返回纯标题。
 				chapter.NormalizedTitle = textnorm.NormalizeChapter(chapter.Title)
-				// A different title or other persisted metadata at the same URL must
-				// still reach the existing uniqueness check.
-				key := chapterIdentity{
-					url: chapter.URL, title: chapter.Title, normalizedTitle: chapter.NormalizedTitle,
-					vip: chapter.IsVIP, wordCount: chapter.WordCount,
-				}
-				if chapter.PublishedAt != nil {
-					key.publishedAt, key.hasPublishedAt = chapter.PublishedAt.UTC(), true
-				}
-				if _, duplicate := seen[key]; duplicate {
-					continue
-				}
-				seen[key] = struct{}{}
-				chapter.URLHash = sha256Hex(chapter.URL)
-				idx := chapterIndex
-				chapter.ChapterIndex = &idx
-				chapterIndex++
 			}
-			sortOrder++
 			out = append(out, chapter)
 		}
 
 		if strings.TrimSpace(rules.NextTocURL) == "" {
-			break
+			continue
 		}
 		engine.SetVariable("baseUrl", base)
-		next, nextErr := engine.EvalNextURL(ctx, rules.NextTocURL, body)
-		if nextErr != nil {
-			return nil, nextErr
-		}
-		if strings.TrimSpace(next) == "" {
-			break
-		}
-		next = resolveURL(base, next)
-		if validateHTTPURL(next) != nil {
-			return nil, fmt.Errorf("%w: invalid toc next page", sandbox.ErrRuleExecution)
-		}
-		if visited[tocPageKey(next)] {
-			return nil, fmt.Errorf("%w: toc pagination cycle", sandbox.ErrRuleExecution)
-		}
-		if pages == maxTOCPages {
-			return nil, fmt.Errorf("%w: toc pagination limit reached", sandbox.ErrRuleExecution)
-		}
-		if err := s.sleep(ctx, tocPageDelay); err != nil {
+		candidates, err := engine.EvalNextURLs(ctx, rules.NextTocURL, body)
+		if err != nil {
 			return nil, err
 		}
-		prevBase = base
-		pageURL = next
+		for _, candidate := range candidates {
+			next := resolveURL(base, candidate)
+			if validateHTTPURL(next) != nil {
+				return nil, fmt.Errorf("%w: invalid toc next page", sandbox.ErrRuleExecution)
+			}
+			nextKey := tocPageKey(next)
+			if visited[nextKey] {
+				if len(candidates) == 1 {
+					return nil, fmt.Errorf("%w: toc pagination cycle", sandbox.ErrRuleExecution)
+				}
+				continue
+			}
+			if queued[nextKey] {
+				continue
+			}
+			// Bound the queue before appending, not just the number of fetches.
+			if pages+len(queue) >= maxTOCPages {
+				return nil, fmt.Errorf("%w: toc pagination limit reached", sandbox.ErrRuleExecution)
+			}
+			queued[nextKey] = true
+			queue = append(queue, pendingPage{url: next, from: base})
+		}
 	}
-
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if reverseOrder {
+		slices.Reverse(out)
+	}
+	out = keepLastTOCChapters(out)
+	var chapterIndex int32
+	for i := range out {
+		ch := &out[i]
+		ch.SortOrder = int32(i)
+		if ch.IsVolume {
+			ch.URLHash = fmt.Sprintf("volume:%d", i)
+		} else {
+			ch.URLHash = sha256Hex(ch.URL)
+			idx := chapterIndex
+			ch.ChapterIndex = &idx
+			chapterIndex++
+		}
 	}
 	if chapterIndex == 0 {
 		return nil, fmt.Errorf("%w: no readable chapters extracted", sandbox.ErrRuleExecution)
 	}
 	return out, nil
+}
+
+// hasTOCURLConflict detects remaining same-URL readable rows after exact
+// deduplication. The existing ReplaceTOC transaction remains authoritative.
+func hasTOCURLConflict(rows []repository.Chapter) bool {
+	seen := make(map[string]bool, len(rows))
+	for _, ch := range rows {
+		if ch.IsVolume {
+			continue
+		}
+		if seen[ch.URL] {
+			return true
+		}
+		seen[ch.URL] = true
+	}
+	return false
+}
+
+// keepLastTOCChapters drops exact repeated readable rows from earlier positions.
+// Conflicting metadata at the same URL remains visible to ReplaceTOC, and
+// volume rows never participate in this deduplication.
+func keepLastTOCChapters(rows []repository.Chapter) []repository.Chapter {
+	type chapterIdentity struct {
+		url, title, normalizedTitle string
+		vip                         bool
+		wordCount                   int32
+		publishedAt                 time.Time
+		hasPublishedAt              bool
+	}
+	seen := make(map[chapterIdentity]bool)
+	// Compact backwards inside the same allocation, then retain original order.
+	write := len(rows)
+	for i := len(rows) - 1; i >= 0; i-- {
+		ch := rows[i]
+		if !ch.IsVolume {
+			key := chapterIdentity{url: ch.URL, title: ch.Title, normalizedTitle: ch.NormalizedTitle, vip: ch.IsVIP, wordCount: ch.WordCount}
+			if ch.PublishedAt != nil {
+				key.publishedAt, key.hasPublishedAt = ch.PublishedAt.UTC(), true
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		write--
+		rows[write] = ch
+	}
+	clear(rows[:write])
+	return rows[write:]
 }
 
 func tocPageKey(raw string) string {
@@ -704,13 +812,14 @@ func sha256Hex(raw string) string {
 
 // tocRules 是 rules.toc（或扁平 ruleToc*）解析结果。
 type tocRules struct {
-	ChapterList string
-	ChapterName string
-	ChapterUrl  string
-	IsVolume    string
-	IsVIP       string
-	UpdateTime  string
-	NextTocURL  string
+	ChapterList    string
+	ChapterName    string
+	ChapterUrl     string
+	IsVolume       string
+	IsVIP          string
+	UpdateTime     string
+	NextTocURL     string
+	BookInfoTOCURL string
 }
 
 // parseTOCRules 优先读取结构化 rules.toc 对象，缺失时回退扁平 ruleToc* 与 ruleToc 嵌套。
@@ -753,5 +862,6 @@ func parseTOCRules(raw json.RawMessage) tocRules {
 	if strings.TrimSpace(out.NextTocURL) == "" {
 		out.NextTocURL = firstNonEmpty(rawText(obj, "ruleTocNextTocUrl"), nestedText(obj, "ruleToc", "nextTocUrl"))
 	}
+	out.BookInfoTOCURL = firstNonEmpty(nestedText(obj, "bookInfo", "tocUrl"), rawText(obj, "ruleBookInfoTocUrl"), nestedText(obj, "ruleBookInfo", "tocUrl"))
 	return out
 }
