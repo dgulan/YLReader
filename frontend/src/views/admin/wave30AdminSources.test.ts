@@ -560,6 +560,26 @@ describe('SOURCE-UX-01 current-page groups and failure governance', () => {
     expect(del).not.toHaveBeenCalled()
     expect(buttonByText('选中本页失败源')!.disabled).toBe(true)
   })
+  it('UXS-1/3 collapses the native filter panel and counts active options without changing selection scope', async () => {
+    const {sourcesSpy}=await mountAdmin(rows())
+    expect(host.querySelector('h1')?.textContent).toBe('我的书源')
+    expect(host.textContent).not.toContain('导入你信任的 Legado 书源')
+    const panel=host.querySelector<HTMLDetailsElement>('details.source-filter-panel')!
+    expect(panel.open).toBe(false)
+    expect(panel.querySelector('summary')?.textContent).toContain('筛选与排序（当前页）')
+    expect(panel.contains(select('当前页书源状态'))).toBe(true)
+    panel.open=true
+    await change('当前页书源分组','group:A')
+    await change('当前页失败筛选','failing')
+    await change('当前页书源状态','enabled')
+    await change('当前页书源排序','weight_desc')
+    expect(panel.querySelector('summary')?.textContent).toContain('已启用 4 项')
+    await change('当前页书源状态','all')
+    expect(panel.querySelector('summary')?.textContent).toContain('已启用 3 项')
+    expect(sourcesSpy).toHaveBeenCalledTimes(1)
+    login('owner-b')
+    await vi.waitFor(()=>expect(panel.querySelector('summary')?.textContent).toContain('筛选与排序（当前页）'))
+  })
   it('resets all page preferences and selection on account change and logout', async () => {
     const {sourcesSpy}=await mountAdmin(rows())
     await change('当前页书源分组','group:A')

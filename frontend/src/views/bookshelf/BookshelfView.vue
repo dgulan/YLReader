@@ -30,6 +30,10 @@ const searchScope = ref('all'), activeSearchScopeLabel = ref('')
 const scopeSources = ref<Model<'Source'>[]>([]), scopeTotal = ref(0)
 const scopeState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle'), scopeNotice = ref('')
 const scopeOptions = computed(() => buildSearchScopeOptions(scopeSources.value))
+const selectedScopeLabel = computed(() => {
+  const scope = resolveSearchScope(scopeSources.value, searchScope.value)
+  return scope.sourceIds ? scope.label + '（' + scope.count + ' 个书源' + (scope.truncated ? '，最多前 200 个' : '') + '）' : scope.label
+})
 let scopeController: AbortController | undefined, scopeSerial = 0
 function cancelScopeLoad() {
   ++scopeSerial; scopeController?.abort(); scopeController = undefined
@@ -505,7 +509,7 @@ onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged);
 onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetRemoval(); cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
-  <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房<span class="heading-dot">.</span></h1><p class="muted">把想读的故事放在这里，随时继续。</p></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>
+  <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房</h1></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon /><ElAlert v-if="notice" :title="notice" type="success" closable @close="notice = ''" />
     <p v-if="importing" role="status" class="muted">{{ importProgress }}</p>
     <button v-if="importedBook && notice && notice === importNotice" type="button" class="file-button import-read" @click="read(importedBook)">立即阅读</button>
@@ -566,26 +570,29 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
         <ElButton v-if="searching" native-type="button" @click="stopSearch">停止</ElButton>
         <ElButton v-else-if="keyword || searchState !== 'idle'" native-type="button" @click="clearSearch">清空</ElButton>
       </form>
-      <div v-if="historyOwner" class="search-scope-row">
-        <label class="result-filter search-scope-field">搜索范围
-          <select v-model="searchScope" aria-label="搜书范围" :disabled="searching">
-            <option value="all">全部启用书源</option>
-            <option v-if="scopeOptions.healthyIds.length && scopeOptions.failingCount" value="healthy">仅搜健康书源（{{ scopeOptions.healthyIds.length }} 个，避开近期失败源）</option>
-            <optgroup v-if="scopeOptions.groups.length" label="按书源分组">
-              <option v-for="g in scopeOptions.groups" :key="g.value" :value="g.value">分组：{{ g.label }}（{{ g.count }} 个）</option>
-            </optgroup>
-            <optgroup v-if="scopeOptions.sources.length" label="指定单个书源">
-              <option v-for="s in scopeOptions.sources" :key="s.value" :value="s.value">{{ s.name }}{{ s.failureCount >= 3 ? '（近期失败 ' + s.failureCount + ' 次）' : '' }}</option>
-            </optgroup>
-          </select>
-        </label>
-        <button type="button" class="scope-refresh" :disabled="searching || scopeState === 'loading'" @click="loadScopeSources">{{ scopeState === 'loading' ? '正在加载…' : scopeState === 'idle' ? '加载书源范围' : '刷新书源' }}</button>
-        <button v-if="searchScope !== 'all'" class="scope-all" type="button" :disabled="searching" @click="selectAllSources">切回全部书源</button>
-      </div>
-      <p v-if="historyOwner && scopeState === 'error'" class="muted" role="status">书源范围加载失败，当前仍可搜索全部启用书源。</p>
-      <p v-if="historyOwner && scopeState === 'ready' && scopeTotal > SEARCH_SOURCE_LIMIT" class="muted">已载入前 200 个启用书源范围（当前 {{ scopeSources.length }} 个唯一来源），全量请选「全部启用书源」。</p>
+      <details v-if="historyOwner" class="search-scope-panel">
+        <summary>搜索范围：{{ selectedScopeLabel }}<span v-if="scopeState === 'error'">（加载失败）</span></summary>
+        <div class="search-scope-row">
+          <label class="result-filter search-scope-field">搜索范围
+            <select v-model="searchScope" aria-label="搜书范围" :disabled="searching">
+              <option value="all">全部启用书源</option>
+              <option v-if="scopeOptions.healthyIds.length && scopeOptions.failingCount" value="healthy">仅搜健康书源（{{ scopeOptions.healthyIds.length }} 个，避开近期失败源）</option>
+              <optgroup v-if="scopeOptions.groups.length" label="按书源分组">
+                <option v-for="g in scopeOptions.groups" :key="g.value" :value="g.value">分组：{{ g.label }}（{{ g.count }} 个）</option>
+              </optgroup>
+              <optgroup v-if="scopeOptions.sources.length" label="指定单个书源">
+                <option v-for="s in scopeOptions.sources" :key="s.value" :value="s.value">{{ s.name }}{{ s.failureCount >= 3 ? '（近期失败 ' + s.failureCount + ' 次）' : '' }}</option>
+              </optgroup>
+            </select>
+          </label>
+          <button type="button" class="scope-refresh" :disabled="searching || scopeState === 'loading'" @click="loadScopeSources">{{ scopeState === 'loading' ? '正在加载…' : scopeState === 'idle' ? '加载书源范围' : '刷新书源' }}</button>
+          <button v-if="searchScope !== 'all'" class="scope-all" type="button" :disabled="searching" @click="selectAllSources">切回全部书源</button>
+        </div>
+        <p v-if="historyOwner && scopeState === 'error'" class="muted" role="status">书源范围加载失败，当前仍可搜索全部启用书源。</p>
+        <p v-if="historyOwner && scopeState === 'ready' && scopeTotal > SEARCH_SOURCE_LIMIT" class="muted">已载入前 200 个启用书源范围（当前 {{ scopeSources.length }} 个唯一来源），全量请选「全部启用书源」。</p>
+      </details>
       <p v-if="historyOwner && scopeNotice" class="muted" role="status">{{ scopeNotice }}</p>
-      <p v-if="activeSearchScopeLabel" class="muted active-search-scope">搜索范围：{{ activeSearchScopeLabel }}</p>
+      <p v-if="activeSearchScopeLabel" class="muted active-search-scope">本次搜索范围：{{ activeSearchScopeLabel }}</p>
       <div v-if="historyOwner && searchHistory.length" class="search-history" aria-label="最近搜索">
         <span class="muted">最近搜索</span>
         <button v-for="term in searchHistory" :key="term" type="button" class="history-term" :title="term" :disabled="searching" @click="repeatSearch(term)">{{ term }}</button>
@@ -688,6 +695,9 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .result-filter select { max-width: 100%; min-width: 0; }
 .result-filters, .search-history { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 8px 0; }
 .result-filters .result-filter { min-width: 0; max-width: 100%; }
+.search-scope-panel { min-width: 0; max-width: 100%; }
+.search-scope-panel > summary { min-height: 44px; align-content: center; cursor: pointer; overflow-wrap: anywhere; color: #315d4d; }
+.search-scope-panel > summary:focus-visible, .book-menu > summary:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
 .search-scope-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 8px 0; }
 .search-scope-field { min-width: 0; max-width: 100%; }
 .search-scope-row button { max-width: 100%; min-width: 44px; min-height: 44px; border: 1px solid #d6dcd3; border-radius: 6px; padding: 6px 10px; color: #24382f; background: #edf1ec; cursor: pointer; white-space: normal; }
@@ -706,10 +716,9 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 
 .page-heading { align-items: center; flex-wrap: wrap; margin: 0 0 8px; gap: 10px; }
 .page-heading h1 { font-size: clamp(24px, 4vw, 32px); line-height: 1.15; margin: 0 0 3px; }
-.page-heading p { margin: 0; line-height: 1.35; }
 .shelf-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
-  min-height: 40px; height: auto; margin: 0; display: inline-flex;
+  min-height: 44px; height: auto; margin: 0; display: inline-flex;
   align-items: center; justify-content: center; text-align: center;
   min-width: 0; max-width: 100%; padding: 8px 14px; line-height: 1.4; white-space: normal;
 }
@@ -724,10 +733,10 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .book-card h2 { margin: 6px 0 2px; font-size: 14px; }
 .book-meta { margin: auto 0 4px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: #657569; }
 .shelf-progress { display: block; flex-shrink: 0; height: 3px; width: 100%; accent-color: var(--accent, #315d4d); }
-.book-menu summary { position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #223e34ee; color: white; cursor: pointer; font-size: 20px; }
+.book-menu summary { position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: #223e34ee; color: white; cursor: pointer; font-size: 20px; }
 .book-menu summary::-webkit-details-marker { display: none; }
 .book-menu-items { position: absolute; right: 4px; top: calc(100% - 4px); z-index: 2; display: grid; min-width: max-content; padding: 4px; border: 1px solid #dce1d8; border-radius: 6px; background: #fcfbf8; box-shadow: 0 3px 14px #17302025; }
-.book-menu-items button { border: 0; background: transparent; text-align: left; padding: 8px 12px; cursor: pointer; color: inherit; }
+.book-menu-items button { min-height: 44px; border: 0; background: transparent; text-align: left; padding: 8px 12px; cursor: pointer; color: inherit; }
 .book-menu-items button:is(:hover, :focus-visible) { background: #edf1ec; }
 .search-cover { width: 50px; height: 70px; flex: 0 0 50px; padding: 0; justify-content: center; }
 .search-cover :deep(span) { font-size: 12px; text-align: center; }
@@ -736,24 +745,23 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .variant-picker { max-width: 100%; min-height: 44px; font-size: 16px; }
 .search-row { margin: 8px 0 14px; }
 .search-row :deep(.el-input) { flex: 1 1 auto; min-width: 0; width: 100%; max-width: 430px; }
-.search-row :deep(.el-input__wrapper) { border-radius: 999px; }
+.search-row :deep(.el-input__wrapper) { border-radius: 999px; min-height: 44px; }
 .search-row :deep(.el-input__inner) { font-size: 16px; }
 .search-row :deep(.el-button), .search-result :deep(.el-button) { flex-shrink: 0; }
 :deep(.el-alert) { margin-bottom: 16px; }
 @media (max-width: 650px) {
   .library { padding-top: 8px; }
-  .page-heading { flex-direction: column; align-items: stretch; gap: 5px; margin-bottom: 4px; }
+  .page-heading { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; margin-bottom: 4px; }
   .page-heading h1 { margin-bottom: 2px; }
-  .page-heading p { font-size: 12px; }
-  .page-heading > div { flex: 0 0 auto; width: 100%; }
+  .page-heading > div { min-width: 0; }
   .shelf-heading-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: 100%; align-items: stretch; }
   .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
-    width: 100%; min-height: 36px; margin: 0; padding: 5px 6px; white-space: normal;
+    width: 100%; min-height: 44px; margin: 0; padding: 5px 6px; white-space: normal;
     font-size: 13px; color: #315d4d; background: #edf1ec; border: 1px solid #d6dcd3;
   }
   .library :deep(.el-tabs__header) { margin-bottom: 4px; }
   .shelf-filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 6px; margin: 4px 0 8px; }
-  .shelf-filter-row :deep(.el-button), .shelf-filter-row :deep(.el-input__wrapper) { min-height: 36px; }
+  .shelf-filter-row :deep(.el-button), .shelf-filter-row :deep(.el-input__wrapper) { min-height: 44px; }
   .shelf-filter-row :deep(.el-button) { padding: 6px 10px; margin: 0; font-size: 13px; }
   .shelf-filter-row .count { grid-column: 1 / -1; display: block; margin: 0; font-size: 12px; line-height: 1.3; }
   .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -761,7 +769,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
   .book-open > .book-cover { border-radius: 4px 6px 6px 4px; }
   .book-card h2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3; min-height: 2.6em; }
   .book-author { font-size: 11px; }
-  .book-menu summary { width: 28px; height: 28px; border-radius: 8px; background: #223e34c9; font-size: 18px; }
+  .book-menu summary { border-radius: 8px; background: #223e34c9; font-size: 18px; }
   .book-card:nth-child(3n + 1) .book-menu-items { left: 0; right: auto; }
   .search-row :deep(.el-input) { flex: 1 1 0%; max-width: 100%; }
   .discovery-search-row { flex-wrap: wrap; gap: 8px; }

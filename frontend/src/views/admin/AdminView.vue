@@ -43,6 +43,8 @@ const filterText = ref(''), filter = ref(''), selecting = ref(false), deleting =
 const selected = ref<string[]>([]), toggling = reactive(new Set<string>())
 const statusFilter = ref<SourceStatusFilter>('all'), batchUpdating = ref(false)
 const groupFilter = ref('all'), failureFilter = ref<SourceFailureFilter>('all'), pageSort = ref<SourcePageSort>('default')
+const activePageFilters = computed(() => [statusFilter.value !== 'all', groupFilter.value !== 'all',
+  failureFilter.value !== 'all', pageSort.value !== 'default'].filter(Boolean).length)
 const bulkStatus = ref(''), bulkError = ref('')
 const groupOptions = computed(() => sourcePageGroups(sources.value?.items ?? []))
 watch(groupOptions, groups => {
@@ -340,7 +342,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <main class="page-width settings-density admin-page"><div class="page-heading"><div><h1>我的书源<span class="heading-dot">.</span></h1><p class="muted">导入你信任的 Legado 书源，开启在线阅读。</p></div></div><ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElAlert v-if="listError" :title="listError" type="error" :closable="false" /><ElAlert v-if="manageError" :title="manageError" type="error" :closable="false" /><ElAlert v-if="manageNotice" :title="manageNotice" type="success" closable @close="manageNotice = ''" />
+  <main class="page-width settings-density admin-page"><div class="page-heading"><div><h1>我的书源</h1></div></div><ElAlert v-if="error" :title="error" type="error" :closable="false" /><ElAlert v-if="listError" :title="listError" type="error" :closable="false" /><ElAlert v-if="manageError" :title="manageError" type="error" :closable="false" /><ElAlert v-if="manageNotice" :title="manageNotice" type="success" closable @close="manageNotice = ''" />
     <section class="surface">
       <div class="section-heading source-list-heading">
         <h2>书源列表 <small class="muted">{{ sources?.total ?? 0 }} 个</small></h2>
@@ -354,33 +356,36 @@ onBeforeUnmount(() => {
         <ElInput v-model="filterText" aria-label="筛选书源" placeholder="按书源名称或网址筛选" maxlength="100" clearable :disabled="deleting || batchUpdating" @clear="applyFilter" />
         <ElButton native-type="submit" :loading="loading" :disabled="deleting || batchUpdating">筛选</ElButton>
       </form>
-      <p class="source-page-scope muted">以下筛选、排序及勾选仅作用于当前已加载页（每页最多 100 个）。</p>
-      <div class="source-page-filters">
-        <label class="source-status-filter">状态
-          <select v-model="statusFilter" aria-label="当前页书源状态" :disabled="deleting || batchUpdating || loading">
-            <option value="all">全部</option><option value="enabled">已启用</option><option value="disabled">已禁用</option>
-          </select>
-        </label>
-        <label class="source-status-filter">分组
-          <select v-model="groupFilter" aria-label="当前页书源分组" :disabled="deleting || batchUpdating || loading">
-            <option value="all">全部分组</option>
-            <option v-for="group in groupOptions" :key="group.value" :value="group.value">{{ group.label }}</option>
-          </select>
-        </label>
-        <label class="source-status-filter">失败次数
-          <select v-model="failureFilter" aria-label="当前页失败筛选" :disabled="deleting || batchUpdating || loading">
-            <option value="all">全部</option><option value="failing">仅失败</option><option value="repeated">多次失败（≥3）</option>
-          </select>
-        </label>
-        <label class="source-status-filter">排序
-          <select v-model="pageSort" aria-label="当前页书源排序" :disabled="deleting || batchUpdating || loading">
-            <option value="default">默认顺序</option><option value="failures_desc">失败最多</option><option value="weight_desc">权重最高</option>
-          </select>
-        </label>
-        <div class="source-tools">
-          <ElButton :disabled="!failedSelectionIds.length || loading || togglingAny || deleting || batchUpdating" @click="selectFailedSources">选中本页失败源</ElButton>
+      <details class="source-filter-panel">
+        <summary>{{ activePageFilters ? '筛选与排序（已启用 ' + activePageFilters + ' 项）' : '筛选与排序（当前页）' }}</summary>
+        <p class="source-page-scope muted">以下筛选、排序及勾选仅作用于当前已加载页（每页最多 100 个）。</p>
+        <div class="source-page-filters">
+          <label class="source-status-filter">状态
+            <select v-model="statusFilter" aria-label="当前页书源状态" :disabled="deleting || batchUpdating || loading">
+              <option value="all">全部</option><option value="enabled">已启用</option><option value="disabled">已禁用</option>
+            </select>
+          </label>
+          <label class="source-status-filter">分组
+            <select v-model="groupFilter" aria-label="当前页书源分组" :disabled="deleting || batchUpdating || loading">
+              <option value="all">全部分组</option>
+              <option v-for="group in groupOptions" :key="group.value" :value="group.value">{{ group.label }}</option>
+            </select>
+          </label>
+          <label class="source-status-filter">失败次数
+            <select v-model="failureFilter" aria-label="当前页失败筛选" :disabled="deleting || batchUpdating || loading">
+              <option value="all">全部</option><option value="failing">仅失败</option><option value="repeated">多次失败（≥3）</option>
+            </select>
+          </label>
+          <label class="source-status-filter">排序
+            <select v-model="pageSort" aria-label="当前页书源排序" :disabled="deleting || batchUpdating || loading">
+              <option value="default">默认顺序</option><option value="failures_desc">失败最多</option><option value="weight_desc">权重最高</option>
+            </select>
+          </label>
+          <div class="source-tools">
+            <ElButton :disabled="!failedSelectionIds.length || loading || togglingAny || deleting || batchUpdating" @click="selectFailedSources">选中本页失败源</ElButton>
+          </div>
         </div>
-      </div>
+      </details>
       <div v-if="selecting" class="selection-bar">
         <p class="selection-summary muted" role="status">已选 {{ selected.length }} / 本页可选 {{ selectable.length }} 个（仅当前页）</p>
         <div class="button-row source-tools">
@@ -463,6 +468,9 @@ onBeforeUnmount(() => {
 .source-meta { color: #657569; font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
 .source-actions { display: flex; gap: 10px; align-items: center; flex-shrink: 0; }
 
+.source-filter-panel { min-width: 0; max-width: 100%; }
+.source-filter-panel > summary { min-height: 44px; align-content: center; cursor: pointer; overflow-wrap: anywhere; color: #315d4d; }
+.source-filter-panel > summary:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
 .source-page-scope { margin: 8px 0 0; font-size: 13px; }
 .source-page-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0; min-width: 0; }
 .source-status-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; max-width: 100%; }
@@ -475,26 +483,26 @@ onBeforeUnmount(() => {
   .source-list-heading { gap: 4px; }
   .source-list-heading > .source-tools { flex-wrap: nowrap; gap: 6px; margin: 2px 0; }
   .source-tools :deep(.el-button), .source-actions :deep(.el-button), .source-filter :deep(.el-button) {
-    min-height: 36px; min-width: 36px; padding: 6px 10px; font-size: 13px;
+    min-height: 44px; min-width: 44px; padding: 6px 10px; font-size: 13px;
   }
   .source-filter { margin: 6px 0; gap: 6px; }
   .source-filter :deep(.el-input) { flex: 1 1 0; min-width: 0; }
-  .source-filter :deep(.el-input__wrapper) { min-height: 36px; }
+  .source-filter :deep(.el-input__wrapper) { min-height: 44px; }
   .source-page-scope { font-size: 12px; line-height: 1.4; }
   .source-page-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
   .source-status-filter { display: grid; align-items: start; gap: 2px; font-size: 12px; }
-  .source-status-filter select { width: 100%; min-height: 36px; font-size: 16px; }
+  .source-status-filter select { width: 100%; min-height: 44px; font-size: 16px; }
   .source-page-filters > .source-tools { grid-column: 1 / -1; margin: 0; }
   .source-row { gap: 8px; padding: 7px 0; min-height: 54px; }
   .source-main { align-items: center; gap: 4px; }
-  .source-check { min-width: 36px; min-height: 36px; display: inline-flex; align-items: center; margin: 0; }
+  .source-check { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; margin: 0; }
   .source-copy { gap: 2px; }
   .source-headline { gap: 2px 4px; }
   .source-name, .source-meta { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .source-name { font-size: 14px; }
   .source-meta { font-size: 12px; }
   .source-actions { flex-shrink: 0; align-items: center; gap: 8px; }
-  .source-actions :deep(.el-switch) { min-height: 36px; }
+  .source-actions :deep(.el-switch) { min-height: 44px; }
 }
 
 </style>
