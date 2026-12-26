@@ -1023,56 +1023,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
     <section v-if="settingsOpen && !immersive" id="reader-settings" class="reader-settings" aria-label="阅读设置">
       <div class="reader-settings-head"><h2>阅读设置</h2><button ref="settingsClose" type="button" @click="toggleSettings(false)">完成</button></div>
       <div class="reader-settings-scroll"><div class="reader-settings-grid">
-        <section class="reader-setting-card" aria-label="排版"><h3>排版</h3>
-        <div class="reader-setting-group">
-          <span class="reader-setting-label">字号 {{ config.fontSize }}px</span>
-          <div class="reader-setting-actions">
-            <button aria-label="缩小字号" :disabled="config.loading || loading || restoring || config.fontSize <= 14" @click="changeAppearance(() => config.changeFont(-1))">A−</button>
-            <button aria-label="放大字号" :disabled="config.loading || loading || restoring || config.fontSize >= 32" @click="changeAppearance(() => config.changeFont(1))">A＋</button>
-          </div>
-        </div>
-        <div class="reader-setting-group">
-          <span class="reader-setting-label">行距 {{ lineHeight.toFixed(1) }}</span>
-          <div class="reader-setting-actions">
-            <button :disabled="loading || restoring || lineHeight <= 1.4" @click="changeLineHeight(-0.1)">行距−</button>
-            <button :disabled="loading || restoring || lineHeight >= 2.4" @click="changeLineHeight(0.1)">行距＋</button>
-          </div>
-        </div>
-        <div class="reader-setting-group">
-          <span class="reader-setting-label">栏宽</span>
-          <div class="reader-setting-actions" aria-label="正文栏宽">
-            <button v-for="(preset, key) in readerWidths" :key="key" type="button" :aria-pressed="readerWidth === key" :class="{ active: readerWidth === key }" :disabled="config.loading || loading || restoring" @click="changeWidth(key)">{{ preset.label }}</button>
-          </div>
-        </div>
-        <div class="reader-setting-group">
-          <span class="reader-setting-label">段间距</span>
-          <div class="reader-setting-actions" aria-label="段间距">
-            <button v-for="(preset, key) in paragraphGaps" :key="key" type="button" :aria-label="'段间距 ' + preset.label" :aria-pressed="paragraphGap === key" :class="{ active: paragraphGap === key }" :disabled="config.loading || loading || restoring" @click="changeParagraphGap(key)">{{ preset.label }}</button>
-          </div>
-        </div>
-        <div class="reader-setting-group">
-          <span class="reader-setting-label">首行缩进</span>
-          <div class="reader-setting-actions">
-            <button type="button" aria-label="首行缩进" :aria-pressed="paragraphIndent" :class="{ active: paragraphIndent }" :disabled="config.loading || loading || restoring" @click="changeParagraphIndent(!paragraphIndent)">{{ paragraphIndent ? '开启' : '关闭' }}</button>
-          </div>
-        </div>
-        <div class="reader-setting-group">
-          <span class="reader-setting-label">点击翻屏</span>
-          <div class="reader-setting-actions" aria-label="点击翻屏">
-            <button v-for="(label, key) in tapZones" :key="key" type="button" :aria-label="'点击翻屏 ' + label" :aria-pressed="tapZone === key" :class="{ active: tapZone === key }" @click="changeTapZone(key)">{{ label }}</button>
-          </div>
-        </div>
-        </section>
-        <section class="reader-setting-card" aria-label="主题与字体"><h3>主题与字体</h3>
-        <div class="reader-setting-group">
-          <span class="reader-setting-label">主题</span>
-          <div class="reader-setting-actions">
-            <select :value="config.theme" :disabled="config.loading || loading || restoring" aria-label="阅读主题" @change="changeAppearance(() => config.setTheme(($event.target as HTMLSelectElement).value))"><option value="day">日间</option><option value="night">夜间</option><option value="paper">羊皮纸</option><option value="green">护眼</option><option value="scroll">书卷</option></select>
-          </div>
-        </div>
-        <ReaderFontPicker :appearance="fontAppearance" :disabled="config.loading || loading || restoring" />
-        </section>
-        <section class="reader-setting-card" aria-label="书签与进度"><h3>书签与进度</h3>
+        <section class="reader-setting-card reader-quick-card" aria-label="书签与进度"><h3>书签与进度</h3>
         <div class="reader-setting-group">
           <div class="reader-setting-actions">
             <button v-if="book?.book_type === 'online'" type="button" :disabled="loading || restoring || !content || !!error" @click="reloadChapter">刷新本章</button>
@@ -1094,6 +1045,55 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
             <button :disabled="loading || restoring || cachePending(100)" @click="cacheChapters(100)">100 章</button>
           </div>
         </div>
+        </section>
+        <section class="reader-setting-card" aria-label="排版"><h3>排版</h3>
+        <div class="reader-setting-group">
+          <span class="reader-setting-label">字号 {{ config.fontSize }}px</span>
+          <div class="reader-setting-actions">
+            <button aria-label="缩小字号" :disabled="config.loading || loading || restoring || config.fontSize <= 14" @click="changeAppearance(() => config.changeFont(-1))">A−</button>
+            <button aria-label="放大字号" :disabled="config.loading || loading || restoring || config.fontSize >= 32" @click="changeAppearance(() => config.changeFont(1))">A＋</button>
+          </div>
+        </div>
+        <div class="reader-setting-group">
+          <span class="reader-setting-label">行距 {{ lineHeight.toFixed(1) }}</span>
+          <div class="reader-setting-actions">
+            <button :disabled="loading || restoring || lineHeight <= 1.4" @click="changeLineHeight(-0.1)">行距−</button>
+            <button :disabled="loading || restoring || lineHeight >= 2.4" @click="changeLineHeight(0.1)">行距＋</button>
+          </div>
+        </div>
+        <div class="reader-setting-group">
+          <span class="reader-setting-label">栏宽</span>
+          <div class="reader-setting-actions reader-segments" aria-label="正文栏宽">
+            <button v-for="(preset, key) in readerWidths" :key="key" type="button" :aria-pressed="readerWidth === key" :class="{ active: readerWidth === key }" :disabled="config.loading || loading || restoring" @click="changeWidth(key)">{{ preset.label }}</button>
+          </div>
+        </div>
+        <div class="reader-setting-group">
+          <span class="reader-setting-label">段间距</span>
+          <div class="reader-setting-actions reader-segments" aria-label="段间距">
+            <button v-for="(preset, key) in paragraphGaps" :key="key" type="button" :aria-label="'段间距 ' + preset.label" :aria-pressed="paragraphGap === key" :class="{ active: paragraphGap === key }" :disabled="config.loading || loading || restoring" @click="changeParagraphGap(key)">{{ preset.label }}</button>
+          </div>
+        </div>
+        <div class="reader-setting-group">
+          <span class="reader-setting-label">首行缩进</span>
+          <div class="reader-setting-actions">
+            <button type="button" aria-label="首行缩进" :aria-pressed="paragraphIndent" :class="{ active: paragraphIndent }" :disabled="config.loading || loading || restoring" @click="changeParagraphIndent(!paragraphIndent)">{{ paragraphIndent ? '开启' : '关闭' }}</button>
+          </div>
+        </div>
+        <div class="reader-setting-group">
+          <span class="reader-setting-label">点击翻屏</span>
+          <div class="reader-setting-actions reader-segments" aria-label="点击翻屏">
+            <button v-for="(label, key) in tapZones" :key="key" type="button" :aria-label="'点击翻屏 ' + label" :aria-pressed="tapZone === key" :class="{ active: tapZone === key }" @click="changeTapZone(key)">{{ label }}</button>
+          </div>
+        </div>
+        </section>
+        <section class="reader-setting-card" aria-label="主题与字体"><h3>主题与字体</h3>
+        <div class="reader-setting-group">
+          <span class="reader-setting-label">主题</span>
+          <div class="reader-setting-actions">
+            <select :value="config.theme" :disabled="config.loading || loading || restoring" aria-label="阅读主题" @change="changeAppearance(() => config.setTheme(($event.target as HTMLSelectElement).value))"><option value="day">日间</option><option value="night">夜间</option><option value="paper">羊皮纸</option><option value="green">护眼</option><option value="scroll">书卷</option></select>
+          </div>
+        </div>
+        <ReaderFontPicker :appearance="fontAppearance" :disabled="config.loading || loading || restoring" />
         </section>
       </div></div>
     </section>
@@ -1428,7 +1428,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   max-block-size: min(60dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(12px, env(safe-area-inset-top))));
   overflow: hidden;
   border: 1px solid #8884;
-  border-radius: 16px 16px 0 0;
+  border-radius: 12px 12px 0 0;
   font-size: 14px;
 }
 .reader-settings-head {
@@ -1442,41 +1442,42 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 }
 .reader-settings-head h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 650;
 }
 .reader-settings-scroll {
   min-height: 0;
   overflow: auto;
   overscroll-behavior-y: contain;
-  padding: 10px max(14px, env(safe-area-inset-right)) 12px max(14px, env(safe-area-inset-left));
+  padding: 8px max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left));
 }
 .reader-settings-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 8px;
   align-items: start;
 }
 .reader-setting-card {
   min-width: 0;
   display: grid;
-  gap: 8px;
-  border-radius: 8px;
-  background: #8881;
-  padding: 12px;
+  gap: 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--reader-ink) 5%, var(--reader-bg));
+  padding: 9px 10px;
 }
 .reader-setting-card h3 {
-  font-size: 14px;
+  font-size: 12.5px;
   margin: 0;
 }
 .reader-setting-group {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px;
 }
 .reader-setting-label {
-  color: var(--reader-muted);
+  color: var(--reader-ink);
+  font-size: 12px;
   white-space: nowrap;
 }
 .reader-setting-actions {
@@ -1488,11 +1489,30 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   border-color: var(--reader-ink);
   color: var(--reader-ink);
 }
-.reader-settings :deep(button), .reader-settings :deep(select), .reader-header-actions button, .reader-nav-button {
+.reader-header-actions button, .reader-nav-button {
   box-sizing: border-box;
   min-width: 44px;
   min-height: 44px;
 }
+
+.reader-quick-card { grid-column: 1 / -1; }
+.reader-quick-card .reader-setting-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; }
+.reader-quick-card .reader-setting-group:has(.reader-setting-label) .reader-setting-actions { width: auto; gap: 3px; padding: 2px; border-radius: 999px; background: color-mix(in srgb, var(--reader-ink) 8%, var(--reader-bg)); }
+.reader-settings :deep(button), .reader-settings :deep(select) {
+  min-height: 34px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  background: color-mix(in srgb, var(--reader-ink) 4%, var(--reader-bg));
+  color: var(--reader-ink);
+}
+.reader-settings :deep(select) { min-height: 36px; font-size: 16px; }
+.reader-settings-head button { min-height: 30px; border-radius: 999px; }
+.reader-quick-card .reader-setting-group:has(.reader-setting-label) button { min-height: 30px; border-radius: 999px; }
+.reader-segments { flex-wrap: nowrap; gap: 2px; padding: 2px; border-radius: 10px; background: color-mix(in srgb, var(--reader-ink) 9%, var(--reader-bg)); }
+.reader-segments button { border-color: transparent; background: transparent; min-height: 32px; white-space: nowrap; }
+.reader-segments button.active { background: var(--reader-bg); border-color: var(--reader-ink); font-weight: 600; box-shadow: 0 1px 3px #0002; }
 
 .toc-dialog {
   width: min(520px, 95vw);
@@ -1555,11 +1575,12 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   }
 }
 @media (max-width: 650px) {
+  .reader-settings { max-block-size: min(44dvh, calc(100dvh - var(--reader-footer-height, 84px) - 72px - env(safe-area-inset-top))); }
   .reader-header {
     flex-wrap: nowrap;
     gap: 8px;
   }
-  .reader :is(button, select) {
+  .reader :is(button, select):not(.reader-settings *) {
     min-height: 44px;
   }
   .reader-header-actions {
