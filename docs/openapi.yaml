@@ -515,6 +515,7 @@ paths:
         返回 201 Created；仅在显式传入非空 title 冲突或达到重命名尝试上限时返回 409 Conflict。
         接收文件后解析/落库预算默认 90s，可由 LOCAL_IMPORT_TIMEOUT 配置为 1s–10m。
         预算超时返回 504/import_timeout 和 Retry-After: 10，结果可能尚未确认；先刷新书架再决定是否重传同一文件，不自动重试。
+        已有导入占用暂存槽时返回 503/import_busy 和 Retry-After: 10，本次导入未开始，可稍后直接重试。
       parameters:
         - name: filename
           in: query
@@ -554,6 +555,15 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          description: 已有导入正在进行，本次导入未开始
+          headers:
+            Retry-After:
+              schema: { type: integer, example: 10 }
+              description: 建议等待秒数，不表示会自动重试
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '504':
           description: 导入处理预算耗尽，结果可能未确认
           headers:
@@ -1314,6 +1324,7 @@ components:
             - redirect_limit
             - source_timeout
             - import_timeout
+            - import_busy
             - sandbox_timeout
             - unsafe_url
             - blocked_private_address

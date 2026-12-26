@@ -386,6 +386,7 @@ export interface paths {
          *     返回 201 Created；仅在显式传入非空 title 冲突或达到重命名尝试上限时返回 409 Conflict。
          *     接收文件后解析/落库预算默认 90s，可由 LOCAL_IMPORT_TIMEOUT 配置为 1s–10m。
          *     预算超时返回 504/import_timeout 和 Retry-After: 10，结果可能尚未确认；先刷新书架再决定是否重传同一文件，不自动重试。
+         *     已有导入占用暂存槽时返回 503/import_busy 和 Retry-After: 10，本次导入未开始，可稍后直接重试。
          */
         post: operations["importLocalBook"];
         delete?: never;
@@ -821,7 +822,7 @@ export interface components {
          */
         Error: {
             /** @enum {string} */
-            code: "validation_error" | "unprocessable_entity" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "progress_conflict" | "session_account_changed" | "service_unavailable" | "source_disabled" | "precondition_required" | "unsupported_rule" | "rule_execution_failed" | "sandbox_output_limit" | "relocation_failed" | "payload_too_large" | "rate_limited" | "source_request_failed" | "response_too_large" | "redirect_limit" | "source_timeout" | "import_timeout" | "sandbox_timeout" | "unsafe_url" | "blocked_private_address" | "sandbox_panic" | "internal_error" | "no_matching_source" | "override_not_found";
+            code: "validation_error" | "unprocessable_entity" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "progress_conflict" | "session_account_changed" | "service_unavailable" | "source_disabled" | "precondition_required" | "unsupported_rule" | "rule_execution_failed" | "sandbox_output_limit" | "relocation_failed" | "payload_too_large" | "rate_limited" | "source_request_failed" | "response_too_large" | "redirect_limit" | "source_timeout" | "import_timeout" | "import_busy" | "sandbox_timeout" | "unsafe_url" | "blocked_private_address" | "sandbox_panic" | "internal_error" | "no_matching_source" | "override_not_found";
             message: string;
             request_id?: string;
             details?: {
@@ -2607,6 +2608,17 @@ export interface operations {
             };
             413: components["responses"]["PayloadTooLarge"];
             422: components["responses"]["UnprocessableEntity"];
+            /** @description 已有导入正在进行，本次导入未开始 */
+            503: {
+                headers: {
+                    /** @description 建议等待秒数，不表示会自动重试 */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description 导入处理预算耗尽，结果可能未确认 */
             504: {
                 headers: {

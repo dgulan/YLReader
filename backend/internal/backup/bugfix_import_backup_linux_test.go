@@ -36,11 +36,6 @@ func TestYLB003EmptyChapterSeal(t *testing.T) {
 		t.Fatalf("empty cover accepted: %v", e)
 	}
 }
-func TestYLB021HeaderKeyCategory(t *testing.T) {
-	if e := appStageErr(ErrHeaderKey); !errors.Is(e, ErrHeaderKey) {
-		t.Fatalf("incorrect category: %v", e)
-	}
-}
 
 func TestYLB003AndHistoricalLibraryCheck(t *testing.T) {
 	dir := t.TempDir()

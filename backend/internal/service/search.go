@@ -810,6 +810,7 @@ func resolveURL(base, ref string) string {
 }
 
 func sourceFetchContext(ctx context.Context, src *repository.BookSource) context.Context {
+	ctx = withScriptHeaders(ctx, src.BookSourceURL, parseSourceHeaders(src.Header))
 	return fetcher.WithSource(ctx, src.ID.String(), derefString(src.ConcurrentRate))
 }
 

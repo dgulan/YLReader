@@ -174,7 +174,7 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 		return nil, err
 	}
 	sourceHeaders := contentSourceHeaders(src, targetURL)
-	fingerprint := contentRulesFingerprint(src.Rules, userRules, sourceHeaders)
+	fingerprint := contentRulesFingerprint(src.Rules, userRules, parseSourceHeaders(src.Header))
 	if !refresh {
 		if payload, ok := s.loadCache(ctx, key, targetSourceID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == targetURL {
 			useExistingLookups := true
@@ -230,7 +230,7 @@ func (s *ContentService) WarmChapterForSource(ctx context.Context, userID, bookI
 		return err
 	}
 	sourceHeaders := contentSourceHeaders(src, ch.URL)
-	fingerprint := contentRulesFingerprint(src.Rules, userRules, sourceHeaders)
+	fingerprint := contentRulesFingerprint(src.Rules, userRules, parseSourceHeaders(src.Header))
 	if payload, ok := s.loadCache(ctx, key, src.ID, derefString(src.Charset)); ok && payload.RulesFingerprint == fingerprint && payload.TargetURL == ch.URL && s.matchesContentCatalogBoundary(ctx, userID, bookID, src.ID, ch.URL, payload.CatalogNextSHA256) {
 		return nil
 	}
@@ -270,7 +270,7 @@ func (s *ContentService) TrialFetchForOverride(ctx context.Context, userID, book
 	key := fmt.Sprintf("%s:%s:%s:%d", contentCachePrefix, bookID, src.ID, chapterIndex)
 	payload := cachedPayload{
 		TargetURL:             targetURL,
-		RulesFingerprint:      contentRulesFingerprint(src.Rules, userRules, sourceHeaders),
+		RulesFingerprint:      contentRulesFingerprint(src.Rules, userRules, parseSourceHeaders(src.Header)),
 		CatalogNextSHA256:     catalogBoundary,
 		Content:               content,
 		WordCount:             utf8.RuneCountInString(content),
@@ -677,6 +677,8 @@ func (s *ContentService) applyUserRules(ctx context.Context, userID uuid.UUID, c
 	return applyRuleList(rules, content)
 }
 
+// Headers are the whole configured set, not the subset scoped to the chapter URL:
+// a script may call the source origin from a chapter hosted elsewhere.
 func contentRulesFingerprint(source json.RawMessage, rules []*repository.ReplaceRule, headers ...http.Header) string {
 	var requestHeaders http.Header
 	if len(headers) != 0 {
@@ -902,8 +904,8 @@ func (s *ContentService) fillDeferredOffset(ctx context.Context, userID, bookID 
 		return err
 	}
 	if !latest.Enabled || bodyCacheCharset(derefString(source.Charset)) != bodyCacheCharset(derefString(latest.Charset)) ||
-		contentRulesFingerprint(source.Rules, nil, contentSourceHeaders(source, chapterURL)) !=
-			contentRulesFingerprint(latest.Rules, nil, contentSourceHeaders(latest, chapterURL)) {
+		contentRulesFingerprint(source.Rules, nil, parseSourceHeaders(source.Header)) !=
+			contentRulesFingerprint(latest.Rules, nil, parseSourceHeaders(latest.Header)) {
 		return nil
 	}
 	if err = s.books.Lock(ctx, tx, userID, bookID); err != nil {
