@@ -120,6 +120,8 @@ func New(cfg Config) *Fetcher {
 			// 响应头上限：恶意书源可发送超大 header 迫使客户端分配无界内存。
 			// 控制消息限制为 64 KiB。
 			MaxResponseHeaderBytes: 64 << 10,
+			MaxIdleConns:           100,
+			IdleConnTimeout:        90 * time.Second,
 			// 不使用代理，确保 DialContext 的 SSRF 判定始终作用于目标地址。
 			Proxy: nil,
 		},
@@ -228,7 +230,7 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 				return nil, err
 			}
 		}
-		attemptBody := body
+		attemptBody := prototype.Body
 		if attempt > 0 && prototype.GetBody != nil {
 			replayed, err := prototype.GetBody()
 			if err != nil {
@@ -241,7 +243,9 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 			httpCtx = measured.attach(ctx)
 			measured.data.Started = true
 		}
-		resp, err := f.do(httpCtx, method, rawURL, header, attemptBody)
+		req := prototype.Clone(httpCtx)
+		req.Body = attemptBody
+		resp, err := f.do(req, header)
 		if err != nil {
 			report(err)
 			lastErr = err
@@ -302,11 +306,7 @@ func (f *Fetcher) Fetch(ctx context.Context, method, rawURL string, header http.
 	return nil, fmt.Errorf("%w: %w", ErrUpstreamError, lastErr)
 }
 
-func (f *Fetcher) do(ctx context.Context, method, rawURL string, header http.Header, body io.Reader) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
-	if err != nil {
-		return nil, err
-	}
+func (f *Fetcher) do(req *http.Request, header http.Header) (*http.Response, error) {
 	for k, vs := range header {
 		for _, v := range vs {
 			req.Header.Add(k, v)
@@ -397,8 +397,12 @@ func (f *Fetcher) decodeWithContext(ctx context.Context, resp *http.Response, ra
 				}
 				if explicit != nil {
 					detected = explicit
-				} else if name == "windows-1252" && !utf8.Valid(raw) {
-					detected = simplifiedchinese.GB18030
+				} else if name == "windows-1252" {
+					if utf8.Valid(raw) {
+						detected = encoding.Nop
+					} else {
+						detected = simplifiedchinese.GB18030
+					}
 				}
 			}
 		}
@@ -450,7 +454,7 @@ func htmlCharsetDeclared(raw []byte, detected encoding.Encoding) bool {
 
 // checkRedirect validates the destination and enforces the metadata origin on every hop.
 func (f *Fetcher) checkRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= f.cfg.MaxRedirects {
+	if len(via) > f.cfg.MaxRedirects {
 		return fmt.Errorf("%w: more than %d redirects", ErrRedirectTooMany, f.cfg.MaxRedirects)
 	}
 	if err := validateTarget(req.URL); err != nil {

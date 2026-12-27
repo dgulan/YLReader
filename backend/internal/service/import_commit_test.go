@@ -111,7 +111,7 @@ func TestHandleCommitError_RetainOnRowExists(t *testing.T) {
 	}
 }
 
-// 状态 ②：DB 明确无此行 → 安全清理（DeletePrefix 恰好 1 次）。
+// 状态 ②：DB 明确回滚且无此行 → 安全清理（DeletePrefix 恰好 1 次）。
 func TestHandleCommitError_CleanupOnRowAbsent(t *testing.T) {
 	pool := testutil.TestPool(t)
 	userID := seedUserForServiceTest(t, pool)
@@ -120,7 +120,7 @@ func TestHandleCommitError_CleanupOnRowAbsent(t *testing.T) {
 	svc := NewImportService(pool, st, logger)
 
 	logBuf.Reset()
-	svc.handleCommitError(context.Background(), userID, uuid.New(), errors.New("simulated commit err"))
+	svc.handleCommitError(context.Background(), userID, uuid.New(), pgx.ErrTxCommitRollback)
 
 	if n := st.calls(); n != 1 {
 		t.Fatalf("row absent: DeletePrefix calls = %d, want 1", n)

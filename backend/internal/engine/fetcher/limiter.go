@@ -112,6 +112,9 @@ func (l *DomainLimiter) acquire(ctx context.Context, u *url.URL) (func(), error)
 		if delay == 0 {
 			return release, nil
 		}
+		if store != nil && p.window == 0 {
+			delay = min(delay, 50*time.Millisecond)
+		}
 		if err := sleepBackoff(ctx, delay); err != nil {
 			return nil, errors.Join(ErrUpstreamError, ErrRateLimit, err)
 		}

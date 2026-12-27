@@ -25,7 +25,8 @@ func NewHTMLDocumentNode(body string) (RuleNode, error) {
 // NewReadingDocumentNode keeps explicitly configured JSON chapter data in
 // its original format and leaves the normal HTML path unchanged.
 func NewReadingDocumentNode(rule, body string) (RuleNode, error) {
-	if mode, _ := detectFieldMode(rule); mode == ModeJSON {
+	var puts []putEntry
+	if mode, _ := detectFieldMode(takeLeadingPuts(strings.TrimSpace(rule), &puts)); mode == ModeJSON {
 		raw := json.RawMessage(body)
 		if !json.Valid(raw) {
 			return RuleNode{}, fmt.Errorf("invalid json chapter document")

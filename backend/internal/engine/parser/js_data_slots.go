@@ -57,6 +57,10 @@ func jsTemplateStrings(node ast.Node, out *[]*ast.StringLiteral, depth int) erro
 		return stmts(x.List)
 	case *ast.ExpressionStatement:
 		return walk(x.Expression)
+	case *ast.FunctionDeclaration:
+		return walk(x.Function.Body)
+	case *ast.ReturnStatement:
+		return walk(x.Argument)
 	case *ast.IfStatement:
 		if err := walk(x.Test); err != nil {
 			return err
@@ -185,7 +189,7 @@ func planJSDataSlots(script string) (string, []jsDataSlot, error) {
 		}
 		slot.parts = append(slot.parts, text)
 		program.WriteString(script[last:start])
-		program.WriteString("(" + jsSlotName + "[" + strconv.Itoa(len(slots)) + "])")
+		program.WriteString(" " + jsSlotName + "[" + strconv.Itoa(len(slots)) + "] ")
 		last = end
 		slots = append(slots, slot)
 	}

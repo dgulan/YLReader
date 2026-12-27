@@ -11,7 +11,7 @@ import (
 )
 
 // TestWave58CF0127_SwitchSourceAPI exercises the real POST /api/v1/books/{bookId}/switch-source
-// HTTP endpoint on real PostgreSQL for both cross-source positive control and same-source URL change red defect.
+// HTTP endpoint on real PostgreSQL for cross-source positive control and refusal of stale same-source catalogues.
 func TestWave58CF0127_SwitchSourceAPI(t *testing.T) {
 	if os.Getenv("YLREADER_REQUIRE_REAL_PG") == "1" && os.Getenv("TEST_DATABASE_URL") == "" {
 		t.Fatal("YLREADER_REQUIRE_REAL_PG=1 requires TEST_DATABASE_URL; refusing SKIP")
@@ -36,33 +36,40 @@ func TestWave58CF0127_SwitchSourceAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("red_defect_same_source_new_url_returns_500_and_rolls_back", func(t *testing.T) {
+	t.Run("same_source_new_url_without_new_catalogue_is_rejected", func(t *testing.T) {
 		s := newWave24Server(t, newTOCMock(nil), nil)
 		book, _, _ := wave24SeedSwitch(t, s)
 		oldURL := dbString(t, s.db, `SELECT active_book_url FROM books WHERE id=$1`, book.BookID)
 		oldProgVer := dbInt(t, s.db, `SELECT version FROM reading_progress WHERE user_id=$1 AND book_id=$2`, s.user, book.BookID)
+		const mappingSnapshot = `SELECT COALESCE(jsonb_agg(to_jsonb(m) ORDER BY m.id)::text,'[]') FROM book_source_mappings m WHERE book_id=$1 AND sync_status='active'`
+		const chapterSnapshot = `SELECT md5(COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.id)::text,'[]')) FROM chapters c WHERE book_id=$1`
+		oldMapping := dbString(t, s.db, mappingSnapshot, book.BookID)
+		oldChapters := dbString(t, s.db, chapterSnapshot, book.BookID)
 		newURL := "https://mock-ms1.example/book-migrated-domain-v2"
 
 		res := s.request(ctx, http.MethodPost, wave24BookPath(book.BookID)+"/switch-source", wave24SwitchBody(t, book.ActiveSource, newURL))
 
-		// Always record post-call DB state before asserting status so rollback cleanliness is proved in raw logs.
+		// Always record post-call DB state before asserting status so rejection cleanliness is proved in raw logs.
 		afterURL := dbString(t, s.db, `SELECT active_book_url FROM books WHERE id=$1`, book.BookID)
 		afterProgVer := dbInt(t, s.db, `SELECT version FROM reading_progress WHERE user_id=$1 AND book_id=$2`, s.user, book.BookID)
 		activeCount := dbInt(t, s.db, `SELECT count(*) FROM book_source_mappings WHERE book_id=$1 AND sync_status='active'`, book.BookID)
 		t.Logf("same-source switch HTTP=%d body=%s db_url=%q prog_ver=%d->%d active_count=%d",
 			res.status, string(res.body), afterURL, oldProgVer, afterProgVer, activeCount)
 
-		if res.err != nil || res.status != http.StatusOK {
-			// Verify rollback kept prior active state cleanly intact even on HTTP 500
-			if afterURL != oldURL || afterProgVer != oldProgVer || activeCount != 1 {
-				t.Errorf("rollback integrity broken: url=%q(want %q) prog_ver=%d(want %d) active_count=%d",
-					afterURL, oldURL, afterProgVer, oldProgVer, activeCount)
-			}
-			var payload map[string]any
-			_ = json.Unmarshal(res.body, &payload)
-			t.Fatalf("REPRODUCED YL-CF-0127 via POST /switch-source: got HTTP %d payload=%v (expected HTTP 200 and active_book_url=%s)",
-				res.status, payload, newURL)
+		if afterURL != oldURL || afterProgVer != oldProgVer || activeCount != 1 ||
+			dbString(t, s.db, mappingSnapshot, book.BookID) != oldMapping ||
+			dbString(t, s.db, chapterSnapshot, book.BookID) != oldChapters {
+			t.Errorf("rollback integrity broken: url=%q(want %q) prog_ver=%d(want %d) active_count=%d", afterURL, oldURL, afterProgVer, oldProgVer, activeCount)
 		}
-		wave24Active(t, s, book.BookID, book.ActiveSource, newURL, [16]byte{})
+		var payload struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		decodeErr := json.Unmarshal(res.body, &payload)
+		if res.err != nil || decodeErr != nil || res.status != http.StatusUnprocessableEntity || payload.Error.Code != "relocation_failed" {
+			t.Fatalf("stale catalogue reuse must be rejected: HTTP %d code=%q err=%v decode=%v", res.status, payload.Error.Code, res.err, decodeErr)
+		}
+		wave24Active(t, s, book.BookID, book.ActiveSource, oldURL, [16]byte{})
 	})
 }

@@ -391,6 +391,7 @@ func (s *BookService) fetchBookIntro(ctx context.Context, src *repository.BookSo
 		return "", nil
 	}
 	ctx = sourceFetchContext(ctx, src)
+	ctx = fetcher.WithResponseCharset(ctx, derefString(src.Charset))
 	resp, base, err := s.fetchBookDetail(ctx, src, bookURL)
 	if err != nil {
 		return "", err

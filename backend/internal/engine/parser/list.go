@@ -486,23 +486,11 @@ func extractGetter(node RuleNode, selector, getter string, htmlContent bool) str
 	if sel.Length() == 0 {
 		return ""
 	}
-	first := sel.First()
-	switch getter {
-	case "textNodes", "ownText", "html", "all":
-		out := getResultLast(sel, getter)
-		if htmlContent && getter != "all" {
-			return joinContent(out)
-		}
-		if len(out) > 0 {
-			return out[0]
-		}
-		return ""
-	default:
-		if v, ok := cssHTMLAttribute(first, getter); ok {
-			return v
-		}
-		return ""
+	out := getResultLast(sel, getter)
+	if htmlContent {
+		return joinContent(out)
 	}
+	return firstNonEmpty(out)
 }
 
 // firstNonEmpty 返回列表中首个非空串。

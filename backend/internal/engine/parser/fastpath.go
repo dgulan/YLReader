@@ -29,8 +29,12 @@ func fastPath(expr string, vars map[string]any) (string, bool) {
 	}
 	// Only a bare string identifier that reached the numeric fast path loses
 	// its spelling. Arithmetic and rejected expressions keep their paths.
-	if value, ok := vars[expr].(string); ok && len(p.src) > 0 && isIdentStart(p.src[0]) &&
-		strings.IndexFunc(expr, func(c rune) bool { return !isIdentPart(c) }) < 0 {
+	bare := expr
+	for strings.HasPrefix(bare, "(") && strings.HasSuffix(bare, ")") {
+		bare = strings.TrimSpace(bare[1 : len(bare)-1])
+	}
+	if value, ok := vars[bare].(string); ok && bare != "" && isIdentStart([]rune(bare)[0]) &&
+		strings.IndexFunc(bare, func(c rune) bool { return !isIdentPart(c) }) < 0 {
 		return value, true
 	}
 	return formatNumber(v), true
