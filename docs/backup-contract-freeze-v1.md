@@ -12,7 +12,7 @@
 
 ## 复核依据
 
-数据库 20 项检查通过，见 backup-db-prototype-2026-11-13.md。加密原型 3 个顶层/30 个含子测试通过事件，官方 age 24 个顶层通过，官方子测试 skip 单独记录；最终 CLI 漏洞扫描无发现，见 backup-envelope-prototype-2026-11-13.md。
+数据库 20 项检查通过，见 [backup-db-prototype-2026-11-13.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/backup-db-prototype-2026-11-13.md)。加密原型 3 个顶层/30 个含子测试通过事件，官方 age 24 个顶层通过，官方子测试 skip 单独记录；最终 CLI 漏洞扫描无发现，见 [backup-envelope-prototype-2026-11-13.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/backup-envelope-prototype-2026-11-13.md)。
 
 本轮 Windows Core 12 项、Linux 非 root 9 项、结构/计划/状态纯模型 65 项检查通过，见 backup-localfs-prototype-2026-11-13.md。PowerShell 5.1 未运行成功，不计通过；并发 CAS、句柄竞态、额外 POSIX ACL、跨平台持久性及完整对象/密钥/数据库恢复尚须实现验收，不能由模型检查替代。
 

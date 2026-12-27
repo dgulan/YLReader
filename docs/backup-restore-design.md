@@ -126,7 +126,7 @@ DB 与对象存储无跨系统事务，不承诺同时回滚。失败留下的�
 
 采用 [age v1 规范](https://age-encryption.org/v1) 的 X25519 recipient 模式，通过官方 `filippo.io/age` Go 实现生成 identity；创建只需公开 recipient，verify/restore 读取独立保管的私钥 identity 文件。首期只允许一个 X25519 recipient，不允许插件、SSH recipient、口令或交互提示。依赖的具体固定版本、漏洞核验及官方互操作样本必须在冻结前登记，不能以浮动 latest 作为生产依赖。
 
-原型已固定 `filippo.io/age v1.3.2`，独立模块锁定 `x/crypto v0.59.0`、`x/sys v0.50.0`、`x/term v0.48.0`，通过官方 CLI/库互操作、上游测试向量及最终 CLI 二进制漏洞扫描；详见 [backup-envelope-prototype-2026-11-13.md](backup-envelope-prototype-2026-11-13.md)。Go 模块校验保持启用，业务 backend/go.mod 未改。
+原型已固定 `filippo.io/age v1.3.2`，独立模块锁定 `x/crypto v0.59.0`、`x/sys v0.50.0`、`x/term v0.48.0`，通过官方 CLI/库互操作、上游测试向量及最终 CLI 二进制漏洞扫描；详见 [backup-envelope-prototype-2026-11-13.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/backup-envelope-prototype-2026-11-13.md)。Go 模块校验保持启用，业务 backend/go.mod 未改。
 
 内层采用未压缩 POSIX tar：manifest.json 为第一项，之后为 database.dump、按 opaque-id 排序的对象常规文件；禁止链接、目录及 PAX/GNU 扩展条目。包后缀 `.tar.age`，外层完成标记只含 backup_id、密文字节数和 SHA-256，不含用户、书名或 header kid。manifest 大小默认最多 256 MiB，并与总对象预算一起校验。
 
@@ -162,7 +162,7 @@ instance_id 为安装时生成并独立保存的 UUID；恢复目标使用新 UU
 
 首期仅接受本工具从受信源创建的包，且目标必须是无外网、无业务凭据的独立隔离集群；不得将不可信归档连接到共享业务 PostgreSQL。冻结前必须用真实 schema 的 pg_dump/pg_restore 原型确认 pgcrypto/pg_trgm 扩展的预配置、应用角色权限、触发器及外键顺序，明确哪些归档条目由可信基线提供、哪些可恢复；不通过时改为可信基线建库与结构化数据导入方案。该原型只允许隔离测试，不自动获得生产目标授权。
 
-原型补记（2026-11-13）：已完成 20 项隔离数据库检查，详见 [backup-db-prototype-2026-11-13.md](backup-db-prototype-2026-11-13.md)。非超级用户的数据库所有者可安装本镜像中的受信 pgcrypto/pg_trgm 扩展并恢复完整 schema；采用可信基线加数据恢复也可保留所有样本字段，但必须按固定依赖顺序加载，并使用可寻址归档文件。直接按归档默认顺序 data-only 恢复会因 app_settings 先于 users 违反外键；对 stdin 重排会因不能 seek 失败。这些失败均保留原始证据。
+原型补记（2026-11-13）：已完成 20 项隔离数据库检查，详见 [backup-db-prototype-2026-11-13.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/backup-db-prototype-2026-11-13.md)。非超级用户的数据库所有者可安装本镜像中的受信 pgcrypto/pg_trgm 扩展并恢复完整 schema；采用可信基线加数据恢复也可保留所有样本字段，但必须按固定依赖顺序加载，并使用可寻址归档文件。直接按归档默认顺序 data-only 恢复会因 app_settings 先于 users 违反外键；对 stdin 重排会因不能 seek 失败。这些失败均保留原始证据。
 
 候选采用可信基线提供全部 DDL/扩展/函数/约束/视图/触发器，只允许归档中的 14 个已知表 TABLE DATA 与 2 个已知 identity 序列 SEQUENCE SET 项；表集合、列形状及账本应先校验，未知条目拒绝。固定顺序为 users → book_sources → books → book_source_mappings → chapters → reading_progress → chapter_source_overrides → bookmarks → replace_rules → app_settings → auth_sessions → source_failures → jobs → schema_migrations，之后设置 identity 序列。不使用归档中的 DDL、权限或角色定义。该选择减少归档执行面，但仍不构成不可信输入沙箱，来源信任及隔离目标要求不变。
 
