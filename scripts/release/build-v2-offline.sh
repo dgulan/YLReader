@@ -32,9 +32,9 @@ trap clean EXIT;trap 'exit 143' TERM;trap 'exit 130' INT
 git archive --format=tar "$rev" >"$T/source.tar"
 sha256sum "$T/source.tar" >"$E/evidence/source-tar.sha256"
 tar -xf "$T/source.tar" -C "$T"
-printf '%s\n%s\n%s\n' "$rev" "$tree" "$(git ls-tree -r HEAD|wc -l)" >"$E/evidence/source.identity"
-git ls-tree -r HEAD >"$E/evidence/source.tree"
-sha256sum backend/go.mod backend/go.sum frontend/package.json frontend/package-lock.json docs/openapi-v2-candidate.yaml backend/internal/api/browsercontract/generated.gen.go frontend/src/api/schemaV2.d.ts >"$E/evidence/locks-and-api.sha256"
+printf '%s\n%s\n%s\n' "$rev" "$tree" "$(git ls-tree -r "$rev"|wc -l)" >"$E/evidence/source.identity"
+git ls-tree -r "$rev" >"$E/evidence/source.tree"
+(cd "$T" && sha256sum backend/go.mod backend/go.sum frontend/package.json frontend/package-lock.json docs/openapi-v2-candidate.yaml backend/internal/api/browsercontract/generated.gen.go frontend/src/api/schemaV2.d.ts) >"$E/evidence/locks-and-api.sha256"
 mkdir "$T/bin" "$T/go-build" "$T/npm" "$T/home"
 cp -R --no-preserve=mode,ownership "$E01_NPM_CACHE/_cacache" "$T/npm/"
 # All dependency/source inputs to Go mount read-only; compiler temp/cache and binaries are private.
@@ -84,8 +84,8 @@ chmod 0555 "$E/context-app/"{yreader,migrator,backup} "$E/context-worker/sandbox
 chmod 0444 "$E/context-app/trust/ssl/certs/ca-certificates.crt"
 chmod 0755 "$E/context-app/trust" "$E/context-app/trust/ssl" "$E/context-app/trust/ssl/certs"
 chmod 0700 "$E/context-app"
-cp scripts/release/Dockerfile.v2.app "$E/context-app/Dockerfile"
-cp scripts/release/Dockerfile.v2.worker "$E/context-worker/Dockerfile"
+cp "$T/scripts/release/Dockerfile.v2.app" "$E/context-app/Dockerfile"
+cp "$T/scripts/release/Dockerfile.v2.worker" "$E/context-worker/Dockerfile"
 for kind in app worker; do
  C="$E/context-$kind"
  (cd "$C";find . -type f -print0|LC_ALL=C sort -z|xargs -0 sha256sum) >"$E/evidence/$kind-context.sha256"
@@ -98,6 +98,11 @@ for kind in app worker; do
    --label org.ylreader.release.channel=local-qualification-only \
    --iidfile "$E/evidence/$kind.iid" -t "$tag" "$C" >"$E/evidence/$kind-image-build.log" 2>&1
  docker image inspect "$tag" >"$E/evidence/$kind-image.json"
+ # On the containerd store save --platform flattens the engine's index.
+ # Resolve the platform manifest by the immutable engine index ID, not a mutable tag.
+ engine_id=$(cat "$E/evidence/$kind.iid")
+ docker image inspect --platform linux/amd64 "$engine_id" >"$E/evidence/$kind-platform-image.json"
+ printf '%s\n' "$engine_id" >"$E/evidence/$kind-platform-source.iid"
  printf '%s\n' "$tag" >"$E/evidence/$kind.tag"
 done
 docker image save --platform linux/amd64 -o "$E/YLReader-v2-e01-local-amd64.tar" "$(cat "$E/evidence/app.tag")" "$(cat "$E/evidence/worker.tag")"

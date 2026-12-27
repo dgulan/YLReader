@@ -27,6 +27,8 @@ SCHEMA_OK = "schema-v2 check: ok (instance 12345678-1234-1234-1234-123456789abc)
 
 ORIGINAL_INSPECT=u.preflight.inspect_loaded_roles
 ORIGINAL_CHECK=u.preflight.check_daemon_api
+ORIGINAL_INSPECT_IMAGE=u.preflight.inspect_image
+ORIGINAL_TLS=u.preflight.check_tls
 
 class UpgradeTest(unittest.TestCase):
     def setUp(self):
@@ -49,7 +51,7 @@ class UpgradeTest(unittest.TestCase):
         self.write(self.cfg,self.values)
         self.initial=self.cfg.read_bytes()
         self.actual=OLD.copy(); self.installed=self.old
-        self.calls=[]; self.ready={"pg","valkey","worker"}; self.schema=SCHEMA_OK; self.fail_app=False
+        self.calls=[]; self.hash_inputs=[]; self.ready={"pg","valkey","worker"}; self.schema=SCHEMA_OK; self.fail_app=False
         self.args=SimpleNamespace(project_name="fixture",config_dir=self.cfgdir,archive=self.base/"archive.zip",
                                   sha256="a"*64,checksums=None,rollback=None)
         self.plan=["compose.yaml","compose.source-egress.yaml"]
@@ -61,7 +63,10 @@ class UpgradeTest(unittest.TestCase):
         patch.object(u,"verify_rollback_package").start()
         patch.object(u.preflight,"check_daemon_api",return_value=(1,57)).start(); patch.object(u.preflight,"check_compose_version").start()
         patch.object(u.preflight,"inspect_loaded_roles",side_effect=lambda *_:list(self.ready)).start()
+        patch.object(u.preflight,"inspect_image",side_effect=lambda docker,env,ref,version:
+                     json.loads(self.command(u.preflight.image_inspect_args(docker,env,ref,version)))[0]).start()
         patch.object(u.preflight,"check_healthcheck_render").start()
+        patch.object(u.preflight,"check_tls").start()
         patch.object(u.setup,"confirm").start()
 
     def write(self,path,values):
@@ -76,6 +81,7 @@ class UpgradeTest(unittest.TestCase):
             if tail[:3]==["ps","--all","--quiet"]:
                 return self.ids[tail[3]] if tail[3]!=self.missing else ""
             if tail[:2]==["config","--hash"]:
+                self.hash_inputs.append((tail[2], vals[KEY[SERVICES[tail[2]]]]))
                 return tail[2]+" "+"a"*64
             if tail==["config","--format","json"]:
                 result=subprocess.run([*args[:2],"unix:///nonexistent-test.sock",*args[3:]],
@@ -146,7 +152,7 @@ class UpgradeTest(unittest.TestCase):
                 except u.SetupError: return SimpleNamespace(returncode=1,stdout=b"")
                 return SimpleNamespace(returncode=0,stdout=out.encode())
             return original_run(args,**kw)
-        with patch.object(u.preflight,"json_cmd",return_value=version), patch.object(u.preflight,"check_daemon_api",side_effect=ORIGINAL_CHECK), patch.object(u.preflight,"inspect_loaded_roles",side_effect=ORIGINAL_INSPECT), patch.object(u.preflight.subprocess,"run",side_effect=fake_run):
+        with patch.object(u.preflight,"json_cmd",return_value=version), patch.object(u.preflight,"check_daemon_api",side_effect=ORIGINAL_CHECK), patch.object(u.preflight,"inspect_loaded_roles",side_effect=ORIGINAL_INSPECT), patch.object(u.preflight,"inspect_image",side_effect=ORIGINAL_INSPECT_IMAGE), patch.object(u.preflight.subprocess,"run",side_effect=fake_run):
             if bad or version in ("1.43","1.47"):
                 with self.assertRaises((u.SetupError,SystemExit)): self.execute()
                 self.assertEqual(self.cfg.read_bytes(),self.initial)
@@ -170,6 +176,76 @@ class UpgradeTest(unittest.TestCase):
     def test_batch7_y016_upgrade_refuses_bad_digest(self): self.batch7_matrix("1.48",bad="digest")
     def test_batch7_y016_rollback_refuses_bad_digest(self): self.batch7_matrix("1.48",True,bad="digest")
     def test_batch7_y016_upgrade_refuses_low_api(self): self.batch7_matrix("1.47")
+    def test_audit_p1_1_rollback_resume(self):
+        old=self.prepare_rollback()
+        self.fail_app=True
+        with self.assertRaises(u.SetupError): self.execute()
+        self.assertEqual(self.cfg.read_bytes(),old.read_bytes())
+        self.initial=self.cfg.read_bytes()
+        self.fail_app=False
+        self.hash_inputs.clear()
+        self.assertIn("回退完成",self.execute())
+        self.assertIn(("app",NEW["app"]),self.hash_inputs)
+        self.assertEqual(self.cfg.read_bytes(),old.read_bytes())
+        self.assertFalse((self.cfgdir/".upgrade-state.json").exists())
+
+    def test_audit_p1_2_tls_refused_before_switch(self):
+        # Existing fixture supplies a missing real TLS directory; this must block.
+        with patch.object(u.preflight,"check_tls",side_effect=ORIGINAL_TLS) as check:
+            self.refused()
+            check.assert_called_once()
+
+    def test_audit_p2_1_upgrade_resume_backup(self):
+        self.fail_app=True
+        with self.assertRaises(u.SetupError): self.execute()
+        saved=list(self.cfgdir.glob("*.bak"));self.assertEqual(len(saved),1)
+        self.initial=self.cfg.read_bytes()
+        self.fail_app=False
+        # On the retry the App is present at the target but unhealthy.
+        self.actual=NEW.copy()
+        out=self.execute()
+        self.assertEqual(list(self.cfgdir.glob("*.bak")),saved)
+        self.assertIn(str(saved[0]),out)
+        self.assertFalse((self.cfgdir/".upgrade-state.json").exists())
+
+    def test_audit_state_hardlink_and_tamper_refused(self):
+        old=self.prepare_rollback()
+        self.fail_app=True
+        with self.assertRaises(u.SetupError): self.execute()
+        self.initial=self.cfg.read_bytes()
+        self.fail_app=False
+        state=self.cfgdir/".upgrade-state.json"
+        original=state.read_bytes()
+        alias=self.cfgdir/"alias"
+        alias.hardlink_to(state)
+        with self.assertRaises((ValueError,OSError)):self.execute()
+        alias.unlink()
+        state.write_text(json.dumps(json.loads(original)|{"target_sha256":"0"*64}))
+        with self.assertRaises((ValueError,OSError)):self.execute()
+        self.assertEqual(self.cfg.read_bytes(),old.read_bytes())
+        state.write_bytes(original)
+        self.assertIn("回退完成",self.execute())
+
+    def test_audit_same_configuration_without_state_no_backup(self):
+        self.values.update({KEY[r]:v for r,v in NEW.items()})
+        self.write(self.cfg,self.values);self.initial=self.cfg.read_bytes()
+        self.actual=NEW.copy();self.ready=set(NEW)
+        out=self.execute()
+        self.assertIn("不生成伪旧版回退备份",out)
+        self.assertFalse(list(self.cfgdir.glob("*.bak")))
+        self.assertFalse((self.cfgdir/".upgrade-state.json").exists())
+
+    def test_audit_dual_tls_failure_before_change(self):
+        self.values.update({"YLREADER_V2_ACCESS_MODE":"dual","YLREADER_V2_PUBLIC_TLS_DIR":"/tmp/synthetic-public-tls",
+                            "YLREADER_V2_PUBLIC_ORIGIN":"https://192.0.0.9:24443","YLREADER_V2_PUBLIC_HOST_PORT":"19443",
+                            "YLREADER_V2_PUBLIC_BOUNDARY":"confirmed"})
+        self.write(self.cfg,self.values);self.initial=self.cfg.read_bytes()
+        with patch.object(u.preflight,"check_tls",side_effect=[None,SystemExit("REFUSE: public TLS invalid")]) as check:
+            self.refused()
+            self.assertEqual(check.call_count,2)
+            self.assertEqual(check.call_args_list[0].args[1],("192.168.1.24","127.0.0.1"))
+            self.assertEqual(check.call_args_list[1].args[1],("192.0.0.9",))
+
     def test_app_only(self):
         out=self.execute()
         self.assertEqual(u.read_config(self.root,self.cfg)[0], self.values|{KEY["app"]:NEW["app"]})
@@ -349,6 +425,19 @@ class DiscoveryTest(unittest.TestCase):
         self.assertNotIn("YLREADER_SEED_PASSWORD",self.out.getvalue())
         self.assertEqual((directory/".env").read_bytes(),raw)
         self.assertEqual(len(self.calls),2)
+
+    def test_audit_pending_upgrade_autodetect(self):
+        directory,raw=self.instance("fixture")
+        backup=directory/".env.pre-upgrade-fixture.bak"
+        u.backup_env(backup,raw)
+        new=u.read_config(ROOT,backup)[0]|{KEY["app"]:NEW["app"]}
+        target=u.changed_bytes(raw,new)
+        u.write_transition(directory/".upgrade-state.json","fixture",backup,raw,target,new)
+        (directory/".env").write_bytes(target)
+        u.select_target(self.args)
+        self.assertEqual((self.args.project_name,self.args.config_dir),("fixture",directory))
+        self.assertFalse(u.matching_config(directory,str(directory/"tls"),
+                        OLD["app"].split("@")[0]+"@sha256:"+"2"*64,"fixture"))
 
     def test_multiple_sorted_selection_and_retry(self):
         z,_=self.instance("zeta"); a,_=self.instance("alpha")

@@ -388,20 +388,26 @@ def main():
     if not quick and not preflight.check_port_available(lan,int(port)):
         raise SetupError("局域网端口不可用")
     origin="https://"+lan+(":"+port if port!="443" else "")
-    auto_net=choose_subnet(occupied)
     custom=False
     if not quick:
         choice=ask("自定义容器内部隔离网段（y/n）","n").lower()
         if choice not in ("y","yes","n","no"):
             raise SetupError("请选择 y 或 n")
         custom=choice in ("y","yes")
-    net=checked_net(ask("私网子网",str(auto_net)) if custom else str(auto_net),occupied)
+    def select_subnet(label,blocked):
+        try:
+            default=str(choose_subnet(blocked))
+        except SetupError:
+            if not custom:
+                raise
+            default=None
+        return checked_net(ask(label,default) if custom else default,blocked)
+    net=select_subnet("私网子网",occupied)
     if net.prefixlen>28:
         raise SetupError("私网子网过小，无法分配固定服务地址")
     egress=None
     if enabled:
-        auto_egress=choose_subnet(occupied+[net])
-        egress=str(checked_net(ask("App 专用出网子网",str(auto_egress)) if custom else str(auto_egress),occupied+[net]))
+        egress=str(select_subnet("App 专用出网子网",occupied+[net]))
     cert="generate" if quick else ask("局域网 TLS（generate 自动生成 / existing 已有证书）","generate")
     if cert=="generate":
         if os.geteuid()!=0 and 10001 not in os.getgroups() and os.getegid()!=10001:
@@ -413,6 +419,9 @@ def main():
         lan_name,lan_port=preflight.exact_origin(origin)
         if lan_port!=int(port):
             raise SetupError("Origin 端口必须与局域网端口一致")
+        if lan_name!=lan:
+            doctor("局域网域名解析核验",lambda: preflight.resolve_lan(lan_name,lan),
+                   "局域网域名必须仅解析至选定局域网 IPv4")
         doctor("已有局域网 TLS 目录及证书核验",
                lambda: preflight.check_tls(Path(tls),(lan_name,"127.0.0.1"),env()),
                "已有局域网 TLS 目录无效或缺少可信证书文件（需含 fullchain.pem、key.pem、ca.pem 且权限为 GID 10001 可读）")

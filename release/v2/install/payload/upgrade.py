@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import stat
 import subprocess
 import sys
 import tempfile
@@ -17,7 +16,7 @@ sys.dont_write_bytecode = True
 import preflight
 import setup
 from setup import DOCKER, SetupError, env
-from install_plan import read_config
+from install_plan import read_config, private_bytes as read_private_bytes
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_CONFIG_DIR = Path("/opt/ylreader-v2-config")
@@ -48,11 +47,10 @@ def compose(root, cfg, project, files):
 
 
 def private_bytes(path):
-    with os.fdopen(os.open(path, os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK), "rb") as f:
-        s = os.fstat(f.fileno())
-        require(stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and
-                stat.S_IMODE(s.st_mode) == 0o600 and s.st_nlink == 1, "需要当前用户独占的 0600 普通配置文件")
-        return f.read()
+    try:
+        return read_private_bytes(path)
+    except ValueError as exc:
+        raise SetupError(str(exc)) from None
 
 
 def fixed(ref, role):
@@ -72,7 +70,55 @@ def backup_env(path, raw):
         os.fsync(f.fileno())
 
 
-def matching_config(directory, tls_source, image):
+def sync_directory(directory):
+    fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def transition_record(cfg, project, raw, desired, rollback):
+    """Validate an existing private transition, returning original and target bytes."""
+    state=cfg.parent/".upgrade-state.json"
+    if not os.path.lexists(state):
+        return state,None,None,None
+    state_raw=private_bytes(state)
+    require(len(state_raw)<=4096,"升级状态记录过大")
+    record=json.loads(state_raw)
+    require(isinstance(record,dict) and set(record)=={"version","project","backup","before","target","original_sha256","target_sha256","phase"}
+            and record["version"]==1 and record["project"]==project and record["phase"]=="prepared",
+            "升级状态记录格式或项目不一致")
+    name=record["backup"]
+    require(isinstance(name,str) and re.fullmatch(r"\.env\.pre-upgrade-[A-Za-z0-9_-]+\.bak",name),
+            "升级状态的备份名称无效")
+    backup=cfg.parent/name
+    require(not rollback or rollback.absolute()==backup,"回退必须使用原始升级备份")
+    before=private_bytes(backup)
+    original=read_config(ROOT,backup)[0]
+    require(isinstance(record["before"],dict) and isinstance(record["target"],dict) and
+            set(record["before"])==set(record["target"])=={KEYS["app"],KEYS["worker"]} and
+            all(record["before"][KEYS[r]]==original[KEYS[r]] and
+                isinstance(record["target"][KEYS[r]],str) and fixed(record["target"][KEYS[r]],r) for r in ("app","worker")),
+            "升级状态镜像身份不一致")
+    target=changed_bytes(before,record["target"])
+    require(preflight.h(before)==record["original_sha256"] and preflight.h(target)==record["target_sha256"] and
+            raw in (before,target) and desired==(before if rollback else target),
+            "升级状态与当前配置或目标不一致")
+    return state,backup,before,target
+
+
+def write_transition(state, project, backup, before, target, target_values):
+    original=read_config(ROOT,backup)[0]
+    keys=(KEYS["app"],KEYS["worker"])
+    record={"version":1,"project":project,"backup":backup.name,
+            "before":{k:original[k] for k in keys},"target":{k:target_values[k] for k in keys},
+            "original_sha256":preflight.h(before),"target_sha256":preflight.h(target),"phase":"prepared"}
+    backup_env(state,json.dumps(record,sort_keys=True).encode("utf-8"))
+    sync_directory(state.parent)
+
+
+def matching_config(directory, tls_source, image, project):
     """Only recognize an existing private config with the exact App and TLS identity."""
     try:
         if not (directory.is_absolute() and directory == directory.resolve() and
@@ -81,8 +127,15 @@ def matching_config(directory, tls_source, image):
         cfg = directory / ".env"
         raw = private_bytes(cfg)
         values = read_config(ROOT, cfg)[0]
-        return (private_bytes(cfg) == raw and values["YLREADER_V2_TLS_DIR"] == tls_source
-                and values[KEYS["app"]] == image)
+        if private_bytes(cfg)!=raw or values["YLREADER_V2_TLS_DIR"]!=tls_source:
+            return False
+        if values[KEYS["app"]]==image:
+            return True
+        # An interrupted upgrade can leave the old App running after the
+        # target config is installed. Only the exact validated journal and
+        # original backup may establish that alternate App identity.
+        _,backup,_,_=transition_record(cfg,project,raw,raw,None)
+        return backup is not None and read_config(ROOT,backup)[0][KEYS["app"]]==image
     except (OSError, ValueError, KeyError, RuntimeError):
         return False
 
@@ -118,7 +171,7 @@ def discover_instances(a):
             continue
         directories = [a.config_dir] if a.config_dir is not None else list(dict.fromkeys(
             [Path(tls_source).parent, DEFAULT_CONFIG_DIR]))
-        matches = [d for d in directories if matching_config(d,tls_source,image)]
+        matches = [d for d in directories if matching_config(d,tls_source,image,project)]
         if a.config_dir is not None and not matches:
             continue
         require(project not in instances,"同一项目存在多个 App；拒绝自动选择，请核对并显式指定项目和配置目录")
@@ -163,7 +216,7 @@ def select_target(a):
     if directory is None:
         require(sys.stdin.isatty(),"无法自动定位配置目录，非交互模式拒绝；"+hint)
         directory = Path(setup.ask(f"项目 {project} 的原配置目录绝对路径"))
-        require(matching_config(directory,tls_source,image),"配置目录与原 App/TLS 身份不匹配；"+hint)
+        require(matching_config(directory,tls_source,image,project),"配置目录与原 App/TLS 身份不匹配；"+hint)
     a.project_name, a.config_dir = project, directory
     print(f"检测到本机 YLReader 实例：项目 {project}，配置目录 {directory}")
 
@@ -226,10 +279,20 @@ def upgrade_locked(a,cfg):
             "PG/Valkey 摘要变化；改走 BACKUP-RECOVERY.md Format 2 备份与独立恢复")
     require(all(old[k]==new[k] for k in old if k not in (KEYS["app"],KEYS["worker"])),
             "只允许改变 App/Worker 镜像")
+    state,saved_backup,original_raw,target_raw=transition_record(cfg,a.project_name,raw,desired,a.rollback)
+    if saved_backup is not None:
+        backup=saved_backup
+    # Check the actual mounted certificate material before any configuration or container change.
+    lan_name,_=preflight.exact_origin(new["YLREADER_V2_ORIGIN"])
+    preflight.check_tls(Path(new["YLREADER_V2_TLS_DIR"]),(lan_name,"127.0.0.1"),env())
+    if "YLREADER_V2_PUBLIC_TLS_DIR" in new:
+        public_name,_=preflight.exact_origin(new["YLREADER_V2_PUBLIC_ORIGIN"])
+        preflight.check_tls(Path(new["YLREADER_V2_PUBLIC_TLS_DIR"]),(public_name,),env())
     api_version=preflight.check_daemon_api(DOCKER,env(),source=="enabled")
     preflight.check_compose_version(DOCKER,env(),source=="enabled")
     c=compose(ROOT,cfg,a.project_name,files)
     tmp=None
+    transition_tmp=None
     try:
         with tempfile.NamedTemporaryFile(prefix=".env.upgrade-",dir=cfg.parent,delete=False) as f:
             tmp=Path(f.name)
@@ -264,6 +327,15 @@ def upgrade_locked(a,cfg):
                 require(len(row)==1 and row[0]["Name"]==expected_name and
                         row[0]["Labels"].get("com.docker.compose.project")==a.project_name and
                         row[0]["Labels"].get("com.docker.compose."+kind)==name,"缺少原项目资源，拒绝自动创建")
+        # A validated private state can authorize exactly the two image generations;
+        # create a private alternate config to verify the existing service hashes.
+        alternate=None
+        if saved_backup is not None:
+            alternate_raw=target_raw if raw==original_raw else original_raw
+            with tempfile.NamedTemporaryFile(prefix=".env.upgrade-",dir=cfg.parent,delete=False) as f:
+                transition_tmp=Path(f.name)
+                f.write(alternate_raw)
+            alternate=read_config(ROOT,transition_tmp)[0]
         active={}
         for service in ("pg","valkey","worker1","worker2","app"):
             sid=command(c+["ps","--all","--quiet",service]).strip()
@@ -283,11 +355,12 @@ def upgrade_locked(a,cfg):
                         for p in installed+[parent/"bootstrap-postgres.sh"]),
                     "现有 Compose 链或内容变化；请使用独立备份恢复流程")
             role=ROLES[service]; ref=row["Config"]["Image"]
-            require(ref==old[KEYS[role]] or (a.rollback and ref==new[KEYS[role]]),
+            require(ref==old[KEYS[role]] or (a.rollback and ref==new[KEYS[role]]) or
+                    (alternate is not None and ref==alternate[KEYS[role]]),
                     "实际容器镜像与配置不一致；拒绝覆盖")
             # Verify actual service config using its own installed chain and appropriate
             # image values, including the mixed old/new state after a failed upgrade.
-            effective=tmp if ref!=old[KEYS[role]] else cfg
+            effective=cfg if ref==old[KEYS[role]] else tmp if ref==new[KEYS[role]] else transition_tmp
             expected=command(compose(parent,effective,a.project_name,files)+["config","--hash",service]).strip()
             require(re.fullmatch(service+r" [a-f0-9]{64}",expected) and
                     expected==service+" "+labels.get("com.docker.compose.config-hash",""),"现有容器配置已漂移")
@@ -300,6 +373,9 @@ def upgrade_locked(a,cfg):
         if not a.rollback and raw==desired and active["app"][1]==ROOT and not worker_changed and all(
                 active[s][2]["Status"]=="running" for s in active) and active["app"][2].get("Health",{}).get("Status")=="healthy":
             print("当前实例已运行该版本固定镜像，无需重复升级")
+            if saved_backup is not None:
+                state.unlink()
+                sync_directory(cfg.parent)
             return
         # Rollback has no new image metadata; it can only restore immutable digests
         # from the exact private backup. Validate digest and platform on each inspect.
@@ -308,14 +384,15 @@ def upgrade_locked(a,cfg):
                 return set(preflight.inspect_loaded_roles(DOCKER,env(),images,api_version))
             ready=set()
             for r,k in KEYS.items():
-                try:
-                    entries=json.loads(command(preflight.image_inspect_args(DOCKER,env(),new[k],api_version)))
-                    if isinstance(entries,list) and len(entries)==1 and isinstance(entries[0],dict) and entries[0]["Os"]=="linux" and entries[0]["Architecture"]=="amd64" and isinstance(entries[0]["RepoDigests"],list) and (
-                        new[k] in entries[0]["RepoDigests"] or
-                        (r in ("pg","valkey") and new[k].removeprefix("docker.io/").removeprefix("library/") in entries[0]["RepoDigests"])):
-                        ready.add(r)
-                except (SetupError,ValueError,KeyError):
-                    pass
+                entry=preflight.inspect_image(DOCKER,env(),new[k],api_version)
+                if entry is None:
+                    continue
+                refs=entry.get("RepoDigests")
+                require(entry.get("Os")=="linux" and entry.get("Architecture")=="amd64" and
+                        isinstance(refs,list) and (new[k] in refs or
+                        (r in ("pg","valkey") and new[k].removeprefix("docker.io/").removeprefix("library/") in refs)),
+                        "回退镜像平台或固定摘要不一致")
+                ready.add(r)
             return ready
         ready=loaded()
         missing=set(REPOS)-ready
@@ -334,24 +411,39 @@ def upgrade_locked(a,cfg):
         except SetupError:
             raise SetupError("数据库需迁移或身份不匹配；未切换配置，请先按 BACKUP-RECOVERY.md 备份") from None
         require(private_bytes(cfg)==raw,"配置在确认后已改变；停止")
-        if not a.rollback:
-            backup=cfg.parent/(".env.pre-upgrade-"+datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")+".bak")
-            backup_env(backup,raw)
-        rollback=shlex.join(["python3","-B",str(ROOT/"upgrade.py"),"--rollback",str(backup),
-                              "--project-name",a.project_name,"--config-dir",str(cfg.parent)])
-        print("保留备份："+str(backup)+"\n回退："+rollback,flush=True)
+        if saved_backup is None and raw!=desired:
+            if not a.rollback:
+                backup=cfg.parent/(".env.pre-upgrade-"+datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")+".bak")
+                backup_env(backup,raw)
+                original_raw,target_raw=raw,desired
+            else:
+                original_raw,target_raw=desired,raw
+            write_transition(state,a.project_name,backup,original_raw,target_raw,old if a.rollback else new)
+            saved_backup=backup
+        if a.rollback or saved_backup is not None:
+            rollback=shlex.join(["python3","-B",str(ROOT/"upgrade.py"),"--rollback",str(backup),
+                                  "--project-name",a.project_name,"--config-dir",str(cfg.parent)])
+            print("保留备份："+str(backup)+"\n回退："+rollback,flush=True)
+        else:
+            print("配置未变化；不生成伪旧版回退备份。",flush=True)
         with tmp.open("rb") as f:
             os.fsync(f.fileno())
         os.replace(tmp,cfg)
+        sync_directory(cfg.parent)
         if worker_changed:
             command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","worker1","worker2"])
         command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","--wait","--wait-timeout","90","app"])
         command(["bash",str(ROOT/"maintain.sh"),a.project_name,str(cfg),"status"])
+        if saved_backup is not None:
+            state.unlink()
+            sync_directory(cfg.parent)
         print("回退完成" if a.rollback else "升级完成")
         print("后续维护目录："+str(ROOT))
     finally:
         if tmp is not None:
             tmp.unlink(missing_ok=True)
+        if transition_tmp is not None:
+            transition_tmp.unlink(missing_ok=True)
 
 
 def main():

@@ -87,19 +87,32 @@ def check_bind_port_available(ip,port):
  except OSError:
   return False
 
+def inspect_image(docker,env,ref,api_version):
+ try:
+  v=subprocess.run(image_inspect_args(docker,env,ref,api_version),env=env,capture_output=True,timeout=30)
+  if v.returncode:
+   # Only the daemon's explicit missing-image response permits a pull.
+   error=v.stderr.decode('utf-8','replace').strip()
+   if v.stdout.strip() in (b'',b'[]') and re.fullmatch(r'(?:Error: No such image: .+|Error response from daemon: (?:No such image: .+|image .+ not found))',error):
+    return None
+   check(False,'Docker image inspection unavailable')
+  entries=json.loads(v.stdout)
+  check(isinstance(entries,list) and len(entries)==1 and isinstance(entries[0],dict),'Docker image inspection invalid')
+  return entries[0]
+ except (ValueError,TypeError,AttributeError,KeyError,OSError,subprocess.SubprocessError):
+  raise SystemExit('REFUSE: Docker image inspection unavailable') from None
+
 def inspect_loaded_roles(docker,env,images,api_version=None):
  if api_version is None:api_version=daemon_api_version(docker,env)
  ready=[]
  for role in ('app','worker','pg','valkey'):
   image=images[role]
+  entry=inspect_image(docker,env,image['ref'],api_version)
+  if entry is None:continue
   try:
-   v=subprocess.run(image_inspect_args(docker,env,image['ref'],api_version),env=env,capture_output=True,timeout=30)
-   if v.returncode: continue
-   entries=json.loads(v.stdout)
-   if not isinstance(entries,list) or len(entries)!=1: continue
-   verify_loaded(entries[0],image,role)
-  except (SystemExit,ValueError,TypeError,AttributeError,KeyError,OSError,subprocess.SubprocessError):
-   continue
+   verify_loaded(entry,image,role)
+  except (ValueError,TypeError,AttributeError,KeyError):
+   raise SystemExit('REFUSE: loaded image identity invalid: '+role) from None
   ready.append(role)
  return ready
 
@@ -231,6 +244,8 @@ def config():
  dual=access=='dual'
  for k in ['YLREADER_PG_BOOTSTRAP_PASSWORD','YLREADER_MIGRATOR_PASSWORD','YLREADER_APP_PASSWORD','YLREADER_VALKEY_PASSWORD','YLREADER_SEED_PASSWORD']:
   check(len(values[k])>=24 and re.fullmatch('[A-Za-z0-9_-]+',values[k]) is not None,'use at least 24 URL-safe characters for '+k)
+ seed=values['YLREADER_SEED_PASSWORD']
+ check(any(c.isupper() for c in seed) and any(c.islower() for c in seed) and any(c.isdigit() for c in seed),'YLREADER_SEED_PASSWORD character classes required')
  check(len(base64.b64decode(values['YLREADER_HEADER_KEY'],validate=True))==32,'book-source header key must encode 32 bytes')
  secret_keys=['YLREADER_PG_BOOTSTRAP_PASSWORD','YLREADER_MIGRATOR_PASSWORD','YLREADER_APP_PASSWORD','YLREADER_VALKEY_PASSWORD','YLREADER_HEADER_KEY','YLREADER_SEED_PASSWORD']
  check(len({values[k] for k in secret_keys})==len(secret_keys),'use six distinct secrets')

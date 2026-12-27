@@ -94,7 +94,7 @@ def _check_query(parts, label: str) -> None:
         if lowered == "sslmode" and value.lower() not in ALLOWED_SSLMODES:
             raise Deny("INVALID_SSLMODE_" + label)
         if lowered == "connect_timeout":
-            if not (value.isdigit() and 1 <= int(value) <= MAX_CONNECT_TIMEOUT):
+            if not (re.fullmatch(r"[0-9]{1,4}", value) and 1 <= int(value) <= MAX_CONNECT_TIMEOUT):
                 raise Deny("INVALID_CONNECT_TIMEOUT_" + label)
         if lowered == "application_name" and any(ord(ch) < 0x20 for ch in value):
             raise Deny("INVALID_APPLICATION_NAME_" + label)
@@ -224,7 +224,7 @@ def _parse_conninfo(text: str, label: str) -> dict:
         raise Deny("INVALID_SSLMODE_" + label)
     if "connect_timeout" in values:
         timeout = values["connect_timeout"]
-        if not re.fullmatch(r"[0-9]+", timeout) or not 1 <= int(timeout) <= MAX_CONNECT_TIMEOUT:
+        if not re.fullmatch(r"[0-9]{1,4}", timeout) or not 1 <= int(timeout) <= MAX_CONNECT_TIMEOUT:
             raise Deny("INVALID_CONNECT_TIMEOUT_" + label)
     if any(ord(char) < 0x20 for char in values.get("application_name", "")):
         raise Deny("INVALID_APPLICATION_NAME_" + label)

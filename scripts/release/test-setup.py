@@ -49,7 +49,69 @@ class SetupTest(unittest.TestCase):
         for version in ("1.44","1.48","1.49","1.57"):
             for bad in (None,("Architecture","arm64"),("Os","windows"),("RepoDigests",["wrong"]),("RepoDigests",ids["app"]["ref"]),("RootFS",{"Layers":[]}),("Id","wrong")):
                 with self.subTest(api=version,bad=bad), patch.object(setup.preflight,"json_cmd",return_value=version), patch.object(setup.preflight.subprocess,"run",side_effect=lambda cmd,**kw:image_reply(self,cmd,ids,version,bad)):
-                    self.assertEqual(set(setup.preflight.inspect_loaded_roles(["docker"],{},ids)),set(ids)-({"app"} if bad else set()))
+                    if bad:
+                        with self.assertRaises(SystemExit): setup.preflight.inspect_loaded_roles(["docker"],{},ids)
+                    else:
+                        self.assertEqual(set(setup.preflight.inspect_loaded_roles(["docker"],{},ids)),set(ids))
+    def test_audit_p2_3_advanced_exhausted_pool(self):
+        with patch.object(setup,"choose_subnet",side_effect=setup.SetupError("exhausted")):
+            code,_,values,out=self.run_eu3_fixture("advanced",["lan-only","","y","10.90.1.0/24","10.90.2.0/24","generate","y"])
+        self.assertEqual(code,0,out)
+        self.assertEqual(values["YLREADER_V2_SUBNET"],"10.90.1.0/24")
+        self.assertEqual(values["YLREADER_V2_EGRESS_SUBNET"],"10.90.2.0/24")
+
+    def test_audit_p2_4_existing_lan_resolve_before_write(self):
+        with patch.object(setup.preflight,"resolve_lan",side_effect=SystemExit("REFUSE: mismatch")) as resolve:
+            code,_,values,out=self.run_eu3_fixture("advanced",["lan-only","","n","existing","/tmp/lan-tls","https://example.invalid:18443","y"],tls_check=lambda *_:None,unused_answers=("y",))
+        self.assertEqual(code,1,out)
+        self.assertIsNone(values)
+        resolve.assert_called_once()
+
+    def test_audit_p2_5_image_read_errors_refuse(self):
+        ids=json.loads((ROOT.parent/"locks/image-identities.json").read_text())["images"]
+        for error in (subprocess.TimeoutExpired("inspect",30),OSError("unavailable")):
+            with self.subTest(error=type(error)),patch.object(setup.preflight.subprocess,"run",side_effect=error):
+                with self.assertRaises(SystemExit):setup.preflight.inspect_loaded_roles(["docker"],{},ids,(1,57))
+        for reply in (SimpleNamespace(returncode=1,stdout=b"",stderr=b"permission denied"),SimpleNamespace(returncode=0,stdout=b"bad")):
+            with self.subTest(reply=reply),patch.object(setup.preflight.subprocess,"run",return_value=reply):
+                with self.assertRaises(SystemExit):setup.preflight.inspect_loaded_roles(["docker"],{},ids,(1,57))
+        for stdout,stderr in (
+            (b"",b"Error response from daemon: No such image: fixture"),
+            (b"[]\n",b"Error response from daemon: No such image: fixture\n"),
+            (b"[]\n",b"Error: No such image: fixture\n"),
+            (b"[]\n",b"Error response from daemon: image fixture not found\n"),
+        ):
+            with self.subTest(stdout=stdout,stderr=stderr),patch.object(setup.preflight.subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=stdout,stderr=stderr)):
+                self.assertEqual(setup.preflight.inspect_loaded_roles(["docker"],{},ids,(1,57)),[])
+        for stdout,stderr in (
+            (b"unexpected",b"Error: No such image: fixture\n"),
+            (b"unexpected",b"Error response from daemon: No such image: fixture\n"),
+            (b"[]\n",b"Error: No such image: fixture\npermission denied\n"),
+            (b"[]\n",b"Error response from daemon: image fixture not found\npermission denied\n"),
+        ):
+            with self.subTest(stdout=stdout,stderr=stderr),patch.object(setup.preflight.subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=stdout,stderr=stderr)):
+                with self.assertRaisesRegex(SystemExit,"Docker image inspection unavailable"):
+                    setup.preflight.inspect_loaded_roles(["docker"],{},ids,(1,57))
+
+    def test_audit_p2_6_manual_seed_categories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/".env"
+            values=setup.make_config(ROOT,"192.168.1.24","18443","https://192.168.1.24:18443","/tmp/tls","10.253.1.0/24","10.253.2.0/24",None)
+            values["YLREADER_SEED_PASSWORD"]="A"*32
+            setup.write_config(p,values)
+            args=SimpleNamespace(project_name="fixture",archive=Path(tmp)/"fixture.zip",sha256="a"*64,env_file=p,check_loaded=False)
+            with patch.object(setup.preflight,"a",args,create=True),patch.object(setup.preflight,"verify_archive"),patch.object(setup.preflight,"exact_origin",side_effect=SystemExit("later guard reached")):
+                with self.assertRaisesRegex(SystemExit,"SEED_PASSWORD character classes"):
+                    setup.preflight.config()
+
+    def test_audit_p2_7_hardlink_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/".env"
+            values=setup.make_config(ROOT,"192.168.1.24","18443","https://192.168.1.24:18443","/tmp/tls","10.253.1.0/24","10.253.2.0/24",None)
+            setup.write_config(p,values)
+            (p.parent/"alias").hardlink_to(p)
+            with self.assertRaises(ValueError):setup.read_config(ROOT,p)
+
     def test_batch7_y016_setup_matrix(self):
         for version in ("1.44","1.48","1.49","1.57"):
             with self.subTest(api=version):
@@ -122,7 +184,7 @@ class SetupTest(unittest.TestCase):
                         setup.ask_public_origin()
                 self.assertEqual(prompt.call_count,len(replies))
 
-    def run_eu3_fixture(self, mode, replies, *, busy=(), tls_check=None, real_certs=False, api_version=None, missing=(), fail_pull=False, loopback_only=False, source_mode="enabled"):
+    def run_eu3_fixture(self, mode, replies, *, busy=(), tls_check=None, real_certs=False, api_version=None, missing=(), fail_pull=False, loopback_only=False, source_mode="enabled", unused_answers=()):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             base=Path(tmp); pkg=base/"pkg"; pkg.mkdir()
             shutil.copyfile(ROOT/"env.example",pkg/"env.example")
@@ -181,7 +243,7 @@ class SetupTest(unittest.TestCase):
             if api_version:
                 version_probe.assert_called_once()
                 self.assertEqual(version_probe.call_args.args[0],setup.DOCKER+["version","--format","{{json .Server.APIVersion}}"])
-            self.assertEqual(list(answers),[],"unexpected unused answers")
+            self.assertEqual(list(answers),list(unused_answers),"unexpected unused answers")
             values=None
             if cfg.exists() and (cfg/".env").exists():
                 values,_,_,_=install_plan.read_config(pkg,cfg/".env")
@@ -315,7 +377,8 @@ class SetupTest(unittest.TestCase):
                     "RepoDigests":[im["ref"] if role!="worker" else "ghcr.io/dgulan/ylreader-worker:latest"],"Id":im["config_digest"]}
             return SimpleNamespace(returncode=0,stdout=json.dumps([result]).encode())
         with patch.object(setup.preflight,"json_cmd",return_value="1.57"), patch.object(setup.preflight.subprocess,"run",side_effect=fake):
-            self.assertEqual(setup.preflight.inspect_loaded_roles(["docker"],{},ids),["app","pg","valkey"])
+            with self.assertRaisesRegex(SystemExit,"repository digest mismatch"):
+                setup.preflight.inspect_loaded_roles(["docker"],{},ids)
 
     def test_ed2_project_conflict_stops_before_inventory(self):
         with tempfile.TemporaryDirectory() as tmp:
