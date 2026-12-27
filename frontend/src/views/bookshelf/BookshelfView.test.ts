@@ -6,6 +6,7 @@ import { ElMessageBox } from 'element-plus'
 import { setSession, type Model } from '@/api/client'
 import BookshelfView from './BookshelfView.vue'
 import { invalidateBookCover } from './coverCache'
+import * as chapterCache from '@/db/chapters'
 
 vi.mock('element-plus', async () => {
   const { h } = await import('vue')
@@ -13,6 +14,10 @@ vi.mock('element-plus', async () => {
     .map(name => [name, (_: unknown, { slots, attrs }: { slots: { default?: () => VNode[] }; attrs: Record<string, unknown> }) => h('div', attrs, slots.default?.())]))
   return {
     ...panels,
+    ElAlert: (_: unknown, { attrs }: { attrs: Record<string, unknown> }) => h('div', { title: attrs.title as string }, [
+      attrs.title as string,
+      attrs.closable !== undefined && attrs.closable !== false ? h('button', { class: 'fixture-close-notice', onClick: attrs.onClose as () => void }, 'close') : null,
+    ]),
     ElDialog: (_: unknown, { slots, attrs }: { slots: { default?: () => VNode[] }; attrs: Record<string, unknown> }) =>
       attrs.modelValue ? h('div', { role: 'dialog', 'aria-label': attrs.title }, slots.default?.()) : null,
     ElInput: {
@@ -74,6 +79,25 @@ it('cancels a superseded filter and ignores a late successful response', async (
   latest.resolve(6); await vi.waitFor(() => expect(host.querySelector('.count')?.textContent).toContain('6'))
   held.resolve(8); await nextTick(); await nextTick()
   expect(host.querySelector('.count')?.textContent).toContain('6')
+})
+it('distinguishes an empty filter result from an empty shelf and clears it with one reload', async () => {
+  importOwner('filter-owner')
+  const empty = { items: [], total: 0, page: 1, page_size: 20 }
+  const list = vi.spyOn(api, 'books').mockResolvedValue(empty)
+  await mount()
+  await vi.waitFor(() => expect(host.querySelector('.count')?.textContent).toBe('0 本藏书'))
+  const input = host.querySelector<HTMLInputElement>('[aria-label="筛选书架"]')!
+  input.value = '未收录的书'
+  input.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect(host.querySelector('.clear-shelf-filter')).toBeNull()
+  host.querySelector('.shelf-filter-row')!.dispatchEvent(new Event('submit', { cancelable: true }))
+  await vi.waitFor(() => expect(host.querySelector('.clear-shelf-filter')).not.toBeNull())
+  expect(host.querySelector('.count')?.textContent).toBe('匹配 0 本')
+  host.querySelector<HTMLElement>('.clear-shelf-filter')!.click()
+  await vi.waitFor(() => expect(host.querySelector('.clear-shelf-filter')).toBeNull())
+  expect(input.value).toBe('')
+  expect(list.mock.calls.map(([, filter]) => filter)).toEqual(['', '未收录的书', ''])
 })
 it('still surfaces an ordinary list failure', async () => {
   vi.spyOn(api, 'books').mockRejectedValue(new Error('synthetic-list-failure'))
@@ -485,4 +509,104 @@ it('P2-19 replays changed shelf filter after all local imports fail and keeps fa
  typeShelf('新筛选');reject(new Error('fixture fails'))
  await vi.waitFor(()=>expect(list.mock.calls.at(-1)?.[1]).toBe('新筛选'))
  await vi.waitFor(()=>expect(host.querySelector('[title*="failure.txt"]')).not.toBeNull())
+})
+
+async function toastSearchFixture() {
+  importOwner('toast-owner')
+  vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20})
+  const items = ['甲书','乙书'].map((name,i)=>({source_id:'fixture-source',name,author:'合成作者',book_url:'https://fixture.invalid/'+i}))
+  vi.spyOn(api,'search').mockResolvedValue({keyword:'书',groups:[{source_id:'fixture-source',source_name:'合成源',items}],total:2,failures:[]})
+  vi.spyOn(api,'addBook').mockImplementation(async book=>({id:'added-'+book.name,name:book.name,author:book.author??'',book_type:'online',status:'unknown',total_chapters:1,active_source_id:book.source_id,active_book_url:book.book_url,version:1,created_at:'',updated_at:''}))
+  await mount()
+  const input=host.querySelector<HTMLInputElement>('input[aria-label="搜索书籍"]')!
+  input.value='书';input.dispatchEvent(new Event('input',{bubbles:true}));await nextTick()
+  host.querySelector('.discovery-search-row')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))
+  await vi.waitFor(()=>expect(host.querySelectorAll('.discovery-add')).toHaveLength(2))
+  return async (index=0)=>{
+    host.querySelectorAll<HTMLElement>('.discovery-add')[index]!.click()
+    await vi.advanceTimersByTimeAsync(0)
+    await nextTick()
+  }
+}
+it('TOAST-01 floats add success and quick-read until exactly 3000ms', async()=>{
+  const add=await toastSearchFixture()
+  vi.useFakeTimers()
+  try {
+    await add()
+    const toast=()=>host.querySelector('.shelf-toast')
+    expect(toast()?.querySelector('[title="《甲书》已加入书架"]')).toBeTruthy()
+    expect(toast()?.querySelector('.added-read')?.textContent).toBe('立即阅读')
+    await vi.advanceTimersByTimeAsync(2900);expect(toast()).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(100);expect(toast()).toBeNull();expect(host.querySelector('.added-read')).toBeNull()
+  } finally {vi.useRealTimers()}
+})
+it('TOAST-02 replacement restarts timer without old expiry clearing the new book',async()=>{
+  const add=await toastSearchFixture();vi.useFakeTimers()
+  try{
+    await add();await vi.advanceTimersByTimeAsync(2000);await add(1)
+    const toast=()=>host.querySelector('.shelf-toast')
+    expect(toast()?.querySelector('[title="《乙书》已加入书架"]')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1000);expect(toast()).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(1900);expect(toast()).not.toBeNull()
+    await vi.advanceTimersByTimeAsync(100);expect(toast()).toBeNull();expect(host.querySelector('.added-read')).toBeNull()
+  }finally{vi.useRealTimers()}
+})
+it.each(['warning','partial'])('TOAST-03 keeps %s import result inline after 5000ms',async(kind)=>{
+  importOwner('toast-import');vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20})
+  const upload=vi.spyOn(api,'importBook').mockResolvedValue({...importResult('合成导入'),warnings:kind==='warning'?['合成警告']:[]})
+  if(kind==='partial')upload.mockRejectedValueOnce(new Error('合成失败'))
+  await mount();vi.useFakeTimers()
+  try{
+    chooseFiles(kind==='warning'?[new File(['x'],'one.txt')]:[new File(['x'],'one.txt'),new File(['x'],'two.txt')])
+    await vi.advanceTimersByTimeAsync(0);await nextTick()
+    const title=kind==='warning'?'《合成导入》已加入书架 · 《合成导入》：合成警告':'已导入 1 本，失败 1 本'
+    expect(host.querySelector('[title="'+title+'"]')).not.toBeNull()
+    expect(host.querySelector('.shelf-toast')).toBeNull()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(host.querySelector('[title="'+title+'"]')).not.toBeNull()
+    if(kind==='partial')expect(host.querySelector('[title*="合成失败"]')).not.toBeNull()
+  }finally{vi.useRealTimers()}
+})
+it('TOAST-04 single clean import floats and clears quick-read at expiry',async()=>{
+  importOwner('toast-local');vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20})
+  vi.spyOn(api,'importBook').mockResolvedValue(importResult('单本'))
+  await mount();vi.useFakeTimers()
+  try{
+    chooseFiles([new File(['x'],'one.txt')]);await vi.advanceTimersByTimeAsync(0);await nextTick()
+    expect(host.querySelector('.shelf-toast .import-read')?.textContent).toBe('立即阅读')
+    await vi.advanceTimersByTimeAsync(3000);expect(host.querySelector('.shelf-toast')).toBeNull();expect(host.querySelector('.import-read')).toBeNull()
+  }finally{vi.useRealTimers()}
+})
+it.each(['close','clear','session','pagehide','unmount'])('TOAST-05 cancels expiry on %s without a stale timer',async(kind)=>{
+  const add=await toastSearchFixture();vi.useFakeTimers()
+  try{
+    const baseline=vi.getTimerCount();await add()
+    expect(host.querySelector('.shelf-toast')).not.toBeNull()
+    expect(vi.getTimerCount()).toBeGreaterThan(baseline)
+    if(kind==='close')host.querySelector<HTMLElement>('.fixture-close-notice')!.click()
+    else if(kind==='clear')[...host.querySelectorAll<HTMLElement>('.discovery-search-row div')].find(e=>e.textContent==='清空')!.click()
+    else if(kind==='session')importOwner('toast-new-owner')
+    else if(kind==='pagehide')window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))
+    else{app!.unmount();app=undefined}
+    await nextTick()
+    expect(host.querySelector('.shelf-toast')).toBeNull()
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(baseline)
+    await vi.advanceTimersByTimeAsync(5000);expect(host.querySelector('.shelf-toast')).toBeNull()
+  }finally{vi.useRealTimers()}
+})
+
+it.each([false,true])('TOAST-06 deletion cacheFailed=%s chooses transient or persistent notice',async(cacheFailed)=>{
+  const clear=vi.spyOn(chapterCache,'clearBookCache')
+  if(cacheFailed)clear.mockRejectedValue(new Error('synthetic cache failure'))
+  else clear.mockResolvedValue(undefined)
+  const f=await deleteFixture();vi.useFakeTimers()
+  try {
+    f.approve();await vi.advanceTimersByTimeAsync(0);await nextTick()
+    expect(f.remove).toHaveBeenCalledTimes(1);expect(clear).toHaveBeenCalledTimes(1)
+    const title=cacheFailed?'书籍已删除，本机缓存清理失败':'书籍已删除'
+    expect(host.querySelector('[title="'+title+'"]')).not.toBeNull()
+    expect(Boolean(host.querySelector('.shelf-toast'))).toBe(!cacheFailed)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(Boolean(host.querySelector('[title="'+title+'"]'))).toBe(cacheFailed)
+  }finally{vi.useRealTimers()}
 })

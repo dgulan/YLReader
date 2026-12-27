@@ -23,11 +23,14 @@ html, body, #app { max-width: 100%; overflow-x: hidden; box-sizing: border-box; 
   .search-row { gap: 8px; flex-wrap: nowrap; width: 100%; max-width: 100%; min-width: 0; }
   .count { display: none; }
   .surface { padding: 14px; }
-  .login-layout { display: block; }
-  .login-intro { padding: 35px 30px; }
-  .login-intro h1 { font-size: 36px; margin: 22px 0 12px; }
-  .login-intro p { display: none; }
-  .login-panel { margin: auto; padding: 40px 28px; }
+  .login-layout { display: block; --login-gutter: clamp(20px, 7vw, 32px); }
+  .login-intro { padding: clamp(20px, 4svh, 36px) var(--login-gutter); }
+  .login-intro h1 { font-size: clamp(24px, 7vw, 34px); margin: 12px 0 0; }
+  .login-intro br, .login-intro p, .login-panel > .eyebrow { display: none; }
+  .login-panel { margin: auto; padding: clamp(20px, 4svh, 36px) var(--login-gutter); }
+  .login-panel h2 { margin: 0 0 6px; font-size: 22px; }
+  .login-panel .muted { margin: 0; }
+  .login-panel form { margin-top: 20px; }
   /* iOS Safari: prevent focus zoom for all editable inputs. */
   input, textarea, select { font-size: 16px !important; }
   .library { width: 100%; max-width: 100%; min-width: 0; overflow-x: hidden; }
