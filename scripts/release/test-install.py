@@ -502,6 +502,13 @@ class InstallContract(unittest.TestCase):
             self.refuse(result, reason)
             self.assertNotIn("UNEXPECTED", result.stderr)
 
+    def test_audit_p2_6_seed_character_classes(self):
+        for seed in ("x"*32,"A"*32,"1"*32,"Aa"*16):
+            with self.subTest(seed_class=seed[:2]):
+                self.fixture(YLREADER_SEED_PASSWORD=seed)
+                r=execute([sys.executable,str(self.preflight),*self.preflight_args()],self.pkg)
+                self.refuse(r,"SEED_PASSWORD character classes")
+
     def test_09_generated_configuration_full_static_preflight(self):
         # Real archive bytes, config parser and Docker Compose rendering. Only
         # physical host/TLS checks are mocked: no host binding or daemon operation.

@@ -45,6 +45,12 @@ class TestDeny(unittest.TestCase):
             fn(env)
         self.assertEqual(ctx.exception.reason, reason)
 
+    def test_audit_p2_8_non_ascii_and_huge_timeout(self):
+        for value in ("%C2%B2","9"*5000):
+            with self.subTest(value=value[:8]):
+                self.deny(guard.check_migrate,migrate_env(LOCAL+"yreader_test?connect_timeout="+value),"INVALID_CONNECT_TIMEOUT_DATABASE_URL")
+        self.deny(guard.check_migrate,migrate_env("host=127.0.0.1 port=5432 dbname=yreader_test connect_timeout="+"9"*5000),"INVALID_CONNECT_TIMEOUT_DATABASE_URL")
+
     def test_t1_missing_database_url(self):
         self.deny(guard.check_migrate, {}, "MISSING_DATABASE_URL")
 

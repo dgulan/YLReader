@@ -4,18 +4,25 @@ import argparse
 import os
 import pathlib
 import re
+import stat
+
+
+def private_bytes(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1):
+            raise ValueError('private exclusive 0600 .env required')
+        return stream.read()
 
 
 def read_config(root, path):
-    f = path.absolute()
-    if not (f.is_file() and not f.is_symlink() and f.stat().st_uid == os.getuid()
-            and f.stat().st_mode & 0o7777 == 0o600):
-        raise ValueError('private 0600 .env required')
+    raw = private_bytes(path.absolute())
     declared = {x.partition('=')[0] for x in (root/'env.example').read_text().splitlines()
                 if x.startswith('YLREADER_')}
     declared |= {'YLREADER_V2_ACCESS_MODE', 'YLREADER_V2_SOURCE_MODE'}
     values = {}
-    for line in f.read_text().splitlines():
+    for line in raw.decode('utf-8').splitlines():
         if not line.strip() or line.lstrip().startswith('#'):
             continue
         key, sep, value = line.partition('=')
