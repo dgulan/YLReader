@@ -104,7 +104,7 @@ onMounted(()=>void load())
 .device-kind span, .device-expiry { font-size: .875rem; color: #576459; }
 .device-expiry { font-variant-numeric: tabular-nums; }
 .device-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.sessions-page button { min-height: var(--settings-control); max-width: 100%; padding: 6px 12px; border: 1px solid #d6dcd3; border-radius: 6px; background: #edf1ec; color: #24382f; cursor: pointer; }
+.sessions-page button { min-height: var(--settings-control); max-width: 100%; padding: 6px 12px; border: 1px solid var(--btn-border); border-radius: var(--radius-control); background: var(--btn-bg); color: var(--btn-ink); box-shadow: var(--btn-shadow); cursor: pointer; }
 .sessions-page .danger-action { color: #a44233; }
 .sessions-page button:disabled { opacity: .45; cursor: default; }
 .sessions-page :is(button,a):focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }

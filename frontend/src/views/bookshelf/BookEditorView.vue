@@ -141,7 +141,7 @@ defineExpose({ canClose })
 .overview-metadata h2 { margin: 0; font-size: clamp(18px, 4vw, 24px); font-weight: 650; color: var(--el-text-color-primary); }
 .overview-metadata p { margin: 6px 0; }
 .overview-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
-.overview-actions :deep(.el-button) { margin-left: 0; border-radius: 999px; }
+.overview-actions :deep(.el-button) { margin-left: 0; border-radius: var(--radius-control); }
 .edit-head-actions { margin-top: 0; gap: 8px; }
 .edit-head-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .overview-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
