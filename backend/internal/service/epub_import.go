@@ -192,8 +192,16 @@ func readZipByName(ctx context.Context, z *epubZipIndex, name string, budget *ep
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	f := findEPUBZipEntry(z, name)
+	if f == nil {
+		return nil, fmt.Errorf("%w: %q", errEPUBEntryNotFound, name)
+	}
+	return readZipFileBounded(ctx, f, budget)
+}
+
+func findEPUBZipEntry(z *epubZipIndex, name string) *zip.File {
 	if f := z.exact[name]; f != nil {
-		return readZipFileBounded(ctx, f, budget)
+		return f
 	}
 	candidates := []string{name, strings.ToLower(name)}
 	if unesc, err := url.PathUnescape(name); err == nil {
@@ -201,10 +209,57 @@ func readZipByName(ctx context.Context, z *epubZipIndex, name string, budget *ep
 	}
 	for _, c := range candidates {
 		if f := z.folded[epubFold(c)]; f != nil {
-			return readZipFileBounded(ctx, f, budget)
+			return f
 		}
 	}
-	return nil, fmt.Errorf("%w: %q", errEPUBEntryNotFound, name)
+	return nil
+}
+
+var errEPUBCoverTooLarge = errors.New("epub cover exceeds size limit")
+
+// An oversized cover is optional, but validate its ZIP stream, CRC, context,
+// and cumulative decompression budget before skipping. Discard in bounded
+// chunks rather than allocating its content. Other entry limits are unchanged.
+func readEPUBCover(ctx context.Context, z *epubZipIndex, name string, budget *epubReadBudget) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f := findEPUBZipEntry(z, name)
+	if f == nil {
+		return nil, fmt.Errorf("%w: %q", errEPUBEntryNotFound, name)
+	}
+	if f.UncompressedSize64 <= maxImportCoverBytes {
+		return readZipFileBounded(ctx, f, budget)
+	}
+	if budget == nil || budget.remaining < 0 || f.UncompressedSize64 > uint64(budget.remaining) {
+		return nil, fmt.Errorf("%w: epub total uncompressed size exceeds %d bytes limit", repository.ErrInvalidArgument, epubMaxTotalBytes)
+	}
+	rc, err := f.Open()
+	if err != nil {
+		return nil, classifyEPUBReadError(err)
+	}
+	defer rc.Close()
+	var chunk [32 << 10]byte
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		n, err := rc.Read(chunk[:])
+		if int64(n) > budget.remaining {
+			return nil, fmt.Errorf("%w: epub total uncompressed size exceeds %d bytes limit", repository.ErrInvalidArgument, epubMaxTotalBytes)
+		}
+		budget.remaining -= int64(n)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, classifyEPUBReadError(err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errEPUBCoverTooLarge
 }
 
 func readZipFileBounded(ctx context.Context, f *zip.File, budget *epubReadBudget) ([]byte, error) {
@@ -1207,8 +1262,10 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			return nil, nil, err
 		}
 		if coverID != "" && it.ID == coverID {
-			data, cerr := readZipByName(ctx, zr, resolveHref(opfDir, it.Href), budget)
-			if cerr != nil && !errors.Is(cerr, errEPUBEntryNotFound) {
+			data, cerr := readEPUBCover(ctx, zr, resolveHref(opfDir, it.Href), budget)
+			if errors.Is(cerr, errEPUBCoverTooLarge) {
+				coverRejected = true
+			} else if cerr != nil && !errors.Is(cerr, errEPUBEntryNotFound) {
 				return nil, nil, cerr
 			}
 			if cerr == nil && len(data) != 0 {
@@ -1227,11 +1284,13 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
-			if !slices.Contains(strings.Fields(it.Properties), "cover-image") {
+			if (coverID != "" && it.ID == coverID) || !slices.Contains(strings.Fields(it.Properties), "cover-image") {
 				continue
 			}
-			data, cerr := readZipByName(ctx, zr, resolveHref(opfDir, it.Href), budget)
-			if cerr != nil && !errors.Is(cerr, errEPUBEntryNotFound) {
+			data, cerr := readEPUBCover(ctx, zr, resolveHref(opfDir, it.Href), budget)
+			if errors.Is(cerr, errEPUBCoverTooLarge) {
+				coverRejected = true
+			} else if cerr != nil && !errors.Is(cerr, errEPUBEntryNotFound) {
 				return nil, nil, cerr
 			}
 			if cerr == nil && len(data) != 0 {
@@ -1415,9 +1474,10 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		return nil
 	}
 	used := make(map[string]bool)
-	for entryIndex, entry := range toc {
+	emitTOC := func(entryIndex int) error {
+		entry := toc[entryIndex]
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return err
 		}
 		target := resolveHref(tocDir, entry.Href)
 		var item cachedSpineText
@@ -1425,7 +1485,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			var rerr error
 			item, rerr = readSpineText(target)
 			if rerr != nil {
-				return nil, nil, rerr
+				return rerr
 			}
 		}
 		if !item.ok || item.text == "" {
@@ -1434,7 +1494,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			if entry.HasChild {
 				chapters = append(chapters, parsedChapter{Title: entry.Title, IsVolume: true})
 			}
-			continue
+			return nil
 		}
 		title := entry.Title
 		if title == "" {
@@ -1448,9 +1508,10 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		if body == "" && entry.HasChild {
 			chapters = append(chapters, parsedChapter{Title: title, IsVolume: true})
 		} else if err := acceptChapter(title, body); err != nil {
-			return nil, nil, err
+			return err
 		}
 		used[target] = true
+		return nil
 	}
 
 	// Append readable, unlisted documents in the normal spine sequence.
@@ -1482,9 +1543,40 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		}
 		return nil
 	}
-	if err := appendSpine(spineOrder); err != nil {
-		return nil, nil, err
+	// Primary reading order is the spine. Navigation entries referring to
+	// the same document keep their own relative anchor order. An unranked
+	// heading/link is placed before the next ranked navigation entry, or
+	// at the end if there is none, so explicit fallback links still survive.
+	spineRank := make(map[string]int, len(spineOrder))
+	for i, target := range spineOrder {
+		if _, exists := spineRank[target]; !exists {
+			spineRank[target] = i
+		}
 	}
+	buckets := make([][]int, len(spineOrder)+1)
+	rank := len(spineOrder)
+	for i := len(toc) - 1; i >= 0; i-- {
+		if index, ok := spineRank[resolveHref(tocDir, toc[i].Href)]; ok {
+			rank = index
+		}
+		buckets[rank] = append(buckets[rank], i)
+	}
+	for rank, entries := range buckets {
+		for i := len(entries) - 1; i >= 0; i-- {
+			if len(chapters) >= epubMaxTOCEntries {
+				return nil, nil, fmt.Errorf("%w: epub chapter count exceeds %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
+			}
+			if err := emitTOC(entries[i]); err != nil {
+				return nil, nil, err
+			}
+		}
+		if rank < len(spineOrder) {
+			if err := appendSpine(spineOrder[rank : rank+1]); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+
 	// Explicit TOC links remain readable; if both primary paths yielded no
 	// readable entry, preserve the legacy fallback for damaged EPUBs.
 	if readableChapters == 0 {

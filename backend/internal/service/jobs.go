@@ -147,6 +147,9 @@ func (s *JobService) CacheBook(ctx context.Context, userID, bookID uuid.UUID, in
 	if err := validateCacheBookInput(in); err != nil {
 		return nil, err
 	}
+	if s.content == nil || s.content.cache == nil {
+		return nil, fmt.Errorf("%w: chapter cache unavailable", ErrUnprocessable)
+	}
 	book, err := s.books.Get(ctx, s.pool, userID, bookID)
 	if err != nil {
 		return nil, err
@@ -303,7 +306,9 @@ func (s *JobService) Cancel(ctx context.Context, userID, jobID uuid.UUID) error 
 func (s *JobService) executableKinds() []string {
 	var kinds []string
 	if s.content != nil && s.content.ft != nil {
-		kinds = append(kinds, "full_cache", "chapter_prefetch")
+		if s.content.cache != nil {
+			kinds = append(kinds, "full_cache", "chapter_prefetch")
+		}
 		if s.health != nil {
 			kinds = append(kinds, "source_health")
 		}
@@ -611,7 +616,7 @@ func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxC
 				return err
 			}
 			fetch.failure = nil
-			failure := content.WarmChapterForSource(ctx, job.UserID, bookID, src, chapter)
+			failure := content.WarmChapterForSource(ctx, job.UserID, bookID, latestSrc, chapter)
 			if observedCache != nil && observedCache.uncertain {
 				return errJobEffectUnconfirmed
 			}

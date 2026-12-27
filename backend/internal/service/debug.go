@@ -50,14 +50,15 @@ func (s *DebugService) Debug(
 		return "", nil, err
 	}
 	ctx = sourceFetchContext(ctx, src)
+	ctx = fetcher.WithResponseCharset(ctx, derefString(src.Charset))
 
-	input, err := s.resolveInput(ctx, src, rawURL, variables)
+	input, base, err := s.resolveInput(ctx, src, rawURL, variables)
 	if err != nil {
 		return "", nil, err
 	}
 
 	engine := parser.New(s.sb)
-	engine.SetVariable("baseUrl", src.BookSourceURL)
+	engine.SetVariable("baseUrl", base)
 	for k, v := range variables {
 		engine.SetVariableAny(k, v)
 	}
@@ -71,30 +72,30 @@ func (s *DebugService) Debug(
 }
 
 // resolveInput 按 html > content > 请求 url > 书源 url 的优先级确定输入文本。
-func (s *DebugService) resolveInput(ctx context.Context, src *repository.BookSource, rawURL *string, variables map[string]any) (string, error) {
-	for _, key := range []string{"html", "content"} {
-		if v, ok := variables[key]; ok {
-			if str, ok := v.(string); ok && str != "" {
-				return str, nil
-			}
-		}
-	}
+func (s *DebugService) resolveInput(ctx context.Context, src *repository.BookSource, rawURL *string, variables map[string]any) (string, string, error) {
 	target := src.BookSourceURL
 	if rawURL != nil && strings.TrimSpace(*rawURL) != "" {
 		target = strings.TrimSpace(*rawURL)
 	}
-	// 与导入书源共用同一套入参层预检：拒绝非 http(s)、userinfo、非法端口与
-	// 内网/环回 IP 字面量；域名仍由 fetcher 在连接阶段按真实 IP 兜底。
+	for _, key := range []string{"html", "content"} {
+		if v, ok := variables[key]; ok {
+			if str, ok := v.(string); ok && str != "" {
+				return str, target, nil
+			}
+		}
+	}
 	if err := ValidateSourceURL(target); err != nil {
-		return "", err
+		return "", "", err
 	}
 	resp, err := s.ft.Get(ctx, target, scopeHeadersForTarget(src.BookSourceURL, target, parseSourceHeaders(src.Header)))
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	if resp == nil {
+		return "", "", fetcher.ErrUpstreamError
 	}
 	if resp.StatusCode >= 400 {
-		// 4xx/5xx 直接按抓取失败处理：绝不把错误页 HTML 送入规则引擎。
-		return "", fmt.Errorf("%w: upstream status %d", fetcher.ErrUpstreamError, resp.StatusCode)
+		return "", "", fmt.Errorf("%w: upstream status %d", fetcher.ErrUpstreamError, resp.StatusCode)
 	}
-	return string(resp.Body), nil
+	return string(resp.Body), firstNonEmpty(strings.TrimSpace(resp.FinalURL), target), nil
 }

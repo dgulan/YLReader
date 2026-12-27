@@ -96,6 +96,16 @@ func (tx *legacyMatchTx) QueryRow(_ context.Context, sql string, args ...any) pg
 			*dest[11].(*int64) = tx.progress.Version
 			return nil
 		})
+	case strings.Contains(sql, "SELECT EXISTS(SELECT 1 FROM chapters c"):
+		if args[0] != tx.user || args[1] != tx.book || args[2] != tx.target {
+			tx.t.Fatalf("unexpected catalogue scope %v", args)
+		}
+		return legacyMatchRow(func(dest ...any) error { *dest[0].(*bool) = true; return nil })
+	case strings.Contains(sql, "COALESCE(bool_or(m.book_url=$4),false)"):
+		if args[0] != tx.user || args[1] != tx.book || args[2] != tx.target || args[3] != "https://fixture.invalid/book" {
+			tx.t.Fatalf("unexpected mapping scope %v", args)
+		}
+		return legacyMatchRow(func(dest ...any) error { *dest[0].(*int), *dest[1].(*bool) = 1, true; return nil })
 	case strings.HasPrefix(sql, "SELECT count(*)"):
 		return legacyMatchRow(func(dest ...any) error { *dest[0].(*int) = 40; return nil })
 	case strings.Contains(sql, "normalized_title=$3"):

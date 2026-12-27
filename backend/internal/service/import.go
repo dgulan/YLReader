@@ -399,7 +399,7 @@ func (s *ImportService) waitFileHash(
 }
 
 // handleCommitError 在 tx.Commit 返回错误后保守判定是否可清理落盘文件。
-// 三态：行存在→保留；明确未命中→清理；探查失败→保守保留。
+// 行存在或提交结果不确定时保留；仅明确回滚且行不存在时清理。
 // 原则：宁留孤儿文件，绝不冒误删正文风险。
 func (s *ImportService) handleCommitError(ctx context.Context, userID, bookID uuid.UUID, commitErr error) {
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -416,7 +416,17 @@ func (s *ImportService) handleCommitError(ctx context.Context, userID, bookID uu
 	}
 
 	if errors.Is(probeErr, repository.ErrNotFound) {
-		// 状态 ②：明确未命中 → 安全清理
+		// An immediate read on another connection cannot settle an in-doubt
+		// commit. Only an explicit server rejection proves rollback.
+		var pgErr *pgconn.PgError
+		definite := errors.Is(commitErr, pgx.ErrTxCommitRollback) ||
+			(errors.As(commitErr, &pgErr) && (strings.HasPrefix(pgErr.Code, "23") || pgErr.Code == "40001" || pgErr.Code == "40P01"))
+		if !definite {
+			if s.log != nil {
+				s.log.Warn("commit outcome uncertain, book row absent, files retained for gc", "book_id", bookID, "err", commitErr)
+			}
+			return
+		}
 		s.cleanupBook(bookID)
 		if s.log != nil {
 			s.log.Error("commit error, book row absent, cleaned up",

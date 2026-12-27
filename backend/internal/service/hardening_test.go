@@ -339,7 +339,7 @@ func TestCrossHostAndDowngradeHeaderScoping(t *testing.T) {
 		ft.calls = nil
 		ds := NewDebugService(nil, ft, nil)
 		downgrade := "http://origin.example/test"
-		if _, err := ds.resolveInput(context.Background(), src, &downgrade, nil); err != nil {
+		if _, _, err := ds.resolveInput(context.Background(), src, &downgrade, nil); err != nil {
 			t.Fatalf("resolveInput: %v", err)
 		}
 		for _, k := range []string{"Cookie", "Authorization", "X-Auth-Token"} {

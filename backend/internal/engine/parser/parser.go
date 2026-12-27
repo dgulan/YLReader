@@ -176,6 +176,8 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 				}
 				next, evalErr = e.evalMode(ctx, sr.mode, body, modeInput, nodeResult, input)
 			}
+		} else if sr.mode == ModeRegex && sr.literal {
+			next = []string{""}
 		} else {
 			next = result
 		}
@@ -239,7 +241,8 @@ func (e *Engine) initRule(sr *sourceRule) error {
 		if variable != nil && (expansion == nil || variable[0] < expansion[0]) {
 			expansion = variable
 		}
-		if expansion != nil && (!strings.Contains(sr.rule, "##") || literalExpansionPrefix(main, body[:expansion[0]])) {
+		explicitSelector := explicitCSS || strings.HasPrefix(strings.ToLower(main), "@xpath:") || strings.HasPrefix(strings.ToLower(main), "@json:") || strings.HasPrefix(main, "//")
+		if expansion != nil && !explicitSelector && (!strings.Contains(sr.rule, "##") || literalExpansionPrefix(main, body[:expansion[0]])) {
 			sr.mode = ModeRegex
 			sr.literal = true
 			sr.fromTemplate = template != nil

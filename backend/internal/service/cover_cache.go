@@ -369,7 +369,9 @@ func (c *coverCache) get(ctx context.Context, key string, fetch func(context.Con
 			}
 			c.mu.Lock()
 			x.data, x.mime, x.err = data, mime, err
-			delete(c.flights, key)
+			if c.flights[key] == x {
+				delete(c.flights, key)
+			}
 			close(x.done)
 			c.mu.Unlock()
 		}()
@@ -380,6 +382,9 @@ func (c *coverCache) get(ctx context.Context, key string, fetch func(context.Con
 		c.mu.Lock()
 		x.waiters--
 		if x.waiters == 0 {
+			if c.flights[key] == x {
+				delete(c.flights, key)
+			}
 			x.cancel()
 		}
 		c.mu.Unlock()

@@ -99,6 +99,25 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 		if verr := ValidateSourceURL(target); verr != nil {
 			return nil, verr
 		}
+		readable, err := repository.NewChapterRepository().HasReadable(ctx, tx, userID, bookID, sourceID)
+		if err != nil {
+			return nil, err
+		}
+		if readable {
+			var count int
+			var matched bool
+			err = tx.QueryRow(ctx, `SELECT count(*), COALESCE(bool_or(m.book_url=$4),false)
+				FROM book_source_mappings m JOIN books b ON b.id=m.book_id
+				WHERE b.user_id=$1 AND m.book_id=$2 AND m.source_id=$3`, userID, bookID, sourceID, target).Scan(&count, &matched)
+			if err != nil {
+				return nil, err
+			}
+			active := book.ActiveSourceID != nil && *book.ActiveSourceID == sourceID
+			sameActive := active && book.ActiveBookURL != nil && *book.ActiveBookURL == target
+			if count > 1 || (count == 1 && !matched) || (active && !sameActive) || (count == 0 && !sameActive) {
+				return nil, fmt.Errorf("%w: target book URL does not identify the cached catalogue; fetch target catalogue first", ErrRelocationFailed)
+			}
+		}
 	} else {
 		m, merr := s.mappings.GetBySourceID(ctx, tx, userID, bookID, sourceID)
 		if merr != nil {

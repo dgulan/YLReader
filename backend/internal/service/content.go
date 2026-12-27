@@ -39,6 +39,8 @@ const (
 	contentPreviewMax  = 0 // 正文不截断；此处仅为对齐契约保留语义位
 )
 
+var errContentLocalDependency = errors.New("content: local dependency failed")
+
 // ChapterContentView 是 /content 的服务层返回（Chapter 为活跃源逻辑章节）。
 type ChapterContentView struct {
 	BookID                uuid.UUID
@@ -199,7 +201,9 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	var catalogBoundary *string
 	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, targetURL, userRules, sourceHeaders, &catalogBoundary)
 	if err != nil {
-		s.health.RecordFailure(userID, targetSourceID, err)
+		if !errors.Is(err, errContentLocalDependency) {
+			s.health.RecordFailure(userID, targetSourceID, err)
+		}
 		return nil, err
 	}
 	s.health.RecordSuccess(userID, targetSourceID, time.Since(fetchStart))
@@ -238,7 +242,9 @@ func (s *ContentService) WarmChapterForSource(ctx context.Context, userID, bookI
 	var catalogBoundary *string
 	content, traceID, appliedIDs, err := s.fetchAndCleanWithSourceHeaders(ctx, userID, bookID, src, ch.URL, userRules, sourceHeaders, &catalogBoundary)
 	if err != nil {
-		s.health.RecordFailure(userID, src.ID, err)
+		if !errors.Is(err, errContentLocalDependency) {
+			s.health.RecordFailure(userID, src.ID, err)
+		}
 		return err
 	}
 	s.health.RecordSuccess(userID, src.ID, time.Since(fetchStart))
@@ -443,7 +449,10 @@ func (s *ContentService) fetchAndCleanWithSourceHeaders(ctx context.Context, use
 
 	loadNextChapter := func(ctx context.Context) (string, error) {
 		next, err := s.chapters.NextReadableURL(ctx, s.pool, userID, bookID, src.ID, startURL)
-		if err == nil && boundary != nil {
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", errContentLocalDependency, err)
+		}
+		if boundary != nil {
 			digest := contentCatalogBoundaryDigest(next)
 			*boundary = &digest
 		}
@@ -541,8 +550,8 @@ func (s *ContentService) fetchContentWithHeaders(ctx context.Context, rules cont
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		if pages > 0 && strings.TrimSpace(text) == "" {
-			return "", fmt.Errorf("%w: empty continuation page", sandbox.ErrRuleExecution)
+		if strings.TrimSpace(text) == "" {
+			return "", fmt.Errorf("%w: empty content page", sandbox.ErrRuleExecution)
 		}
 		if strings.TrimSpace(text) != "" {
 			parts = append(parts, text)
