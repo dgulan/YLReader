@@ -5,6 +5,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -41,7 +42,7 @@ func TestTOCIncompleteHTTPAndInitialPublication(t *testing.T) {
 				statusWant, codeWant = http.StatusBadGateway, "source_request_failed"
 			case "timeout":
 				ft.failURL = p2
-				ft.failure = context.DeadlineExceeded
+				ft.failure = fmt.Errorf("%w: %w", fetcher.ErrUpstreamError, context.DeadlineExceeded)
 				statusWant, codeWant = http.StatusGatewayTimeout, "source_timeout"
 			case "empty":
 				mock.Set(p2, "<body>无目录</body>")

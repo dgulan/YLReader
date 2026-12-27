@@ -214,7 +214,7 @@ func (l *LocalFS) Exists(ctx context.Context, key string) (bool, error) {
 
 // DeletePrefix 递归删除前缀下的所有对象与空目录。
 func (l *LocalFS) DeletePrefix(ctx context.Context, prefix string) error {
-	cleanPrefix := strings.TrimSuffix(strings.TrimSpace(prefix), "/") + "/"
+	cleanPrefix := strings.TrimSuffix(prefix, "/") + "/"
 	if err := validateKey(strings.TrimSuffix(cleanPrefix, "/")); err != nil {
 		return err
 	}

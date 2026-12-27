@@ -82,7 +82,7 @@ func (r *ImportExportRepository) Import(ctx context.Context, q Querier, userID u
 	}
 
 	for i, raw := range sources {
-		if preview != nil && ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		s, err := parseSource(raw, userID)
@@ -115,6 +115,9 @@ func (r *ImportExportRepository) Import(ctx context.Context, q Querier, userID u
 				return nil, fmt.Errorf("release source import savepoint for item %d: %w", i, err)
 			}
 		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if itemErr != nil {
 			rep.Failed++
 			rep.Failures = append(rep.Failures, ImportFailure{Index: i, URL: s.BookSourceURL, Message: sourceImportWriteMessage(itemErr)})
@@ -136,7 +139,7 @@ func (r *ImportExportRepository) Import(ctx context.Context, q Querier, userID u
 			}
 		}
 	}
-	if preview != nil && ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	return rep, nil
@@ -148,7 +151,7 @@ func sourceImportWriteMessage(err error) string {
 	switch {
 	case errors.Is(err, ErrInvalidArgument):
 		return "invalid request"
-	case errors.Is(err, ErrDuplicate):
+	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrVersionConflict):
 		return "resource conflict"
 	case errors.Is(err, ErrNotFound):
 		return "resource not found"
@@ -176,8 +179,9 @@ type importOutcome struct {
 func (r *ImportExportRepository) importOne(ctx context.Context, q Querier, sources *SourceRepository, s *BookSource, overwrite string) (importOutcome, error) {
 	var id uuid.UUID
 	var name string
-	const lookup = `SELECT id, book_source_name FROM book_sources WHERE user_id = $1 AND book_source_url = $2`
-	err := q.QueryRow(ctx, lookup, s.UserID, s.BookSourceURL).Scan(&id, &name)
+	var version int64
+	const lookup = `SELECT id, book_source_name, version FROM book_sources WHERE user_id = $1 AND book_source_url = $2`
+	err := q.QueryRow(ctx, lookup, s.UserID, s.BookSourceURL).Scan(&id, &name, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		const conflict = `ON CONFLICT (user_id, book_source_url) DO NOTHING`
 		err = sources.create(ctx, q, s, conflict)
@@ -189,13 +193,13 @@ func (r *ImportExportRepository) importOne(ctx context.Context, q Querier, sourc
 		}
 		// Read the committed winner in a fresh statement. DO NOTHING keeps the
 		// import transaction usable when this item is inside a preview savepoint.
-		err = q.QueryRow(ctx, lookup, s.UserID, s.BookSourceURL).Scan(&id, &name)
+		err = q.QueryRow(ctx, lookup, s.UserID, s.BookSourceURL).Scan(&id, &name, &version)
 	}
 	if err != nil {
 		return importOutcome{}, err
 	}
 	if overwrite == "update" {
-		err := r.updateSource(ctx, q, id, s.UserID, s)
+		err := r.updateSource(ctx, q, id, s.UserID, s, version)
 		return importOutcome{action: importUpdated, id: id}, err
 	}
 	return importOutcome{action: importSkipped, existingName: name}, nil
@@ -256,6 +260,9 @@ func parseSource(raw json.RawMessage, userID uuid.UUID) (*BookSource, error) {
 	}
 
 	header := extractHeader(obj)
+	if len(header) > MaxSourceHeaderBytes {
+		return nil, fmt.Errorf("%w: source header exceeds 64 KiB", ErrInvalidArgument)
+	}
 	rules := raw
 	if _, hasHeader := obj["header"]; hasHeader {
 		delete(obj, "header")
@@ -285,8 +292,8 @@ func parseSource(raw json.RawMessage, userID uuid.UUID) (*BookSource, error) {
 	}, nil
 }
 
-// updateSource 按 id + user 覆盖书源关系列与 rules（供 overwrite=update）。
-func (r *ImportExportRepository) updateSource(ctx context.Context, q Querier, id, userID uuid.UUID, s *BookSource) error {
+// updateSource CAS 校验已读取的 id、用户、原 URL 和版本后覆盖书源。
+func (r *ImportExportRepository) updateSource(ctx context.Context, q Querier, id, userID uuid.UUID, s *BookSource, expectedVersion int64) error {
 	// DEF-SEC-01 / S5-1：overwrite=update 走独立 UPDATE（不经 SourceRepository.Create），
 	// 必须在此显式密封 header，否则批量导入的 Cookie/Token 会明文落库。
 	s.ID = id
@@ -299,15 +306,15 @@ func (r *ImportExportRepository) updateSource(ctx context.Context, q Querier, id
 			enabled = $6, enabled_explore = $7, weight = $8, respond_time = $9,
 			charset = $10, concurrent_rate = $11, header = $12, login_url = $13,
 			login_check_js = $14, rules = $15, updated_at = now()
-		WHERE id = $1 AND user_id = $2`,
+		WHERE id = $1 AND user_id = $2 AND book_source_url = $16 AND version = $17 AND book_source_type <> 3`,
 		id, userID, s.BookSourceName, s.BookSourceGroup, s.BookSourceType,
 		s.Enabled, s.EnabledExplore, s.Weight, s.RespondTime,
-		s.Charset, s.ConcurrentRate, header, s.LoginURL, s.LoginCheckJS, defaultJSON(s.Rules))
+		s.Charset, s.ConcurrentRate, header, s.LoginURL, s.LoginCheckJS, defaultJSON(s.Rules), s.BookSourceURL, expectedVersion)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrVersionConflict
 	}
 	return nil
 }

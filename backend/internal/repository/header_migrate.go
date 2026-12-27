@@ -50,10 +50,14 @@ func MigrateSourceHeaders(ctx context.Context, pool *pgxpool.Pool, ring *crypto.
 			}
 			defer tx.Rollback(ctx)
 
-			rs, err := tx.Query(ctx, `
+			query := `
 				SELECT id, user_id, header FROM book_sources
-				WHERE id > $1 AND `+pendingHeaderWhere+`
-				ORDER BY id LIMIT $2`, cursor, batch)
+				WHERE id > $1 AND ` + pendingHeaderWhere + `
+				ORDER BY id LIMIT $2`
+			if !dryRun {
+				query += " FOR UPDATE"
+			}
+			rs, err := tx.Query(ctx, query, cursor, batch)
 			if err != nil {
 				return err
 			}

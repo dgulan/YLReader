@@ -32,7 +32,7 @@ func TestWave12ImportConcurrentURL(t *testing.T) {
 			}
 			var winner *repository.ImportReport
 			var winnerErr error
-			tr := &consistencyTracer{match: func(sql string) bool { return strings.Contains(sql, "SELECT id, book_source_name FROM book_sources") }}
+			tr := &consistencyTracer{match: func(sql string) bool { return strings.Contains(sql, "SELECT id, book_source_name, version FROM book_sources") }}
 			tr.end = func() {
 				if tr.count == 1 {
 					winner, winnerErr = plain.Import(ctx, user, entry("winner"), repository.ImportOptions{})

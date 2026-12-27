@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -51,7 +52,12 @@ func scanSource(row pgx.Row) (*BookSource, error) {
 // sealSourceHeaderValue 返回「写库用」的 header 值：配置了密钥环时封装为
 // {"__enc":"v1:<kid>:<b64>"}；未配置或为空则原样（defaultJSON 兜底 '{}'）。
 // 注意：不修改 s.Header —— API 响应必须回明文，客户端永远不该看到信封。
+const MaxSourceHeaderBytes = 64 << 10
+
 func sealSourceHeaderValue(s *BookSource) (json.RawMessage, error) {
+	if len(s.Header) > MaxSourceHeaderBytes {
+		return nil, fmt.Errorf("%w: source header exceeds 64 KiB", ErrInvalidArgument)
+	}
 	if !sourceHeaderObject(defaultJSON(s.Header)) {
 		return nil, fmt.Errorf("%w: header must be a JSON object", ErrInvalidArgument)
 	}
@@ -225,10 +231,13 @@ func (r *SourceRepository) List(ctx context.Context, q Querier, userID uuid.UUID
 	args := []any{userID}
 	n := 2
 	if f.Query != "" {
-		where += fmt.Sprintf(` AND (book_source_name ILIKE '%%' || $%d || '%%'
-			OR (($%d LIKE 'http://%%' OR $%d LIKE 'https://%%') AND book_source_url LIKE $%d || '%%'))`,
-			n, n, n, n)
-		args = append(args, f.Query)
+		literal := bookshelfLikeLiteral.Replace(f.Query)
+		where += fmt.Sprintf(` AND (book_source_name ILIKE '%%' || $%d || '%%' ESCAPE '\'`, n)
+		if strings.HasPrefix(f.Query, "http://") || strings.HasPrefix(f.Query, "https://") {
+			where += fmt.Sprintf(` OR book_source_url LIKE $%d || '%%' ESCAPE '\'`, n)
+		}
+		where += ")"
+		args = append(args, literal)
 		n++
 	}
 	if len(f.IDs) > 0 {
@@ -359,7 +368,7 @@ func (r *SourceRepository) UpdateVersioned(ctx context.Context, q Querier, s *Bo
 	if err != nil {
 		return err
 	}
-	err = q.QueryRow(ctx, sourceConfigUpdate+`
+	err = q.QueryRow(ctx, sourceConfigUpdate+` AND book_source_type <> 3
 		RETURNING version, updated_at, respond_time, failure_count, last_checked_at, last_success_at`,
 		s.UserID, s.ID, s.BookSourceURL, s.BookSourceName, s.BookSourceGroup,
 		s.BookSourceType, s.Enabled, s.EnabledExplore, s.Weight,

@@ -716,14 +716,14 @@ func TestWave29CF0026SourceImportEmptyAndNull(t *testing.T) {
 		})
 	}
 
-	t.Run("inner_json_string_null_observed_contract", func(t *testing.T) {
+	t.Run("inner_json_string_null_rejected", func(t *testing.T) {
 		body := mustJSON(t, map[string]any{"format": "legado_json", "data": `"null"`})
 		st, raw := wave29Do(t.Context(), h, http.MethodPost, "/api/v1/sources/import", token, "application/json", body)
 		unchanged := snapshot(uid) == userBefore && snapshot(peer) == peerBefore
 		t.Logf("CF-0026 inner_string_null HTTP=%d db_unchanged=%t body=%s", st, unchanged, raw)
-		var rep api.ImportResult
-		if st != http.StatusOK || json.Unmarshal(raw, &rep) != nil || rep.Imported != 0 || len(rep.Failed) != 1 || !unchanged {
-			t.Errorf("unexpected existing behavior for inner string \"null\": HTTP=%d unchanged=%t body=%s", st, unchanged, raw)
+		code := wave15ErrorCode(t, raw)
+		if st != http.StatusBadRequest || code != "validation_error" || !unchanged {
+			t.Errorf("scalar string must be rejected with zero writes: HTTP=%d unchanged=%t body=%s", st, unchanged, raw)
 		}
 	})
 

@@ -26,8 +26,12 @@ func mapErrorToCode(err error) (int, string) {
 	switch {
 	case err == nil:
 		return http.StatusOK, ""
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, sandbox.ErrSandboxTimeout):
+		return http.StatusGatewayTimeout, "sandbox_timeout"
+	case errors.Is(err, context.DeadlineExceeded) && errors.Is(err, fetcher.ErrUpstreamError):
 		return http.StatusGatewayTimeout, "source_timeout"
+	case errors.Is(err, context.DeadlineExceeded):
+		return http.StatusServiceUnavailable, "service_unavailable"
 	case errors.Is(err, fetcher.ErrSSRFBlocked):
 		return http.StatusForbidden, "blocked_private_address"
 	case errors.Is(err, fetcher.ErrUnsafeURL):
@@ -38,8 +42,6 @@ func mapErrorToCode(err error) (int, string) {
 		return http.StatusBadGateway, "redirect_limit"
 	case errors.Is(err, fetcher.ErrUpstreamError):
 		return http.StatusBadGateway, "source_request_failed"
-	case errors.Is(err, sandbox.ErrSandboxTimeout):
-		return http.StatusGatewayTimeout, "sandbox_timeout"
 	case errors.Is(err, sandbox.ErrSandboxOutputLimit):
 		return http.StatusUnprocessableEntity, "sandbox_output_limit"
 	case errors.Is(err, sandbox.ErrSandboxPanic):

@@ -170,12 +170,7 @@ func (s *Server) UpdateSource(w http.ResponseWriter, r *http.Request, sourceId S
 		writeError(w, r, err)
 		return
 	}
-	got, err := s.Sources.Get(r.Context(), uid, sourceId)
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, toAPISource(got))
+	writeJSON(w, http.StatusOK, toAPISource(cur))
 }
 
 // DeleteSource 处理 DELETE /sources/{sourceId}。
@@ -561,21 +556,17 @@ func toAPISource(s *repository.BookSource) rawAPISource {
 
 // parseImportPayload 解析导入数据：对象数组或单对象。
 func parseImportPayload(data string) ([]json.RawMessage, error) {
-	// A UTF-8 file may carry one encoding signature before its JSON text.
 	data = strings.TrimSpace(strings.TrimPrefix(data, "\uFEFF"))
 	if data == "" {
 		return nil, fmt.Errorf("%w: empty data", repository.ErrInvalidArgument)
 	}
-	var list []json.RawMessage
-	if err := json.Unmarshal([]byte(data), &list); err == nil {
-		return list, nil
+	if data[0] == '[' {
+		var list []json.RawMessage
+		if err := json.Unmarshal([]byte(data), &list); err == nil {
+			return list, nil
+		}
+	} else if data[0] == '{' && json.Valid([]byte(data)) {
+		return []json.RawMessage{json.RawMessage(data)}, nil
 	}
-	var single json.RawMessage
-	if err := json.Unmarshal([]byte(data), &single); err != nil {
-		return nil, err
-	}
-	if !json.Valid(single) {
-		return nil, fmt.Errorf("%w: invalid json", repository.ErrInvalidArgument)
-	}
-	return []json.RawMessage{single}, nil
+	return nil, fmt.Errorf("%w: source import must be a JSON object or array", repository.ErrInvalidArgument)
 }

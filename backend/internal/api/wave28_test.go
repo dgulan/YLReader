@@ -298,8 +298,10 @@ func TestWave28CF0017ContractReadback(t *testing.T) {
 			ctx, err := wave28Cause(t.Context(), name)
 			w, es := wave28HTTP(t, ctx, func(w http.ResponseWriter, r *http.Request) { writeError(w, r, err) }, false)
 			status, code := 500, "internal_error"
-			if name == "upstream" || name == "db" {
+			if name == "upstream" {
 				status, code = 504, "source_timeout"
+			} else if name == "db" {
+				status, code = 503, "service_unavailable"
 			}
 			wave28ErrorResponse(t, w, status, code)
 			access := wave28Access(t, es, status)

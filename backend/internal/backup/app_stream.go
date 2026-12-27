@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/google/uuid"
 	"yreader/backend/internal/pkg/storage"
 )
 
@@ -175,40 +174,24 @@ func appAtomic(path string, produce func(*os.File) error) error {
 	if real, e := filepath.EvalSymlinks(dir); e != nil || real != dir {
 		return ErrV2Format
 	}
-	r, e := os.OpenRoot(dir)
-	if e != nil {
+	base := filepath.Base(path)
+	if e := storage.ValidatePublicationKey(base); e != nil {
 		return ErrV2Format
+	}
+	r, e := storage.OpenBackupFiles(dir)
+	if e != nil {
+		return e
 	}
 	defer r.Close()
-	st, e := r.Stat(".")
-	if e != nil || st.Mode().Perm()&0077 != 0 {
-		return ErrV2Format
+	// Unsupported platforms must fail closed: no hard-link or overwriting
+	// rename fallback. The Linux implementation uses the pinned directory.
+	publisher, ok := r.(interface {
+		PublishPreparedArchive(string, func(*os.File) error) error
+	})
+	if !ok {
+		return storage.ErrCapability
 	}
-	name := ".ylreader-app-backup-" + uuid.NewString()
-	f, e := r.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	if e != nil {
-		return e
-	}
-	defer r.Remove(name)
-	e = produce(f)
-	if e == nil {
-		e = f.Sync()
-	}
-	if closeErr := f.Close(); e == nil {
-		e = closeErr
-	}
-	if e != nil {
-		return e
-	}
-	if e = r.Link(name, filepath.Base(path)); e != nil {
-		return e
-	}
-	df, e := r.Open(".")
-	if e != nil {
-		return e
-	}
-	defer df.Close()
-	return df.Sync()
+	return publisher.PublishPreparedArchive(base, produce)
 }
 
 func appPrivateInput(ctx context.Context, path string) (io.ReadCloser, error) {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -33,7 +35,7 @@ func (s *Server) SearchBooks(w http.ResponseWriter, r *http.Request, params Sear
 	var onProbe func(int)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	stream := strings.EqualFold(strings.TrimSpace(r.Header.Get("Accept")), "application/x-ndjson")
+	stream := acceptsNDJSON(r.Header.Values("Accept"))
 	controller := http.NewResponseController(w)
 	encoder := json.NewEncoder(w)
 	writeEvent := func(event searchEvent) {
@@ -93,12 +95,73 @@ func (s *Server) SearchBooks(w http.ResponseWriter, r *http.Request, params Sear
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// Streaming is an explicit representation opt-in, never a wildcard default.
+// Respect quality weights and the most specific JSON alternative.
+func acceptsNDJSON(values []string) bool {
+	nd, jsonQ, jsonSpecificity := -1.0, 0.0, -1
+	for _, value := range values {
+		start := 0
+		quoted, escaped := false, false
+		for i := 0; i <= len(value); i++ {
+			if i < len(value) {
+				c := value[i]
+				if escaped {
+					escaped = false
+					continue
+				}
+				if quoted && c == '\\' {
+					escaped = true
+					continue
+				}
+				if c == '"' {
+					quoted = !quoted
+					continue
+				}
+				if c != ',' || quoted {
+					continue
+				}
+			}
+			media, params, err := mime.ParseMediaType(strings.TrimSpace(value[start:i]))
+			start = i + 1
+			if err != nil {
+				continue
+			}
+			q := 1.0
+			if raw, ok := params["q"]; ok {
+				q, err = strconv.ParseFloat(raw, 64)
+				if err != nil || !(q >= 0 && q <= 1) {
+					continue
+				}
+			}
+			if strings.EqualFold(media, "application/x-ndjson") {
+				nd = max(nd, q)
+				continue
+			}
+			specificity := -1
+			switch strings.ToLower(media) {
+			case "application/json":
+				specificity = 2
+			case "application/*":
+				specificity = 1
+			case "*/*":
+				specificity = 0
+			}
+			if specificity >= 0 && (specificity > jsonSpecificity || specificity == jsonSpecificity && q > jsonQ) {
+				jsonQ, jsonSpecificity = q, specificity
+			}
+		}
+	}
+	return nd > 0 && nd >= jsonQ
+}
+
 func searchFailureCode(err error) string {
 	switch {
 	case errors.Is(err, service.ErrSourceNotFound):
 		return string(ErrorCodeNotFound)
 	case errors.Is(err, service.ErrSourceDisabled):
 		return string(ErrorCodeSourceDisabled)
+	case errors.Is(err, context.DeadlineExceeded):
+		return "source_timeout"
 	default:
 		_, code := mapErrorToCode(err)
 		return code
