@@ -720,7 +720,8 @@ func parseSearchRules(raw json.RawMessage) searchRules {
 		out.TOCURL = firstNonEmpty(rawText(obj, "ruleSearchTocUrl"), nestedText(obj, "ruleSearch", "tocUrl"))
 	}
 	if out.CoverURL == "" {
-		out.CoverURL = firstNonEmpty(rawText(obj, "ruleSearchCoverUrl"), nestedText(obj, "ruleSearch", "coverUrl"))
+		out.CoverURL = firstNonEmpty(rawText(obj, "ruleSearchCoverUrl"), nestedText(obj, "ruleSearch", "coverUrl"),
+			nestedText(obj, "search", "coverURL"), rawText(obj, "ruleSearchCoverURL"), nestedText(obj, "ruleSearch", "coverURL"))
 	}
 	if out.Intro == "" {
 		out.Intro = firstNonEmpty(rawText(obj, "ruleSearchIntro"), nestedText(obj, "ruleSearch", "intro"))
@@ -803,7 +804,7 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 			Author:        author,
 			BookURL:       bookURL,
 			TOCURL:        searchTOCURL(baseURL, evalBookField(ctx, engine, node, rules.TOCURL), bookURL),
-			CoverURL:      derefString(normalizeCoverURL(evalBookField(ctx, engine, node, rules.CoverURL), baseURL)),
+			CoverURL:      derefString(firstCoverRuleURL(evalBookField(ctx, engine, node, rules.CoverURL), baseURL)),
 			Intro:         evalBookField(ctx, engine, node, rules.Intro),
 			Kind:          evalBookField(ctx, engine, node, rules.Kind),
 			LatestChapter: evalBookField(ctx, engine, node, rules.LastChapter),
