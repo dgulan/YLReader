@@ -219,6 +219,11 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 			return
 		}
 		principal, err := b.sessions.Authenticate(r.Context(), requestBrowserSecret(r))
+		if err == nil {
+			if audit, ok := r.Context().Value(ctxAuditUser).(*auditUser); ok {
+				audit.id = principal.UserID
+			}
+		}
 		// The non-secret expected owner fences stale tabs when another tab
 		// replaces the shared cookie. /auth/me alone can discover a new owner.
 		if err == nil && (path != browserAuthPrefix+"me" || r.Method != http.MethodGet) {
@@ -249,9 +254,6 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 		if err != nil {
 			b.rejectAuth(w, r, err)
 			return
-		}
-		if audit, ok := r.Context().Value(ctxAuditUser).(*auditUser); ok {
-			audit.id = principal.UserID
 		}
 		switch {
 		case path == browserAuthPrefix+"me" && r.Method == http.MethodGet:

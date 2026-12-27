@@ -64,6 +64,9 @@ func appStageErr(e error) error {
 	if errors.Is(e, os.ErrExist) {
 		return os.ErrExist
 	}
+	if errors.Is(e, storage.ErrCommitUnknown) {
+		return storage.ErrCommitUnknown
+	}
 	if errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
 		return errors.New("application maintenance canceled or timed out")
 	}
@@ -123,6 +126,9 @@ func AppBackup(ctx context.Context, o V2Options) (V2Report, error) {
 		return result, appStep("begin database snapshot", e)
 	}
 	defer v2Rollback(tx)
+	if e = validateAppRestoreReferences(ctx, tx); e != nil {
+		return result, appStep("snapshot source and chapter references", e)
+	}
 	data := v2Manifest{Family: "ylreader-v2", Version: 2, Instance: id.InstanceID, Sequences: map[string]int64{}, Excluded: map[string]int64{}, Jobs: map[string]int64{}}
 	m := appMeta{Data: data, Mode: appMode, LibraryID: o.LibraryID, CreatedUTC: time.Now().UTC().Format(time.RFC3339)}
 	e = appAtomic(o.Archive, func(dst *os.File) error {
@@ -147,11 +153,14 @@ func AppBackup(ctx context.Context, o V2Options) (V2Report, error) {
 		if _, e = cert.Seek(0, io.SeekStart); e != nil {
 			return ErrV2Format
 		}
-		ent, e := appWriteMember(ctx, tw, stage, inventoryName, s.remaining, func(w io.Writer) (int64, error) {
-			_, e := io.Copy(w, &appContextReader{ctx, cert})
-			return totals.objects, e
-		})
+		ent, e := appWritePreparedMember(ctx, tw, cert, inventoryName, totals.objects, s.remaining)
 		if e != nil {
+			return e
+		}
+		if e = cert.Close(); e != nil {
+			return e
+		}
+		if e = stage.Remove("input-library"); e != nil {
 			return e
 		}
 		p.meta.Entries = append(p.meta.Entries, ent)
@@ -177,8 +186,14 @@ func AppBackup(ctx context.Context, o V2Options) (V2Report, error) {
 		if _, e = refs.Seek(0, io.SeekStart); e != nil {
 			return e
 		}
-		ent, e = appWriteMember(ctx, tw, stage, jobsName, s.remaining, func(w io.Writer) (int64, error) { _, e := io.Copy(w, &appContextReader{ctx, refs}); return n, e })
+		ent, e = appWritePreparedMember(ctx, tw, refs, jobsName, n, s.remaining)
 		if e != nil {
+			return e
+		}
+		if e = refs.Close(); e != nil {
+			return e
+		}
+		if e = stage.Remove("capture-jobs"); e != nil {
 			return e
 		}
 		p.meta.Jobs = counts
@@ -275,7 +290,7 @@ func AppRestore(ctx context.Context, o V2Options) (V2Report, error) {
 		return blank, e
 	}
 	redis, e := cache.ConfiguredRedis(o.ValkeyURL, "", time.Second)
-	if e != nil || redis == nil || len(o.ValkeyRunID) != 40 {
+	if e != nil || redis == nil || redis.ValidateV2RestoreOptions(o.Instance, o.ValkeyRunID) != nil {
 		return blank, ErrV2Target
 	}
 	lease, e := storage.V2StorageLease(o.Storage, true)

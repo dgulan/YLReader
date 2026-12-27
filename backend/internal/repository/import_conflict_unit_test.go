@@ -30,6 +30,7 @@ func (q *importConflictQuery) QueryRow(_ context.Context, sql string, args ...an
 	return scanImportRow(func(dest ...any) error {
 		*dest[0].(*uuid.UUID) = q.id
 		*dest[1].(*string) = "旧名称"
+		*dest[2].(*int64) = 7
 		return nil
 	})
 }
@@ -37,6 +38,8 @@ func (q *importConflictQuery) QueryRow(_ context.Context, sql string, args ...an
 func (q *importConflictQuery) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	q.updates++
 	if args[0] != q.id || args[1] != q.user || args[2] != "新名称" || args[3] != "新分组" || args[5] != false || args[7] != int32(9) ||
+		args[15] != "https://books.example/" || args[16] != int64(7) ||
+		!strings.Contains(sql, "book_source_url = $16 AND version = $17 AND book_source_type <> 3") ||
 		!strings.Contains(sql, "updated_at = now()") || strings.Contains(sql, "created_at") ||
 		!strings.Contains(string(args[14].(json.RawMessage)), `"bookList":"article"`) ||
 		!strings.Contains(string(args[14].(json.RawMessage)), `"nextContentUrl":"a.next@href"`) ||

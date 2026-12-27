@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -54,7 +55,14 @@ func (s *Server) DebugSourceRule(w http.ResponseWriter, r *http.Request, sourceI
 		TotalElapsedMs: int(time.Since(start).Milliseconds()),
 	}
 	if result != "" {
-		preview := result
+		preview := strings.ToValidUTF8(result, "\uFFFD")
+		if len(preview) > maxPreview {
+			end := maxPreview
+			for end > 0 && !utf8.RuneStart(preview[end]) {
+				end--
+			}
+			preview = preview[:end]
+		}
 		out.ResultPreview = &preview
 	}
 	for _, st := range steps {

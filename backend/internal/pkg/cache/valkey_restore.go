@@ -9,14 +9,23 @@ import (
 	"github.com/google/uuid"
 )
 
-// BindV2Restored is used only by the v2 restore owner while PostgreSQL is
-// durably pending. Pin and write on the same authenticated connection;
-// neither runtime readiness nor a missing marker authorizes this operation.
-func (r *Redis) BindV2Restored(ctx context.Context, id, runID string) error {
+// ValidateV2RestoreOptions is side-effect-free, allowing the restore owner
+// to reject deterministic mistakes before making its pending marker durable.
+func (r *Redis) ValidateV2RestoreOptions(id, runID string) error {
 	uid, e := uuid.Parse(id)
 	pin, d := hex.DecodeString(runID)
 	if r == nil || e != nil || uid == uuid.Nil || uid.String() != id || d != nil || len(pin) != 20 || hex.EncodeToString(pin) != runID || r.database != 0 || r.password == "" {
 		return errors.New("Valkey restore: connection options")
+	}
+	return nil
+}
+
+// BindV2Restored is used only by the v2 restore owner while PostgreSQL is
+// durably pending. Pin and write on the same authenticated connection;
+// neither runtime readiness nor a missing marker authorizes this operation.
+func (r *Redis) BindV2Restored(ctx context.Context, id, runID string) error {
+	if e := r.ValidateV2RestoreOptions(id, runID); e != nil {
+		return e
 	}
 	c, e := r.dial(ctx)
 	if e != nil {

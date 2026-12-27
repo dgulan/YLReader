@@ -115,10 +115,13 @@ func (s *SourceService) Update(ctx context.Context, userID uuid.UUID, src *repos
 		return err
 	}
 	src.UserID = userID
-	return s.sources.Update(ctx, s.pool, src, expectedVersion)
+	return s.sources.UpdateVersioned(ctx, s.pool, src, expectedVersion)
 }
 
 func validateSourceWrite(src *repository.BookSource) error {
+	if len(src.Header) > repository.MaxSourceHeaderBytes {
+		return fmt.Errorf("%w: source header exceeds 64 KiB", repository.ErrInvalidArgument)
+	}
 	for _, field := range []string{src.BookSourceURL, src.BookSourceName, src.BookSourceGroup} {
 		if strings.IndexByte(field, 0) >= 0 {
 			return fmt.Errorf("%w: source text contains NUL", repository.ErrInvalidArgument)

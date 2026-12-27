@@ -270,6 +270,60 @@ func publish(ctx context.Context, fd int, name string, r io.Reader, size int64, 
 	return nil
 }
 
+// PublishPreparedArchive runs the application's authenticated readback against a
+// single private temporary inode, then atomically renames that inode without
+// replacement. Keep the same pinned directory descriptor throughout.
+func (s *backupLocal) PublishPreparedArchive(key string, produce func(*os.File) error) (err error) {
+	if strings.Contains(key, "/") || produce == nil {
+		return ErrInvalidKey
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	fd, name, err := s.parent(key, false)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+
+	tmp := ".pending-" + nonce()
+	n, err := unix.Openat(fd, tmp, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	renamed := false
+	defer func() {
+		if !renamed {
+			if cleanupErr := unix.Unlinkat(fd, tmp, 0); cleanupErr != nil && !errors.Is(cleanupErr, unix.ENOENT) {
+				err = errors.Join(err, cleanupErr)
+			}
+		}
+	}()
+	f := os.NewFile(uintptr(n), "private-archive")
+	if err = privateFD(n, false); err == nil {
+		err = produce(f)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err = unix.Renameat2(fd, tmp, fd, name, unix.RENAME_NOREPLACE); err != nil {
+		if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) {
+			return ErrCapability
+		}
+		return err
+	}
+	renamed = true
+	if err = s.syncDir(fd); err != nil {
+		return ErrCommitUnknown
+	}
+	return nil
+}
+
 func (s *backupLocal) CreateOnly(ctx context.Context, key string, r io.Reader, size int64) error {
 	if e := ctx.Err(); e != nil {
 		return e

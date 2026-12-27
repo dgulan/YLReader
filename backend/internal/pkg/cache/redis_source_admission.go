@@ -118,7 +118,8 @@ func (r *Redis) TakeSource(ctx context.Context, domain, source, token string, li
 		args = append([]string{"EVAL", sourceAdmissionScript, "6", domain, source + ":meta", source + ":leases", v2AdmissionBindingKey, domain + ":witness", source + ":witness"}, args[6:]...)
 		args = append(args, r.admissionBinding)
 	}
-	return r.admissionEval(ctx, args, max(lease, window).Milliseconds())
+	// The domain cooldown and a prior policy can outlive the new lease/window.
+	return r.admissionEval(ctx, args, max(lease, window, 500*time.Millisecond, 600*time.Second).Milliseconds())
 }
 
 func (r *Redis) ReleaseSource(ctx context.Context, source, token string) error {

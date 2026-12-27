@@ -22,8 +22,8 @@ func TestMapErrorToCode(t *testing.T) {
 		code   string
 	}{
 		{"nil", nil, http.StatusOK, ""},
-		{"deadline", context.DeadlineExceeded, http.StatusGatewayTimeout, "source_timeout"},
-		{"deadline-wrapped", fmt.Errorf("acquire: %w", context.DeadlineExceeded), http.StatusGatewayTimeout, "source_timeout"},
+		{"deadline", context.DeadlineExceeded, http.StatusServiceUnavailable, "service_unavailable"},
+		{"deadline-wrapped", fmt.Errorf("acquire: %w", context.DeadlineExceeded), http.StatusServiceUnavailable, "service_unavailable"},
 		// 超时必须优先于 upstream 包装：连接超时被 fetcher 包成 upstream 后仍应是 504。
 		{"deadline-before-upstream", fmt.Errorf("%w: %w", fetcher.ErrUpstreamError, context.DeadlineExceeded), http.StatusGatewayTimeout, "source_timeout"},
 		{"ssrf", fmt.Errorf("dial: %w", fetcher.ErrSSRFBlocked), http.StatusForbidden, "blocked_private_address"},

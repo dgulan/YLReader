@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	headercrypto "yreader/backend/internal/pkg/crypto"
+	"yreader/backend/internal/repository"
 )
 
 var (
@@ -146,7 +147,7 @@ func (v *headerVerifier) check(user, source uuid.UUID, raw []byte) error {
 	}
 	defer clear(plain)
 	trimmed := bytes.TrimSpace(plain)
-	if len(plain) > 64<<10 || !utf8.Valid(plain) || !pairedUnicodeEscapes(plain) || !json.Valid(plain) || len(trimmed) == 0 || trimmed[0] != '{' {
+	if len(plain) > repository.MaxSourceHeaderBytes || !utf8.Valid(plain) || !pairedUnicodeEscapes(plain) || !json.Valid(plain) || len(trimmed) == 0 || trimmed[0] != '{' {
 		return ErrHeaderEnvelope
 	}
 	v.seen[parts[1]] = true

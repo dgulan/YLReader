@@ -79,13 +79,68 @@ func makeAppScratch(parent, library string) (*os.Root, func(), error) {
 	return r, func() { r.Close(); os.RemoveAll(d) }, nil
 }
 
-func appWriteMember(ctx context.Context, tw *tar.Writer, tmp *os.Root, name string, budget int64, write func(io.Writer) (int64, error)) (v2Entry, error) {
-	var out v2Entry
+// Stage occupancy includes any still-resident certified inventory or
+// earlier spool. Never allow a new table spool to exceed remaining budget.
+func appStageRemaining(tmp *os.Root, budget int64) (int64, error) {
+	dir, err := tmp.Open(".")
+	if err != nil {
+		return 0, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return 0, err
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			return 0, err
+		}
+		if !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > budget {
+			return 0, ErrAppBudget
+		}
+		budget -= info.Size()
+	}
+	return budget, nil
+}
+
+// A prepared spool already has a known size and row count. Hash and copy it
+// straight to tar so inventory/jobs do not require a second on-disk copy.
+func appWritePreparedMember(ctx context.Context, tw *tar.Writer, f *os.File, name string, count, budget int64) (v2Entry, error) {
+	var blank v2Entry
+	info, err := f.Stat()
+	if err != nil {
+		return blank, err
+	}
+	if !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > min(appTableMax, budget) {
+		return blank, ErrAppBudget
+	}
+	if _, err = f.Seek(0, io.SeekStart); err != nil {
+		return blank, err
+	}
+	if err = tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0600, Size: info.Size(), Format: tar.FormatUSTAR}); err != nil {
+		return blank, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(tw, io.TeeReader(&appContextReader{ctx, f}, h))
+	if err != nil || n != info.Size() {
+		return blank, errors.Join(ErrV2Format, err)
+	}
+	return v2Entry{Name: name, Size: int(n), SHA: hex.EncodeToString(h.Sum(nil)), Rows: count}, nil
+}
+
+func appWriteMember(ctx context.Context, tw *tar.Writer, tmp *os.Root, name string, budget int64, write func(io.Writer) (int64, error)) (out v2Entry, err error) {
+	budget, e := appStageRemaining(tmp, budget)
+	if e != nil {
+		return out, e
+	}
 	f, e := tmp.OpenFile("current", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if e != nil {
 		return out, e
 	}
-	defer func() { f.Close(); tmp.Remove("current") }()
+	defer func() {
+		err = errors.Join(err, f.Close(), tmp.Remove("current"))
+	}()
 	h := sha256.New()
 	c := &appCount{}
 	lim := &appLimitedWriter{out: io.MultiWriter(f, h, c), remain: min(appTableMax, budget)}
