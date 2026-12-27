@@ -6,7 +6,7 @@
 
 研究六仓行为及汇总、architecture、schema 和 43 个 API 操作。前端按现有契约实现；BookCreate 的 name 与实际校验统一为必填，客户端必须传入名称，readyz 说明改为实际 PG/可选 Redis 探针。
 
-既有隔离数据库及 Linux race：171 个顶层测试全部通过，0 失败/跳过；生产容器与在途请求排空、文件卷持久化、旧视图升级通过，详见 verification-2026-11-12.md。补齐 40 处接口说明后 Spectral 为 0 error/0 warning，生成类型同步；这一轮名称字段类型调整另经后端编译与回归验证。此前完整 race 是说明/必填字段同步前的证据，不声称重新执行。
+既有隔离数据库及 Linux race：171 个顶层测试全部通过，0 失败/跳过；生产容器与在途请求排空、文件卷持久化、旧视图升级通过，详见 [verification-2026-11-12.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/verification-2026-11-12.md)。补齐 40 处接口说明后 Spectral 为 0 error/0 warning，生成类型同步；这一轮名称字段类型调整另经后端编译与回归验证。此前完整 race 是说明/必填字段同步前的证据，不声称重新执行。
 
 ## 执行约定
 
@@ -28,13 +28,13 @@
 | docs/architecture.md | 8818fd6c0d043c26615b4bf0f5ff43393e3521cc2be74ecc7524ce3834ffd464 |
 | docs/schema.sql | fa26a8e596a4f2c89bd2ef9713ff1028aeb42925377c25ae26f957a165ba07b0 |
 | docs/openapi.yaml | ed548fd38eae938c910eeaa74993f990d67e72eece376f477b3e3f08a5ab606d |
-| docs/research/1432433gg_reader-next.md | f47d1e87516b6980d86ed7a4b84f3db526770f422c4786b7aa1df5a2c65cb678 |
-| docs/research/changshengyu_openreader.md | 909606b90fe636aeac64ac0cd2e745d960915bba534a5bcae0c2e248778bcde8 |
-| docs/research/changshengyu_reader-dev.md | eaf8a857590c548a3a835c45309f5615f0c6d711afc8bb1649ef8caa8256d9fa |
-| docs/research/givenge_reader-rust.md | 28329b84333a1788eeaaea9418630ea6705c016d9a3d569f6973dfefe658ceb7 |
-| docs/research/kukume_legado-web.md | beb9abf848cce686a0a610dd618501acfd165977fcd287e231eb1b1ddfd9013b |
-| docs/research/summary.md | 891befc65a48d99cff966ee176353ee8b3b1ad12c5934bd0df936b311ddf09aa |
-| docs/research/warpdotsys_reader-dev.md | 1e023d2ec33a6d00d8073ba633d2c639db7d55eaffbf4d91598c20af586fe6fe |
+| [docs/research/1432433gg_reader-next.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/1432433gg_reader-next.md) | f47d1e87516b6980d86ed7a4b84f3db526770f422c4786b7aa1df5a2c65cb678 |
+| [docs/research/changshengyu_openreader.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/changshengyu_openreader.md) | 909606b90fe636aeac64ac0cd2e745d960915bba534a5bcae0c2e248778bcde8 |
+| [docs/research/changshengyu_reader-dev.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/changshengyu_reader-dev.md) | eaf8a857590c548a3a835c45309f5615f0c6d711afc8bb1649ef8caa8256d9fa |
+| [docs/research/givenge_reader-rust.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/givenge_reader-rust.md) | 28329b84333a1788eeaaea9418630ea6705c016d9a3d569f6973dfefe658ceb7 |
+| [docs/research/kukume_legado-web.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/kukume_legado-web.md) | beb9abf848cce686a0a610dd618501acfd165977fcd287e231eb1b1ddfd9013b |
+| [docs/research/summary.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/summary.md) | 891befc65a48d99cff966ee176353ee8b3b1ad12c5934bd0df936b311ddf09aa |
+| [docs/research/warpdotsys_reader-dev.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/warpdotsys_reader-dev.md) | 1e023d2ec33a6d00d8073ba633d2c639db7d55eaffbf4d91598c20af586fe6fe |
 
 
 ## ADR-017 修订 1（2026-11-13）
@@ -64,7 +64,7 @@
 
 ## 2026-11-14：独立沙箱 worker 内部协议（ADR-021）
 
-sandbox-worker-design 在实现前冻结。新增受限独立 worker、有界 IPC、父进程 HTTP 代理、异常终止/恢复与显式配置，默认不切换模式；readyz 的已有可扩展检查表纳入可选 worker，只修改 OpenAPI 说明，43 操作及结构/错误码不变。上表 architecture 和 openapi 说明摘要同步，研究、DDL、数据库版本和备份冻结文件均不改。不代表部署/发布批准，验证见 sandbox-worker-verification-2026-11-14.md。
+sandbox-worker-design 在实现前冻结。新增受限独立 worker、有界 IPC、父进程 HTTP 代理、异常终止/恢复与显式配置，默认不切换模式；readyz 的已有可扩展检查表纳入可选 worker，只修改 OpenAPI 说明，43 操作及结构/错误码不变。上表 architecture 和 openapi 说明摘要同步，研究、DDL、数据库版本和备份冻结文件均不改。不代表部署/发布批准，验证见 [sandbox-worker-verification-2026-11-14.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/sandbox-worker-verification-2026-11-14.md)。
 
 ## 2026-11-15：补登记阶段2父进程在途预算
 

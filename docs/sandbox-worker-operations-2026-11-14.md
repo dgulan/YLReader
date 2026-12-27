@@ -2,9 +2,9 @@
 
 这是未部署的显式启用能力，契约见 sandbox-worker-design-2026-11-14.md。默认仍为进程内模式；本记录不是生产发布批准。
 
-后续最终镜像的双架构构建、安全扫描和arm64运行限制见 [镜像验收记录](sandbox-worker-image-verification-2026-11-14.md)。API与worker必须显式配置相同TZ；worker已内嵌时区库。
+后续最终镜像的双架构构建、安全扫描和arm64运行限制见 [镜像验收记录](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/sandbox-worker-image-verification-2026-11-14.md)。API与worker必须显式配置相同TZ；worker已内嵌时区库。
 
-amd64合成性能和大输入边界见 [性能验收记录](sandbox-worker-performance-verification-2026-11-14.md)。128MiB不是父进程或整组内存预算；大输入在父进程有编码开销，不能直接据worker限额推算部署内存。
+amd64合成性能和大输入边界见 [性能验收记录](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/sandbox-worker-performance-verification-2026-11-14.md)。128MiB不是父进程或整组内存预算；大输入在父进程有编码开销，不能直接据worker限额推算部署内存。
 
 2026-11-14 第二轮实测给出了更具体的配套关系：默认 64MiB 父进程在途字节预算下，两个 12MiB 并发调用使 worker cgroup 峰值约 80–84MiB、父容器峰值 141–153MiB；31MiB 逻辑输入在 128MiB worker 下仍会 OOM 并触发一次重启（重启前存活 worker 峰值 116–119MiB）。因此 128MiB 只是实验规格；生产按 <=256MiB 配置 worker，同时为父进程预留编码峰值。`InflightBytes` 由 sandbox Config 控制，默认 2×InputLimit（当前 64MiB），不得低于该下限；预算饱和按既有 504 `sandbox_timeout` 拒绝，不新增公开错误码。
 

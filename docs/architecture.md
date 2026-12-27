@@ -2,7 +2,7 @@
 
 > 状态：Frozen v1.5（契约设计冻结；产品仍在开发，发布验收未完成，见 contract-freeze-v1.5.md）
 > 对应交付物：本文件、[schema.sql](schema.sql)、[openapi.yaml](openapi.yaml)
-> 上游依据：[summary.md](research/summary.md) 与 6 份单仓研究报告
+> 上游依据：[summary.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/summary.md) 与 6 份单仓研究报告
 > 范围：M1 书源解析核心（优先）、M2 阅读器与书架、M3 本地书库与外围同步的**契约边界**；不含实现代码。
 
 ---
@@ -12,7 +12,7 @@
 1. 本文件中的 **MUST / MUST NOT / SHOULD** 与 RFC 2119 同义，可直接转成 Stage 4 的验收用例。
 2. 所有表名/列名以 [schema.sql](schema.sql) 为唯一权威；所有 HTTP 路径/字段以 [openapi.yaml](openapi.yaml) 为唯一权威。三份文件冲突时，**DDL 与 OpenAPI 优先于本文叙述**，并回改本文。
 3. 契约冻结后，任何字段改名、错误码新增、超时默认值调整都必须走「契约变更」流程：修改三份文件 + 在本文件 §12 追加 ADR。
-4. 文中出现的参考仓库路径仅作**行为出处**，不构成实现依赖；净室声明见 [summary.md](research/summary.md) §6。
+4. 文中出现的参考仓库路径仅作**行为出处**，不构成实现依赖；净室声明见 [summary.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/summary.md) §6。
 
 ### 0.1 一页纸决策摘要
 
@@ -979,4 +979,4 @@ Frozen v1.5 修订 2：默认 90s 保持不变，提供 LOCAL_IMPORT_TIMEOUT（1
 
 内部协议先行，详见 sandbox-worker-design-2026-11-14.md。预配置 Linux/cgroup v2 无网络 worker，经0700私有目录中的0600 Unix socket接入；API 不持 Docker socket，worker 启动验证 OS 隔离约束。启用 YREADER_SANDBOX_SOCKETS 时使用有界双向帧和原始父 context 代理 HTTP，崩溃/取消不自动重放执行；不配置则维持现有模式，配置后不可用绝不回退。独立 worker watchdog 和部署系统重启共同回收失控进程。
 
-新增可选接入和独立命令，不等于本轮部署。readyz 在该依赖被配置时增加既有 checks map 的 sandbox 项（兼容现有 additionalProperties），只更新接口说明，不改变操作数、响应结构、错误枚举、DDL 或数据库版本。完整资源峰值、长正文、时区、p95/吞吐、最终多架构镜像和编排发布门禁仍单独验收，见 sandbox-worker-operations-2026-11-14.md 和 sandbox-worker-verification-2026-11-14.md。
+新增可选接入和独立命令，不等于本轮部署。readyz 在该依赖被配置时增加既有 checks map 的 sandbox 项（兼容现有 additionalProperties），只更新接口说明，不改变操作数、响应结构、错误枚举、DDL 或数据库版本。完整资源峰值、长正文、时区、p95/吞吐、最终多架构镜像和编排发布门禁仍单独验收，见 sandbox-worker-operations-2026-11-14.md 和 [sandbox-worker-verification-2026-11-14.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/sandbox-worker-verification-2026-11-14.md)。
