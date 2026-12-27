@@ -203,7 +203,16 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	}
 
 	fetchStart := time.Now()
-	chapters, err := s.fetchTOCFromURL(ctx, parseTOCRules(src.Rules), bookURL, scopeHeadersForTarget(src.BookSourceURL, bookURL, parseSourceHeaders(src.Header)), explicitTOCURL)
+	var discoveredCover *string
+	var firstDetail func(context.Context, string, string)
+	if book.CoverURL == nil && book.CustomCoverURL == nil && book.ActiveSourceID != nil && *book.ActiveSourceID == src.ID && !explicitTOCURL {
+		firstDetail = func(work context.Context, body, base string) {
+			// Opportunistic backfill must not make a new HTTP request or call JS
+			// network bridges. Pure rule evaluation and HTML fallback only.
+			discoveredCover = coverFromDetail(work, src.Rules, []byte(body), base, nil)
+		}
+	}
+	chapters, err := s.fetchTOCFromURLWithDetail(ctx, parseTOCRules(src.Rules), bookURL, scopeHeadersForTarget(src.BookSourceURL, bookURL, parseSourceHeaders(src.Header)), explicitTOCURL, firstDetail)
 	if err != nil {
 		s.health.RecordFailure(userID, src.ID, err)
 		return err
@@ -364,6 +373,11 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 
 	// 活跃源刷新：更新 books 统计与最新章节，并在目录缩水时标记越界覆盖。
 	if active {
+		if current.CoverURL == nil && current.CustomCoverURL == nil && discoveredCover != nil {
+			if err := s.books.UpdateCover(ctx, tx, userID, book.ID, *discoveredCover); err != nil {
+				return err
+			}
+		}
 		if latestAt == nil && last != nil {
 			// An omitted timestamp may retain the date of this same chapter,
 			// never that of a different former final chapter.
@@ -472,6 +486,10 @@ func (s *TOCService) fetchTOCWithHeaders(ctx context.Context, rules tocRules, st
 }
 
 func (s *TOCService) fetchTOCFromURL(ctx context.Context, rules tocRules, startURL string, srcHeader http.Header, explicitTOCURL bool) ([]repository.Chapter, error) {
+	return s.fetchTOCFromURLWithDetail(ctx, rules, startURL, srcHeader, explicitTOCURL, nil)
+}
+
+func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRules, startURL string, srcHeader http.Header, explicitTOCURL bool, firstDetail func(context.Context, string, string)) ([]repository.Chapter, error) {
 	chapterList := strings.TrimSpace(rules.ChapterList)
 	if chapterList == "" {
 		return nil, fmt.Errorf("%w: toc chapterList rule is empty", sandbox.ErrRuleExecution)
@@ -555,6 +573,9 @@ func (s *TOCService) fetchTOCFromURL(ctx context.Context, rules tocRules, startU
 		base, body, err := fetch(page.url, page.from)
 		if err != nil {
 			return nil, err
+		}
+		if pages == 0 && !explicitTOCURL && firstDetail != nil {
+			firstDetail(ctx, body, base)
 		}
 		if pages == 0 && !explicitTOCURL && strings.TrimSpace(rules.BookInfoTOCURL) != "" {
 			engine.ResetVars()

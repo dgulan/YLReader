@@ -342,20 +342,27 @@ func (s *BookService) fetchBookCover(ctx context.Context, src *repository.BookSo
 	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	fetchCtx = sourceFetchContext(fetchCtx, src)
+	fetchCtx = fetcher.WithResponseCharset(fetchCtx, derefString(src.Charset))
 	resp, base, err := s.fetchBookDetail(fetchCtx, src, bookURL)
 	if err != nil {
 		return nil
 	}
-	if rule := strings.TrimSpace(parseBookInfoCoverRule(src.Rules)); rule != "" {
-		engine := parser.New(s.sb)
+	return coverFromDetail(fetchCtx, src.Rules, resp.Body, base, s.sb)
+}
+
+// coverFromDetail evaluates the declared cover rule, then the existing HTML
+// fallback, against an already obtained detail response.
+func coverFromDetail(ctx context.Context, rules json.RawMessage, body []byte, base string, sb *sandbox.Sandbox) *string {
+	if rule := strings.TrimSpace(parseBookInfoCoverRule(rules)); rule != "" {
+		engine := parser.New(sb)
 		engine.SetVariable("baseUrl", base)
-		if raw, eerr := engine.Eval(fetchCtx, rule, string(resp.Body)); eerr == nil {
+		if raw, err := engine.Eval(ctx, rule, string(body)); err == nil {
 			if cover := firstCoverRuleURL(raw, base); cover != nil {
 				return cover
 			}
 		}
 	}
-	return extractBookCover(resp.Body, base)
+	return extractBookCover(body, base)
 }
 
 func (s *BookService) fetchBookDetail(ctx context.Context, src *repository.BookSource, bookURL string) (*fetcher.Response, string, error) {
@@ -629,15 +636,25 @@ func (s *BookService) coverTarget(ctx context.Context, userID uuid.UUID, b *repo
 }
 
 func (s *BookService) fetchRemoteCover(ctx context.Context, target string, headers http.Header) ([]byte, string, error) {
-	var resp *fetcher.Response
-	var err error
-	if images, ok := s.ft.(interface {
-		GetImage(context.Context, string, http.Header, int64) (*fetcher.Response, error)
-	}); ok {
-		resp, err = images.GetImage(ctx, target, headers, maxCoverProxyBytes)
-	} else {
-		resp, err = s.ft.Get(ctx, target, headers)
+	fetch := func(h http.Header) (*fetcher.Response, error) {
+		if images, ok := s.ft.(interface {
+			GetImage(context.Context, string, http.Header, int64) (*fetcher.Response, error)
+		}); ok {
+			return images.GetImage(ctx, target, h, maxCoverProxyBytes)
+		}
+		return s.ft.Get(ctx, target, h)
 	}
+	resp, err := fetch(headers)
+	// Some CDNs reject a cross-site Referer but permit an anonymous image
+	// request. Retry only an actual 403/404 response, within the same budget;
+	// retain all other safe proxy headers and never retry an error (e.g. SSRF).
+	if err == nil && resp != nil && headers.Get("Referer") != "" && ctx.Err() == nil &&
+		(resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) {
+		retryHeaders := headers.Clone()
+		retryHeaders.Del("Referer")
+		resp, err = fetch(retryHeaders)
+	}
+
 	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || len(resp.Body) == 0 || len(resp.Body) > maxCoverProxyBytes {
 		return nil, "", repository.ErrNotFound
 	}
