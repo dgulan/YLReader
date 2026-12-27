@@ -297,3 +297,11 @@ describe('TestR3DoubleMissingConflict', () => {
     await vi.waitFor(() => expect(host!.textContent).toContain('两端原章节仍不在目录'))
   })
 })
+
+it('P2-4 mismatched initial book total with both positions missing offers recheck without unsafe preview',async()=>{
+ const q=await setup({initial:pos(5,3,8),draft:{index:1,offset:6,base:pos(0,2,7)},bookTotal:3})
+ await vi.waitFor(()=>expect(host!.querySelector('.reader-viewport')?.getAttribute('aria-busy')).toBe('false'))
+ expect(byLabel('只读预览')).toBeUndefined()
+ expect(byLabel('重新加载目录并核对')?.disabled).toBe(false)
+ expect(q.save).not.toHaveBeenCalled()
+})

@@ -1,10 +1,10 @@
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref } from 'vue'
 import { api } from '@/api/reader'
-import { errorText, getSession, sessionEvents } from '@/api/client'
+import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import { RequestDeadlineError, withDeadline } from '@/api/deadline'
 import { db } from '@/db/chapters'
-import { defaultPreferences, parsePreferences, type PreferencePatch, type ReaderTheme } from './readerPreferences'
+import { defaultPreferences, parsePreferences, type PreferencePatch, type ReaderTheme, type ReaderPreferences } from './readerPreferences'
 export const scrollPalette = { '--reader-bg': '#EAE4DA', '--reader-ink': '#313131', '--reader-muted': '#60594F' }
 const themeKey = (owner: string) => 'ylreader-device-theme:' + owner
 export const useReaderConfig = defineStore('readerConfig', () => {
@@ -17,9 +17,13 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   const useScroll = ref(false)
   const theme = computed(() => useScroll.value ? 'scroll' : values.value.theme), fontSize = computed(() => values.value.fontSize), dirty = computed(() => Object.keys(pending.value).length > 0)
   let owner: string | undefined, generation = 0, initial: Promise<void> | undefined, task: Promise<void> | undefined
+  type Key=keyof PreferencePatch
+  type Writers=Partial<Record<Key,string>>
+  let writers:Writers={}, cacheTail=Promise.resolve()
+  const staged=new Map<Key,{value:PreferencePatch[Key],writer:string}>()
   const requests = new Set<AbortController>()
   function reset() {
-    generation++
+    generation++; staged.clear();writers={};cacheTail=Promise.resolve()
     for (const controller of requests) controller.abort()
     requests.clear()
     useScroll.value = false; owner = undefined; initial = undefined; task = undefined; values.value = defaultPreferences(); pending.value = {}; loading.value = false; saving.value = false; syncError.value = ''; cacheError.value = ''
@@ -36,14 +40,40 @@ export const useReaderConfig = defineStore('readerConfig', () => {
     finally { requests.delete(controller) }
   }
   function same(token: number) { return token === generation && owner === getSession()?.user.id }
-  async function cache(token: number) {
-    if (!owner || !same(token)) return
-    try {
-      await db.preferences.put({ owner, values: { ...values.value }, pending: { ...pending.value } })
-      if (same(token)) cacheError.value = ''
-    } catch {
-      if (same(token)) cacheError.value = '本机设置缓存不可用，请保持联网并重试同步'
+  function cache(token:number,remote?:Model<'Settings'>,ack?:{sent:PreferencePatch,writers:Writers}) {
+    const operation=async()=>{
+      const id=owner;if(!id||!same(token))return
+      const matching=(k:Key,p:PreferencePatch,w:Writers)=>Boolean(ack&&p[k]===ack.sent[k]&&w[k]===ack.writers[k]&&Object.hasOwn(ack.sent,k))
+      const project=(base:ReaderPreferences,p:PreferencePatch)=>parsePreferences({'reader.theme':base.theme,'reader.font_size':base.fontSize,...remote,...p})
+      try{
+        const result=await db.transaction('rw',db.preferences,async()=>{
+          const row=await db.preferences.get(id);if(!same(token))return
+          const p:PreferencePatch={...row?.pending},w:Writers={...row?.pendingWriters}
+          for(const k of Object.keys(p) as Key[])if(matching(k,p,w)){delete p[k];delete w[k]}
+          const processed=[...staged]
+          for(const [k,x] of processed){
+            if(!matching(k,{[k]:x.value},{[k]:x.writer})){
+              Object.assign(p,{[k]:x.value});w[k]=x.writer
+            }
+          }
+          const v=project(row?.values??values.value,p)
+          await db.preferences.put({owner:id,values:v,pending:p,pendingWriters:w})
+          return {p,w,v,processed}
+        })
+        if(!result||!same(token))return
+        for(const [k,x] of result.processed)if(staged.get(k)?.writer===x.writer)staged.delete(k)
+        for(const [k,x] of staged){Object.assign(result.p,{[k]:x.value});result.w[k]=x.writer}
+        pending.value=result.p;writers=result.w;values.value=project(result.v,result.p);cacheError.value=''
+      }catch{
+        if(!same(token))return
+        const next={...pending.value}
+        for(const k of Object.keys(next) as Key[])if(matching(k,next,writers)){delete next[k];delete writers[k];staged.delete(k)}
+        pending.value=next
+        if(remote)values.value=project(values.value,next)
+        cacheError.value='本机设置缓存不可用，请保持联网并重试同步'
+      }
     }
+    const queued=cacheTail.then(operation,operation);cacheTail=queued;return queued
   }
   function report(e: unknown) { syncError.value = e instanceof RequestDeadlineError ? (cacheError.value ? '阅读设置同步等待超时，请重试同步' : '阅读设置同步等待超时，本机设置已保留，请重试同步') : e instanceof TypeError ? '当前无法连接，阅读设置尚未同步' : errorText(e) }
   async function sync() {
@@ -55,14 +85,10 @@ export const useReaderConfig = defineStore('readerConfig', () => {
       try {
         await cache(token)
         while (same(token) && dirty.value) {
-          const sent = { ...pending.value }
+          const sent = { ...pending.value }, sentWriters={...writers}
           const result = await ownedRequest(signal => api.patchSettings(sent, signal))
           if (!same(token)) return
-          const next = { ...pending.value }
-          for (const key of Object.keys(sent) as (keyof PreferencePatch)[]) if (next[key] === sent[key]) delete next[key]
-          pending.value = next
-          values.value = parsePreferences({ ...result, ...next })
-          await cache(token)
+          await cache(token,result,{sent,writers:sentWriters})
         }
       } catch (e) { if (same(token)) report(e) }
       finally { if (same(token)) { saving.value = false; task = undefined } }
@@ -85,12 +111,11 @@ export const useReaderConfig = defineStore('readerConfig', () => {
           const patch: PreferencePatch = {}
           if (local.pending?.['reader.theme'] === null || local.pending?.['reader.theme'] === cached.theme) patch['reader.theme'] = local.pending['reader.theme']
           if (local.pending?.['reader.font_size'] === null || local.pending?.['reader.font_size'] === cached.fontSize) patch['reader.font_size'] = local.pending['reader.font_size']
-          pending.value = patch
+          pending.value = patch;writers={...local.pendingWriters}
         }
         const remote = await ownedRequest(signal => api.settings(signal))
         if (!same(token)) return
-        values.value = parsePreferences({ ...remote, ...pending.value })
-        await cache(token)
+        await cache(token,remote)
       } catch (e) { if (same(token)) report(e) }
       finally { if (same(token)) loading.value = false }
       if (same(token) && dirty.value && !syncError.value) await sync()
@@ -99,6 +124,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   }
   function update(patch: PreferencePatch) {
     if (loading.value || !owner || !same(generation)) return
+    for(const k of Object.keys(patch) as Key[]){const writer=crypto.randomUUID();staged.set(k,{value:patch[k],writer});writers[k]=writer}
     pending.value = { ...pending.value, ...patch }
     values.value = parsePreferences({ 'reader.theme': values.value.theme, 'reader.font_size': values.value.fontSize, ...patch })
     void cache(generation); void sync()
@@ -132,9 +158,8 @@ export const useReaderConfig = defineStore('readerConfig', () => {
     try {
       const remote = await ownedRequest(signal => api.settings(signal))
       if (!same(token)) return
-      values.value = parsePreferences({ ...remote, ...pending.value })
       syncError.value = ''
-      await cache(token)
+      await cache(token,remote)
     } catch (e) { if (same(token)) report(e) }
     finally { if (same(token)) loading.value = false }
   }

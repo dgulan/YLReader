@@ -29,7 +29,12 @@ export function createShelfOrganization(storage: () => Pick<Storage, 'getItem' |
     try { storage().setItem(key(owner), JSON.stringify(state)); failed.delete(owner) } catch { failed.add(owner) }
     return clean(state)
   }
-  return { read, write }
+  function update(owner:string|undefined,mutate:(latest:ShelfOrganization)=>ShelfOrganization){
+    if(!owner)return defaultShelfOrganization()
+    const latest=read(owner),next=mutate(latest)
+    return next===latest?latest:write(owner,next)
+  }
+  return { read, write, update }
 }
 const timestamp = (s?: string | null) => { const n = Date.parse(s ?? ''); return Number.isFinite(n) ? n : 0 }
 export function orderShelf(books: readonly Book[], state: ShelfOrganization): Book[] {

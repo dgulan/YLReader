@@ -8,7 +8,7 @@ import { useBookEditor } from './bookEditor'
 import BookCover from './BookCover.vue'
 const props = defineProps<{ bookId?: string }>()
 const route = useRoute(), bookId = computed(() => props.bookId ?? String(route.params.bookId))
-const { book, draft, dirty, busy, error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice, load, save, remove, addBackupMapping, removeBackupMapping } = useBookEditor(bookId)
+const { book, draft, dirty, busy, writing,cancelRead,error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice, load, save, remove, addBackupMapping, removeBackupMapping } = useBookEditor(bookId)
 const activeTab = ref(props.bookId ? 'overview' : 'edit')
 const introExpanded = ref(false)
 const statusLabels = { unknown: '状态未知', serializing: '连载中', completed: '已完结', paused: '暂停' }
@@ -36,7 +36,7 @@ const newMappingSourceId = ref(''), newMappingBookUrl = ref('')
 watch(book, value => { if (!value) { newMappingSourceId.value = ''; newMappingBookUrl.value = '' } }, { flush: 'sync' })
 async function submitMapping() { if (await addBackupMapping(newMappingSourceId.value, newMappingBookUrl.value)) newMappingBookUrl.value = '' }
 async function discard() { if (!dirty.value) return true; try { await ElMessageBox.confirm('放弃尚未保存的书籍修改？', '书籍信息', { confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', type: 'warning' }); return true } catch { return false } }
-async function canClose() { return !getSession() || deleted.value || (!busy.value && await discard()) }
+async function canClose() { if(!getSession()||deleted.value){cancelRead();return true};if(writing.value||!await discard())return false;cancelRead();return true }
 async function reload() { if (await discard()) await load(true) }
 async function retryLoad() { await load(false) }
 async function confirmDelete() {
@@ -52,7 +52,7 @@ watch(bookId, () => {
 }, { immediate: true })
 onBeforeRouteLeave(canClose)
 onBeforeRouteUpdate((to, from) =>
-  props.bookId || to.params.bookId === from.params.bookId || !dirty.value ? true : canClose(),
+  props.bookId || to.params.bookId === from.params.bookId ? true : canClose(),
 )
 defineExpose({ canClose })
 </script>

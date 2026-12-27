@@ -1,4 +1,4 @@
-import { api } from '@/api/reader'
+import { api,preserveSourceCreate } from '@/api/reader'
 import { ApiError, originalJsonDocument, type Model } from '@/api/client'
 import { jsonObject } from './sourceDraft'
 
@@ -30,7 +30,7 @@ export function buildSourceCreate(input: NewSourceInput): Model<'SourceCreate'> 
   }
   const group = input.group.trim() || '默认'
   const weight = Number.isFinite(input.weight) ? Math.trunc(input.weight) : 0
-  return {
+  return preserveSourceCreate({
     book_source_url: url,
     book_source_name: name,
     book_source_group: group,
@@ -40,7 +40,7 @@ export function buildSourceCreate(input: NewSourceInput): Model<'SourceCreate'> 
     weight,
     rules: jsonObject(input.rules) as Model<'SourceRules'>,
     header: jsonObject(input.header),
-  }
+  },{rules:input.rules,header:input.header})
 }
 
 export function exportFilename(now = new Date()): string {

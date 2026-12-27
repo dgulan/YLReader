@@ -51,8 +51,10 @@ const groupOptions = computed(() => sourcePageGroups(sources.value?.items ?? [])
 watch(groupOptions, groups => {
   if (groupFilter.value !== 'all' && !groups.some(group => group.value === groupFilter.value)) groupFilter.value = 'all'
 }, { flush: 'sync' })
+const loadedPage=ref<number>(),loadedFilter=ref<string>()
+const pageReady=computed(()=>loadedPage.value===page.value&&loadedFilter.value===filter.value)
 const visibleSources = computed(() => filterSourcePage(
-  sources.value?.items ?? [], statusFilter.value, groupFilter.value, failureFilter.value, pageSort.value))
+  pageReady.value ? sources.value?.items ?? [] : [], statusFilter.value, groupFilter.value, failureFilter.value, pageSort.value))
 const failedSelectionIds = computed(() => enabledFailedSourceIds(visibleSources.value))
 const selectable = computed(() => visibleSources.value.filter(source => source.book_source_type !== 3))
 watch(selectable, rows => {
@@ -66,17 +68,17 @@ function editSource(id: string) { void router.push('/admin/sources/' + id) }
 let loadVersion = 0
 let disposed = false
 let sessionGeneration = 0
-let loadedSessionGen = -1
+let loadedSessionGen = -1; loadedPage.value=undefined;loadedFilter.value=undefined
 let activeDeleteGen = 0, activeUpdateGen = 0
 const healthOpen=ref(false), healthKeyword=ref('斗破'), healthRunning=ref(false), healthConfirming=ref(false)
 const healthRows=ref<SourceHealthRow[]>([]), healthNotice=ref(''), healthSearched=ref(0), healthTotal=ref(0), healthMatched=ref(0)
 const healthBusy=computed(()=>healthRunning.value||healthConfirming.value)
-const healthTargets=computed(()=>healthTargetIds(sources.value?.items??[]))
+const healthTargets=computed(()=>healthTargetIds(pageReady.value?sources.value?.items??[]:[]))
 const healthStartBlocked=computed(()=>healthBusy.value||selecting.value||deleting.value||batchUpdating.value||loading.value||togglingAny.value||busy.value||creating.value||exporting.value||!healthTargets.value.length)
 let healthController: AbortController|undefined
 let healthVersions=new Map<string,number>()
 const healthById=computed(()=>new Map(healthRows.value.map(row=>[row.id,row])))
-const healthFailures=computed(()=>failedHealthIds(healthRows.value,sources.value?.items??[]).filter(id=>
+const healthFailures=computed(()=>failedHealthIds(healthRows.value,pageReady.value?sources.value?.items??[]:[]).filter(id=>
   sources.value?.items.some(row=>row.id===id&&row.version===healthVersions.get(id))))
 const healthCounts=computed(()=>({hit:healthRows.value.filter(r=>r.status==='hit').length,nohit:healthRows.value.filter(r=>r.status==='nohit').length,failed:healthRows.value.filter(r=>r.status==='failed').length}))
 const healthReasonCounts=computed(()=>{
@@ -159,7 +161,7 @@ function onSessionChanged() {
   failureFilter.value = 'all'
   pageSort.value = 'default'
   sources.value = undefined
-  loadedSessionGen = -1
+  loadedSessionGen = -1; loadedPage.value=undefined;loadedFilter.value=undefined
   loading.value = false
   deleting.value = false
   selecting.value = false
@@ -183,7 +185,7 @@ async function load(clearSelection = false) {
   if (!getSession()) {
     sources.value = undefined
     listError.value = ''
-    loadedSessionGen = -1
+    loadedSessionGen = -1; loadedPage.value=undefined;loadedFilter.value=undefined
     loading.value = false
     return
   }
@@ -194,12 +196,12 @@ async function load(clearSelection = false) {
   }
   const startedGen = sessionGeneration
   const version = ++loadVersion
-  const requestedPage = page.value
+  const requestedPage = page.value, requestedFilter=filter.value
   listError.value = ''
   loading.value = true
   try {
-    const result = await api.sources(requestedPage, filter.value)
-    if (disposed || version !== loadVersion || sessionGeneration !== startedGen) return
+    const result = await api.sources(requestedPage, requestedFilter)
+    if (disposed || version !== loadVersion || sessionGeneration !== startedGen || requestedPage!==page.value || requestedFilter!==filter.value) return
     const lastPage = Math.max(1, Math.ceil(result.total / 100))
     if (requestedPage > lastPage) {
       page.value = lastPage
@@ -207,8 +209,12 @@ async function load(clearSelection = false) {
       return
     }
     listError.value = ''
+    if(pageReady.value) {
+      const known=new Map((sources.value?.items??[]).map(row=>[row.id,row]))
+      result.items=result.items.map(row=>{const old=known.get(row.id);return old&&old.version>row.version?old:row})
+    }
     sources.value = result
-    loadedSessionGen = startedGen
+    loadedSessionGen = startedGen;loadedPage.value=requestedPage;loadedFilter.value=requestedFilter
     const ids = new Set(selectable.value.map(source => source.id))
     selected.value = clearSelection ? [] : selected.value.filter(id => ids.has(id))
   } catch (e) {
@@ -217,15 +223,15 @@ async function load(clearSelection = false) {
     if (!disposed && version === loadVersion && sessionGeneration === startedGen) loading.value = false
   }
 }
-function refreshList() { if (!batchUpdating.value && !healthBusy.value) { resetHealth(); void load(true) } }
+function refreshList() { if (!batchUpdating.value && !healthBusy.value && !togglingAny.value) { resetHealth(); void load(true) } }
 function applyFilter() {
-  if (batchUpdating.value || healthBusy.value) return
+  if (batchUpdating.value || healthBusy.value || togglingAny.value) return
   resetHealth(); selected.value = []
   page.value = 1
   filter.value = filterText.value.trim()
   void load()
 }
-function changePage() { if (!batchUpdating.value && !healthBusy.value) { resetHealth(); selected.value = []; void load() } }
+function changePage() { if (!batchUpdating.value && !healthBusy.value && !togglingAny.value) { resetHealth(); selected.value = []; void load() } }
 function toggleSelection() { if (!batchUpdating.value && !healthBusy.value) { selecting.value = !selecting.value; selected.value = [] } }
 function cancelSelection() { if (!batchUpdating.value && !healthBusy.value) { selecting.value = false; selected.value = [] } }
 function setSelected(id: string, checked: boolean) {
@@ -243,7 +249,7 @@ function domain(value: string) {
   try { return new URL(value).hostname } catch { return '' }
 }
 async function toggleSource(source: Model<'Source'>, enabled: boolean) {
-  if (healthBusy.value || source.book_source_type === 3 || toggling.has(source.id) || deleting.value || batchUpdating.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  if (!pageReady.value || healthBusy.value || source.book_source_type === 3 || toggling.has(source.id) || deleting.value || batchUpdating.value || loading.value || loadedSessionGen !== sessionGeneration) return
   const startedGen = sessionGeneration
   toggling.add(source.id)
   manageError.value = ''
@@ -260,7 +266,7 @@ async function toggleSource(source: Model<'Source'>, enabled: boolean) {
   }
 }
 async function deleteSelection() {
-  if (healthBusy.value || !selected.value.length || deleting.value || batchUpdating.value || togglingAny.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  if (!pageReady.value || healthBusy.value || !selected.value.length || deleting.value || batchUpdating.value || togglingAny.value || loading.value || loadedSessionGen !== sessionGeneration) return
   const startedSession = getSession()
   if (!startedSession) {
     bulkError.value = errorText(new ApiError(401, 'unauthorized', null))
@@ -315,7 +321,7 @@ async function deleteSelection() {
   }
 }
 async function updateSelection(target: boolean) {
-  if (healthBusy.value || !selected.value.length || deleting.value || batchUpdating.value || togglingAny.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  if (!pageReady.value || healthBusy.value || !selected.value.length || deleting.value || batchUpdating.value || togglingAny.value || loading.value || loadedSessionGen !== sessionGeneration) return
   const owner = getSession()?.user.id
   if (!owner) return
   const startedGen = sessionGeneration, browserGen = getSessionGeneration(), myGen = ++activeUpdateGen
@@ -325,7 +331,7 @@ async function updateSelection(target: boolean) {
   if (!targets.length) return
   batchUpdating.value = true; bulkStatus.value = ''; bulkError.value = ''
   let updated = 0, skipped = 0
-  const failed: string[] = []
+  const failed: string[] = [], conflicts:string[]=[]
   try {
     for (const item of targets) {
       if (!current()) return
@@ -338,7 +344,7 @@ async function updateSelection(target: boolean) {
         if (sources.value) sources.value.items = sources.value.items.map(row => row.id === item.id ? result : row)
       } catch (e) {
         if (!current()) return
-        failed.push(item.id)
+        if(e instanceof ApiError && e.status===409) conflicts.push(item.id);else failed.push(item.id)
         if (e instanceof ApiError && e.status === 401) {
           bulkError.value = errorText(e)
           return
@@ -348,7 +354,7 @@ async function updateSelection(target: boolean) {
     if (!current()) return
     selected.value = failed
     bulkStatus.value = '已' + (target ? '启用' : '禁用') + ' ' + updated + ' 个（跳过 ' + skipped + ' 个已' + (target ? '启用' : '禁用') + '）'
-    if (failed.length) bulkError.value = failed.length + ' 个书源更新失败，当前可见失败项仍保持选中。'
+    bulkError.value=[failed.length ? failed.length+' 个书源更新失败，当前可见失败项仍保持选中。':'',conflicts.length ? '部分书源已被修改（版本冲突），已取消勾选，请重新核对/体检后再操作。':''].filter(Boolean).join(' ')
     await load()
   } finally {
     if (!disposed && activeUpdateGen === myGen) batchUpdating.value = false
@@ -416,8 +422,8 @@ onBeforeUnmount(() => {
         <div class="button-row source-tools">
           <ElButton :disabled="healthBusy || deleting || batchUpdating" @click="toggleSelection">{{ selecting ? '退出多选' : '多选' }}</ElButton>
           <ElButton :disabled="healthBusy" :loading="exporting" @click="exportAll">导出 JSON</ElButton>
-          <ElButton :disabled="healthBusy || deleting || batchUpdating" @click="refreshList">刷新</ElButton>
-          <ElButton :aria-expanded="healthOpen" aria-controls="source-health-panel" :disabled="healthBusy || selecting || deleting || batchUpdating || loading" @click="healthOpen=!healthOpen">健康体检</ElButton>
+          <ElButton :disabled="healthBusy || deleting || batchUpdating || togglingAny" @click="refreshList">刷新</ElButton>
+          <ElButton :aria-expanded="healthOpen" aria-controls="source-health-panel" :disabled="!pageReady || healthBusy || selecting || deleting || batchUpdating || loading" @click="healthOpen=!healthOpen">健康体检</ElButton>
         </div>
       </div>
       <section v-if="healthOpen" id="source-health-panel" class="source-health-panel" aria-label="书源健康体检">
@@ -506,7 +512,7 @@ onBeforeUnmount(() => {
           </div>
         </li>
       </ul>
-      <ElPagination v-if="sources && sources.total > 100" v-model:current-page="page" :disabled="healthBusy || deleting || batchUpdating" :page-size="100" :total="sources.total" layout="prev, pager, next" @current-change="changePage" />
+      <ElPagination v-if="sources && sources.total > 100" v-model:current-page="page" :disabled="healthBusy || deleting || batchUpdating || togglingAny" :page-size="100" :total="sources.total" layout="prev, pager, next" @current-change="changePage" />
     </section>
     <section class="surface"><div class="section-heading"><h2>导入书源</h2><ElButton :aria-expanded="showImport" aria-controls="source-import-body" :disabled="healthBusy || busy" @click="showImport = !showImport">{{ showImport ? '收起导入' : '展开导入' }}</ElButton></div>
       <div id="source-import-body" v-show="showImport"><label class="file-button secondary">选择 JSON 文件<input aria-label="选择书源文件" type="file" accept=".json,application/json" :disabled="healthBusy || busy" @change="chooseFile"></label>

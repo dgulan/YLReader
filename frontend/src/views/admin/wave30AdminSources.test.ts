@@ -642,3 +642,27 @@ it('health stop aborts and discards late streaming results; no disable on incomp
   expect(buttonByText('一键禁用失效源')).toBeUndefined()
   expect(update).not.toHaveBeenCalled()
 })
+
+it('P2-11 deselects conflicting rows instead of enabling blind retry with fresh version',async()=>{
+ const items=sampleSources();const {sourcesSpy}=await mountAdmin(items)
+ vi.spyOn(api,'updateSource').mockRejectedValueOnce(new ApiError(409,'conflict',null)).mockResolvedValue({...items[2]!,enabled:false,version:2})
+ buttonByText('多选')!.click();await nextTick();buttonByText('全选本页')!.click();await nextTick()
+ sourcesSpy.mockResolvedValue({items:[{...items[0]!,version:2},...items.slice(1)],total:items.length,page:1,page_size:100})
+ buttonByText('批量禁用')!.click();await vi.waitFor(()=>expect(sourcesSpy).toHaveBeenCalledTimes(2));await settle()
+ expect(host.textContent).toContain('版本冲突')
+ expect(host.querySelector<HTMLInputElement>('input[aria-label="选择 '+items[0]!.book_source_name+'"]')?.checked??false).toBe(false)
+})
+it('P2-12 refresh cannot start while source toggle is in flight',async()=>{
+ const held=deferred<Model<'Source'>>();const list=deferred<Model<'SourcePage'>>();const {sourcesSpy}=await mountAdmin()
+ sourcesSpy.mockReturnValueOnce(list.promise);vi.spyOn(api,'updateSource').mockReturnValueOnce(held.promise)
+ toggleCheckbox('启用 '+sampleSources()[0]!.book_source_name,false);await nextTick()
+ try{buttonByText('刷新')!.click();await nextTick();expect(sourcesSpy).toHaveBeenCalledTimes(1)}
+ finally{held.resolve({...sampleSources()[0]!,enabled:false,version:2});list.resolve({items:sampleSources(),total:4,page:1,page_size:100})}
+})
+it('P2-13 failed pagination disables old-page source mutations',async()=>{
+ const {sourcesSpy}=await mountAdmin(sampleSources(),101);sourcesSpy.mockRejectedValueOnce(new Error('page failed'))
+ host.querySelector<HTMLButtonElement>('#sources-next-page')!.click();await vi.waitFor(()=>expect(host.textContent).toContain('page failed'))
+ buttonByText('多选')!.click();await nextTick()
+ expect(buttonByText('全选本页')?.disabled??true).toBe(true)
+ expect([...host.querySelectorAll<HTMLInputElement>('[role=switch]')].every(x=>x.disabled)).toBe(true)
+})

@@ -36,3 +36,11 @@ it('normalizes full-width, casing and whitespace, and treats empty terms as no r
   expect(sortSearchResults(groups,' alpha ','relevance')[0]).toBe(groups[1])
   expect(sortSearchResults(groups,'  ','relevance')).toEqual(groups)
 })
+
+it('P2-20 counts distinct source ids rather than URLs for filter and ties',()=>{
+ const items=(id:string,author:string,n:number)=>Array.from({length:n},(_,i)=>({name:'关键词',author,source_id:id,book_url:'https://fixture.invalid/'+id+'/'+author+'/'+i}))
+ const groups=groupSearchResults([{source_id:'a',source_name:'A',items:[...items('a','甲',3),...items('a','乙',1)]},{source_id:'b',source_name:'B',items:items('b','乙',1)}])
+ expect(filterMultiSource(groups,true)).toEqual([groups[1]])
+ expect(sortSearchResults(groups,'关键词','sources_desc')).toEqual([groups[1],groups[0]])
+ expect(sortSearchResults(groups,'关键词','relevance')).toEqual([groups[1],groups[0]])
+})

@@ -115,3 +115,15 @@ it('YLB-027 preserves synchronized Night/26px on online and while a same-owner r
   finish({'reader.theme':'green','reader.font_size':24});await reload
   expect(store.theme).toBe('green');expect(store.fontSize).toBe(24)
 })
+
+it('P2-2 keeps another tab pending preference written during stale initial GET',async()=>{
+ let finish!:(v:Model<'Settings'>)=>void
+ const read=vi.spyOn(api,'settings').mockImplementation(()=>new Promise(resolve=>{finish=resolve}))
+ const patch=vi.spyOn(api,'patchSettings').mockRejectedValue(new TypeError('offline'))
+ const initial=store.initialize('a');await vi.waitFor(()=>expect(read).toHaveBeenCalledTimes(1))
+ await db.preferences.put({owner:'a',values:{theme:'night',fontSize:20},pending:{'reader.theme':'night'}})
+ finish({'reader.theme':'day','reader.font_size':24});await initial
+ expect((await db.preferences.get('a'))?.pending).toEqual({'reader.theme':'night'})
+ expect(store.theme).toBe('night');expect(store.fontSize).toBe(24)
+ expect(patch).toHaveBeenCalledWith({'reader.theme':'night'},expect.any(AbortSignal))
+})

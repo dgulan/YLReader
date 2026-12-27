@@ -51,3 +51,11 @@ it('marks a missing task as unavailable without inventing a canceled state', asy
   vi.spyOn(api, 'job').mockRejectedValue(new ApiError(404, 'not_found', null)); await state.refresh()
   expect(state.missing.value).toBe(true); expect(state.active.value).toBe(false); expect(state.job.value?.status).toBe('queued')
 })
+
+it('P2-22 accepted job is registered after page scope closes, without updating disposed UI',async()=>{
+ const {state,scope}=setup();let finish!:(v:Model<'Job'>)=>void
+ vi.spyOn(api,'cacheBook').mockImplementation(()=>new Promise(resolve=>{finish=resolve}))
+ const request=state.submit({});scope.stop();finish(job());await request
+ expect((await db.jobs.get(bookKey('a','book-a')))?.job.id).toBe('job-1')
+ expect(state.job.value).toBeUndefined()
+})

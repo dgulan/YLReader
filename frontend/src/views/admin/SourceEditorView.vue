@@ -12,7 +12,14 @@ const ruleType = ref<Model<'DebugRequest'>['rule_type']>('content'), rule = ref(
 const sourceId = computed(() => String(route.params.sourceId)), readonly = computed(() => source.value?.book_source_type === 3)
 const draftSignature = () => JSON.stringify([name.value, group.value, enabled.value, rules.value, header.value])
 const savedDraft = ref('')
-let savedObjects = { rules: '{}', header: '{}' }
+type SourceDraft={name:string;group:string;enabled:boolean;rules:string;header:string}
+const blankDraft=():SourceDraft=>({name:'',group:'',enabled:true,rules:'{}',header:'{}'})
+let savedObjects=blankDraft()
+const currentDraft=():SourceDraft=>({name:name.value,group:group.value,enabled:enabled.value,rules:rules.value,header:header.value})
+const snapshot=(s:Model<'Source'>):SourceDraft=>({name:s.book_source_name,group:s.book_source_group,enabled:s.enabled,rules:sourceObjectText(s,'rules'),header:sourceObjectText(s,'header')})
+const signature=(d:SourceDraft)=>JSON.stringify([d.name,d.group,d.enabled,d.rules,d.header])
+function applyDraft(d:SourceDraft){name.value=d.name;group.value=d.group;enabled.value=d.enabled;rules.value=d.rules;header.value=d.header}
+function resetDebug(){ruleType.value='content';rule.value='';input.value='';url.value='';debug.value=undefined;debugError.value='';debugging.value=false}
 let deleted = false
 let generation = 0
 let sessionOwner = getSession()?.user.id
@@ -21,7 +28,7 @@ const sessionInvalidated = ref(false)
 const ownsEditor = () => !sessionInvalidated.value && sessionOwner !== undefined && getSession()?.user.id === sessionOwner
 function clearDraft() {
   source.value = undefined; name.value = ''; group.value = ''; enabled.value = true
-  rules.value = '{}'; header.value = '{}'; savedDraft.value = ''; savedObjects = { rules: '{}', header: '{}' }; stale.value = false
+  rules.value = '{}'; header.value = '{}'; savedDraft.value = ''; savedObjects = blankDraft(); stale.value = false
   notice.value = ''; error.value = ''; deleted = false
 }
 function onSessionChanged() {
@@ -64,7 +71,7 @@ async function load() {
     if (!current(token, id) || s.id !== id) return
     source.value = s; name.value = s.book_source_name; group.value = s.book_source_group; enabled.value = s.enabled
     rules.value = sourceObjectText(s, 'rules'); header.value = sourceObjectText(s, 'header')
-    savedObjects = { rules: rules.value, header: header.value }
+    savedObjects = currentDraft()
     savedDraft.value = draftSignature(); stale.value = false; error.value = ''
   } catch (e) { if (current(token, id)) error.value = errorText(e) }
   finally { if (current(token, id)) busy.value = false }
@@ -77,10 +84,15 @@ async function syncVersionKeepDraft() {
   try {
     const latest = await api.source(id)
     if (!current(token, id) || latest.id !== id) return
-    source.value = latest
-    stale.value = false
-    error.value = ''
-    notice.value = `已同步服务端版本 v${latest.version}（保留当前草稿，可重新保存）`
+    const latestDraft=snapshot(latest), ours=currentDraft(), merged={...ours}, conflicts:string[]=[]
+    const labels:Record<keyof SourceDraft,string>={name:'名称',group:'分组',enabled:'启用状态',rules:'解析规则',header:'请求头'}
+    for(const key of Object.keys(latestDraft) as (keyof SourceDraft)[]){
+      if(ours[key]===savedObjects[key])Object.assign(merged,{[key]:latestDraft[key]})
+      else if(latestDraft[key]!==savedObjects[key] && latestDraft[key]!==ours[key])conflicts.push(labels[key])
+    }
+    applyDraft(merged);savedObjects=latestDraft;savedDraft.value=signature(latestDraft)
+    source.value=latest;stale.value=false;error.value=''
+    notice.value=`已同步服务端版本 v${latest.version}（保留当前草稿，可重新保存）`+(conflicts.length?'；以下字段存在冲突，已保留本机草稿：'+conflicts.join('、'):'')
   } catch (e) { if (current(token, id)) error.value = errorText(e) }
   finally { if (current(token, id)) busy.value = false }
 }
@@ -100,7 +112,7 @@ async function save() {
     const patch = sourcePatch(entity.version, name.value, group.value, enabled.value, rules.value, header.value, savedObjects)
     const result = await api.updateSource(id, patch)
     if (!current(token, id) || result.id !== id) return
-    source.value = result; savedObjects = { rules: rules.value, header: header.value }; savedDraft.value = draftSignature(); notice.value = '书源已保存'; stale.value = false
+    source.value = result; savedObjects = currentDraft(); savedDraft.value = draftSignature(); notice.value = '书源已保存'; stale.value = false
   } catch (e) {
     if (!current(token, id)) return
     stale.value = e instanceof ApiError && e.status === 409
@@ -196,7 +208,7 @@ async function runDebug() {
   }
 }
 watch(sourceId, () => {
-  clearDraft()
+  clearDraft();resetDebug()
   void load()
 }, { immediate: true, flush: 'sync' })
 </script>

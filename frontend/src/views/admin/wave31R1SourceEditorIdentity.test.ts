@@ -4,7 +4,7 @@ import { createPinia, disposePinia, type Pinia } from 'pinia'
 import router from '@/router'
 import { ElMessageBox } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { setSession, type Model } from '@/api/client'
+import { ApiError, setSession, type Model } from '@/api/client'
 import { api } from '@/api/reader'
 import AppShell from '@/App.vue'
 
@@ -343,4 +343,23 @@ it('fills selected draft expressions while preserving manual rules when absent o
   fill('解析规则 JSON','{'); await nextTick(); button('填入当前规则').click(); await nextTick()
   expect(field('调试规则')?.value).toBe('a@text')
   expect(host.textContent).toContain('保留已输入的调试规则')
+})
+
+it('P1-3 preserves remotely disabled source when resolving conflict with a name-only draft',async()=>{
+ const initial=makeSource('src-1',oldMarker)
+ const source=vi.spyOn(api,'source').mockResolvedValue(initial)
+ const update=vi.spyOn(api,'updateSource').mockRejectedValueOnce(new ApiError(409,'conflict',null)).mockResolvedValue({...initial,enabled:false,version:5,book_source_name:'本地新名称'})
+ await mountAppAt(sourcePath);await waitForOld();fill('书源名称','本地新名称');await nextTick();submit()
+ await vi.waitFor(()=>expect(host.textContent).toContain('同步最新版本号'))
+ source.mockResolvedValue({...initial,enabled:false,version:4});button('同步最新版本号（保留草稿）').click()
+ await vi.waitFor(()=>expect(host.textContent).toContain('v4'))
+ expect((field('启用书源') as HTMLInputElement).checked).toBe(false)
+ submit();await vi.waitFor(()=>expect(update).toHaveBeenCalledTimes(2))
+ expect(update.mock.calls[1]![1]).toEqual({version:4,book_source_name:'本地新名称'})
+})
+it('P2-15 resets debugging inputs when switching source in the same session',async()=>{
+ vi.spyOn(api,'source').mockImplementation(async id=>makeSource(id,id==='src-1'?oldMarker:newMarker))
+ await mountAppAt(sourcePath);await waitForOld();fillDebug();await nextTick();await router.push(freshPath)
+ await vi.waitFor(()=>expect(field('请求头 JSON')?.value).toContain(newMarker))
+ for(const label of ['调试规则','输入样本','调试 URL'])expect(field(label)?.value).toBe('')
 })

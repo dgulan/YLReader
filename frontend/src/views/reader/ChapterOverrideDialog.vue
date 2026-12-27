@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, onScopeDispose } from 'vue'
 import { api } from '@/api/reader'
+import { withDeadline } from '@/api/deadline'
 import { loadSourceChoices } from '@/api/sourceChoices'
 import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
 
@@ -19,7 +20,7 @@ const chapterUrl = ref('')
 const sourceId = ref('')
 const preview = ref<Model<'ChapterOverride'> | undefined>()
 const error = ref('')
-const busy = ref(false)
+const busy = ref(false), initialLoading = ref(false)
 
 let generation = 0
 let openedOwner = ''
@@ -35,7 +36,7 @@ function reset() {
   sourceId.value = ''
   preview.value = undefined
   error.value = ''
-  busy.value = false
+  busy.value = false; initialLoading.value=false
 }
 
 function close() {
@@ -77,14 +78,16 @@ async function open() {
     return
   }
   dialog.value?.showModal()
-  busy.value = true
+  busy.value = true; initialLoading.value=true
   try {
-    const choices = await loadSourceChoices(at.valid, at.signal)
+    const readController=new AbortController(), readSignal=AbortSignal.any([at.signal,readController.signal])
+    const pending=loadSourceChoices(()=>at.valid()&&!readSignal.aborted,readSignal)
+    const choices=await withDeadline(signal=>{signal.addEventListener('abort',()=>readController.abort(signal.reason),{once:true});return pending})
     if (at.valid()) sources.value = choices
   } catch (e) {
     if (at.valid()) error.value = errorText(e)
   } finally {
-    if (at.valid()) busy.value = false
+    if (at.valid()) {busy.value=false;initialLoading.value=false}
   }
 }
 
@@ -139,12 +142,12 @@ defineExpose({ open })
     ref="dialog"
     class="override-dialog"
     aria-labelledby="override-title"
-    @cancel="busy ? $event.preventDefault() : close()"
+    @cancel="busy && !initialLoading ? $event.preventDefault() : close()"
     @close="!dialog?.open && reset()"
   >
     <header>
       <h2 id="override-title">单章换源</h2>
-      <button type="button" autofocus :disabled="busy" @click="close">关闭</button>
+      <button type="button" autofocus :disabled="busy && !initialLoading" @click="close">关闭</button>
     </header>
     <p class="override-meta">当前第 {{ chapterIndex + 1 }} 章：{{ chapterTitle }}</p>
     <p v-if="isOverridden" class="override-badge">本章当前正在使用单章源覆盖</p>
