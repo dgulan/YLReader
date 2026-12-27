@@ -1167,7 +1167,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   background: transparent;
   color: inherit;
   border: 1px solid #8884;
-  border-radius: 5px;
+  border-radius: var(--radius-control, 10px);
   padding: 7px 12px;
   cursor: pointer;
   font-size: 12px;
@@ -1497,7 +1497,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 
 .reader-quick-card { grid-column: 1 / -1; }
 .reader-quick-card .reader-setting-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; }
-.reader-quick-card .reader-setting-group:has(.reader-setting-label) .reader-setting-actions { width: auto; gap: 3px; padding: 2px; border-radius: 999px; background: color-mix(in srgb, var(--reader-ink) 8%, var(--reader-bg)); }
+.reader-quick-card .reader-setting-group:has(.reader-setting-label) .reader-setting-actions { width: auto; gap: 3px; padding: 2px; border-radius: var(--radius-control, 10px); background: color-mix(in srgb, var(--reader-ink) 8%, var(--reader-bg)); }
 .reader-settings :deep(button), .reader-settings :deep(select) {
   min-height: 34px;
   min-width: 0;
@@ -1508,8 +1508,8 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   color: var(--reader-ink);
 }
 .reader-settings :deep(select) { min-height: 36px; font-size: 16px; }
-.reader-settings-head button { min-height: 30px; border-radius: 999px; }
-.reader-quick-card .reader-setting-group:has(.reader-setting-label) button { min-height: 30px; border-radius: 999px; }
+.reader-settings-head button { min-height: 30px; border-radius: var(--radius-control, 10px); }
+.reader-quick-card .reader-setting-group:has(.reader-setting-label) button { min-height: 30px; border-radius: var(--radius-control, 10px); }
 .reader-segments { flex-wrap: nowrap; gap: 2px; padding: 2px; border-radius: 10px; background: color-mix(in srgb, var(--reader-ink) 9%, var(--reader-bg)); }
 .reader-segments button { border-color: transparent; background: transparent; min-height: 32px; white-space: nowrap; }
 .reader-segments button.active { background: var(--reader-bg); border-color: var(--reader-ink); font-weight: 600; box-shadow: 0 1px 3px #0002; }
@@ -1548,7 +1548,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   width: 100%;
   padding: 8px 14px;
   border: 1px solid #8886;
-  border-radius: 999px;
+  border-radius: var(--radius-control, 10px);
   font-size: 16px;
   background: var(--reader-bg);
   color: var(--reader-ink);

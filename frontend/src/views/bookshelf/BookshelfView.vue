@@ -14,7 +14,7 @@ import { isCacheJobId } from '@/views/admin/cacheTask'
 import { bookGroupIdentity, filterMultiSource, groupSearchResults, normalizedBookTitle, pickPreferredVariant, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
 import { createSearchHistory } from './searchHistory'
 import { buildSearchScopeOptions, resolveSearchScope, SEARCH_SOURCE_LIMIT } from './searchScope'
-import { detectHorizontalSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
+import { detectTabSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
 const importProgress = ref(''), importedBook = ref<Model<'Book'>>(), importNotice = ref(''), draggingFiles = ref(false)
@@ -196,7 +196,7 @@ function editorClosed() {
 }
 let touchStart: TouchPoint | null = null
 function onTouchStart(event: TouchEvent) {
-  if (event.touches.length !== 1) { touchStart = null; return }
+  if (event.touches.length !== 1 || (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], .book-menu[open], .el-dialog'))) { touchStart = null; return }
   const t = event.touches[0]!
   touchStart = { x: t.clientX, y: t.clientY, time: Date.now() }
 }
@@ -204,7 +204,7 @@ function onTouchEnd(event: TouchEvent) {
   if (!touchStart || event.changedTouches.length !== 1) { touchStart = null; return }
   const t = event.changedTouches[0]!
   const hasSelection = Boolean(window.getSelection?.()?.toString().trim())
-  const dir = detectHorizontalSwipe(touchStart, { x: t.clientX, y: t.clientY, time: Date.now() }, hasSelection)
+  const dir = detectTabSwipe(touchStart, { x: t.clientX, y: t.clientY, time: Date.now() }, hasSelection)
   touchStart = null
   if (dir === 'next' && tab.value === 'shelf') tab.value = 'search'
   else if (dir === 'prev' && tab.value === 'search') tab.value = 'shelf'
@@ -512,7 +512,7 @@ onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged);
 onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetRemoval(); cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
-  <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd"><div class="page-heading"><div><h1>我的书房</h1></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>
+  <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @touchcancel.passive="touchStart = null"><div class="page-heading"><div><h1>我的书房</h1></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>
     <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon /><ElAlert v-if="notice" :title="notice" type="success" closable @close="notice = ''" />
     <p v-if="importing" role="status" class="muted">{{ importProgress }}</p>
     <button v-if="importedBook && notice && notice === importNotice" type="button" class="file-button import-read" @click="read(importedBook)">立即阅读</button>
@@ -664,7 +664,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
   </main>
 </template>
 <style scoped>
-.library { padding-top: 18px; }
+.library { padding-top: 18px; min-height: calc(100dvh - 80px); }
 .search-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .search-row :deep(.el-input) { flex: 1 1 14rem; min-width: 0; }
 .search-row :deep(.el-button), .result-filter select { min-height: 44px; }
@@ -677,6 +677,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
   min-block-size: 44px;
 }
 .discovery-submit {
+  border-radius: var(--radius-control);
   --el-button-bg-color: #315d4d;
   --el-button-border-color: #315d4d;
   --el-button-hover-bg-color: #3a6b59;
@@ -703,12 +704,12 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .search-scope-panel > summary:focus-visible, .book-menu > summary:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
 .search-scope-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 8px 0; }
 .search-scope-field { min-width: 0; max-width: 100%; }
-.search-scope-row button { max-width: 100%; min-width: 44px; min-height: 44px; border: 1px solid #d6dcd3; border-radius: 6px; padding: 6px 10px; color: #24382f; background: #edf1ec; cursor: pointer; white-space: normal; }
+.search-scope-row button { max-width: 100%; min-width: 44px; min-height: 44px; border: 1px solid var(--btn-border); border-radius: var(--radius-control); padding: 6px 10px; color: var(--btn-ink); background: var(--btn-bg); cursor: pointer; white-space: normal; }
 .search-scope-row button:disabled { opacity: .45; cursor: default; }
 .search-scope-row button:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
 .multi-source-filter { min-height: 44px; min-width: 44px; padding: 0 4px; cursor: pointer; }
 .multi-source-filter input { width: 18px; height: 18px; flex: 0 0 auto; margin: 0; accent-color: #315d4d; }
-.search-history button { max-width: 100%; min-width: 44px; min-height: 44px; border: 1px solid #d6dcd3; border-radius: 6px; padding: 6px 10px; color: #24382f; background: #edf1ec; cursor: pointer; }
+.search-history button { max-width: 100%; min-width: 44px; min-height: 44px; border: 1px solid var(--btn-border); border-radius: var(--radius-control); padding: 6px 10px; color: var(--btn-ink); background: var(--btn-bg); cursor: pointer; }
 .history-term { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-history button:disabled { opacity: .45; cursor: default; }
 .search-history button:focus-visible, .multi-source-filter input:focus-visible, .added-read:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
@@ -717,15 +718,17 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
 .failure-details summary { min-height: 44px; align-content: center; }
 @media (max-width: 390px) { .search-row :deep(.el-input) { flex-basis: 100%; } }
 
-.page-heading { align-items: center; flex-wrap: wrap; margin: 0 0 8px; gap: 10px; }
+.page-heading { align-items: flex-end; flex-wrap: wrap; margin: 0 0 8px; gap: 10px; }
+.page-heading > div:first-child { align-self: flex-start; }
 .page-heading h1 { font-size: clamp(24px, 4vw, 32px); line-height: 1.15; margin: 0 0 3px; }
-.shelf-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.shelf-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; margin-top: 8px; padding-bottom: 1px; }
 .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
   min-height: 44px; height: auto; margin: 0; display: inline-flex;
   align-items: center; justify-content: center; text-align: center;
   min-width: 0; max-width: 100%; padding: 8px 14px; line-height: 1.4; white-space: normal;
+  border-radius: var(--radius-control); color: var(--btn-ink); background: var(--btn-bg); border: 1px solid var(--btn-border); box-shadow: var(--btn-shadow);
 }
-.book-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 142px), 1fr)); gap: 12px; }
+.book-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 142px), 1fr)); gap: 20px 18px; }
 .book-card { display: flex; flex-direction: column; height: 100%; min-width: 0; padding: 7px; border: 0; border-radius: 10px; box-shadow: 0 2px 8px #24382f0b; }
 .cover-frame { position: relative; }
 .book-open { display: block; }
@@ -740,7 +743,7 @@ progress.shelf-progress { appearance: none; border: 0; overflow: hidden; backgro
 progress.shelf-progress::-webkit-progress-bar { background: #dce3d9; border-radius: 999px; }
 progress.shelf-progress::-webkit-progress-value { background: var(--accent, #315d4d); border-radius: 999px; }
 progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d); border-radius: 999px; }
-.book-menu summary { position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 999px; background: rgba(252, 251, 248, .78); color: #315d4d; border: 1px solid rgba(49, 93, 77, .14); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); cursor: pointer; font-size: 14px; line-height: 1; }
+.book-menu summary { position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 28px; height: 19px; border-radius: 999px; background: rgba(252, 251, 248, .80); color: #315d4d; border: 1px solid rgba(49, 93, 77, .14); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); cursor: pointer; font-size: 14px; line-height: 1; }
 .book-menu summary::after { content: ''; position: absolute; inset: -6px; clip-path: inset(0 2px 2px 0); }
 .book-menu summary::-webkit-details-marker { display: none; }
 .book-menu-items { position: absolute; right: 4px; top: calc(100% - 4px); z-index: 2; display: grid; min-width: max-content; padding: 4px; border: 1px solid #dce1d8; border-radius: 10px; background: #fcfbf8; box-shadow: 0 3px 14px #17302025; }
@@ -753,7 +756,7 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
 .variant-picker { max-width: 100%; min-height: 44px; font-size: 16px; }
 .search-row { margin: 8px 0 14px; }
 .search-row :deep(.el-input) { flex: 1 1 auto; min-width: 0; width: 100%; max-width: 430px; }
-.search-row :deep(.el-input__wrapper) { border-radius: 999px; min-height: 44px; }
+.search-row :deep(.el-input__wrapper) { border-radius: var(--radius-control); min-height: 44px; }
 .search-row :deep(.el-input__inner) { font-size: 16px; }
 .search-row :deep(.el-button), .search-result :deep(.el-button) { flex-shrink: 0; }
 :deep(.el-alert) { margin-bottom: 16px; }
@@ -766,24 +769,25 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
 .library :deep(.el-tabs__item.is-active) { background: #fcfbf8; color: #315d4d; font-weight: 600; box-shadow: 0 1px 3px #24382f1a; }
 .library :deep(.el-tabs__item:focus-visible) { outline: 2px solid #315d4d; outline-offset: -2px; }
 @media (max-width: 650px) {
-  .library { padding-top: 8px; }
-  .page-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
+  .library { padding-top: 8px; min-height: calc(100dvh - 64px); padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
+  .page-heading { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
   .page-heading h1 { margin-bottom: 2px; }
   .page-heading > div { min-width: 0; flex: 0 1 auto; }
-  .shelf-heading-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto; width: auto; }
+  .shelf-heading-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto; width: auto; margin-top: 6px; padding-bottom: 1px; }
   .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
     width: auto; min-height: 32px; margin: 0; padding: 4px 10px; white-space: nowrap;
-    font-size: 12px; border-radius: 8px; color: #315d4d; background: #fcfbf8; border: 1px solid #d6dcd3;
+    font-size: 12px; border-radius: var(--radius-control); color: var(--btn-ink); background: var(--btn-bg); border: 1px solid var(--btn-border);
   }
-  .shelf-heading-actions .file-button { background: #e0eae0; }
   .library :deep(.el-tabs__header) { margin-bottom: 4px; }
   .shelf-filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 6px; margin: 4px 0 8px; }
   .shelf-filter-row :deep(.el-button), .shelf-filter-row :deep(.el-input__wrapper) { min-height: 44px; }
   .shelf-filter-row :deep(.el-button) { padding: 6px 10px; margin: 0; font-size: 13px; }
   .shelf-filter-row .count { grid-column: 1 / -1; display: block; margin: 0; font-size: 12px; line-height: 1.3; }
-  .book-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 8px; }
+  .book-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 14px; }
   .book-card { padding: 0; background: transparent; box-shadow: none; border: 0; }
   .book-open > .book-cover { border-radius: 6px; }
+  .book-open > .book-cover :deep(span) { font-size: 13px; letter-spacing: 1.5px; line-height: 1.35; max-height: 62%; }
+  .book-open > .book-cover :deep(small) { position: absolute; left: 4px; right: 36px; bottom: 9px; font-size: 8px; letter-spacing: 0; line-height: 1; text-align: left; white-space: nowrap; }
   .book-card h2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3; min-height: 2.6em; font-size: 12px; }
   .book-author { font-size: 10.5px; color: #596960; }
   .book-meta { font-size: 10px; }
@@ -798,10 +802,17 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
   .discovery-add { grid-column: 2; grid-row: 2; justify-self: start; min-height: 44px; max-width: 100%; margin: 0; }
 }
 @media (max-width: 374px) {
-  .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 6px; }
+  .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 12px; }
   .book-card:nth-child(4n + 1) .book-menu-items { left: auto; right: 4px; }
   .book-card:nth-child(3n + 1) .book-menu-items { left: 0; right: auto; }
 }
 .library.dragging-files { outline: 2px dashed var(--accent, #315d4d); outline-offset: -2px; }
 .import-read { min-height: 44px; }
+.shelf-heading-actions .file-button:not(.disabled):hover, .shelf-heading-actions :deep(.el-button:not(:disabled):hover) { background: #e8eee6; }
+.shelf-heading-actions .file-button:not(.disabled):active, .shelf-heading-actions :deep(.el-button:not(:disabled):active) { background: #e2e9df; }
+@media (prefers-reduced-motion: no-preference) {
+  .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
+    transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease-out, color 160ms ease-out, box-shadow 160ms ease-out;
+  }
+}
 </style>
