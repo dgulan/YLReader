@@ -109,7 +109,7 @@ it('keeps card actions open through pointer focus loss and opens the selected bo
     expect(dialog?.querySelector('progress')?.getAttribute('value')).toBe('29.2')
     expect(dialog?.querySelector<HTMLInputElement>('input[aria-label="编辑书名"]')?.value).toBe(second.name)
   })
-  expect(getBook).toHaveBeenCalledWith(second.id)
+  expect(getBook).toHaveBeenCalledWith(second.id,expect.any(AbortSignal))
   expect(router.currentRoute.value.path).toBe('/')
   expect(menu.open).toBe(false)
 })
@@ -465,4 +465,24 @@ it('stops an in-flight shelf check and discards a late chapter response',async()
   expect(chapters.mock.calls[0]?.[3]?.aborted).toBe(true)
   finish({book_id:'stop',source_id:'source',total:20,items:[]});await nextTick();await nextTick()
   expect(list).toHaveBeenCalledTimes(1);expect(host.querySelector('.book-update-badge')).toBeNull()
+})
+
+it('P2-16 reflects cross-tab organization and preserves existing pins/chapter records on own update',async()=>{
+ const owner='p216',key='ylreader:shelf-organization:'+owner; importOwner(owner);localStorage.removeItem(key)
+ const items=['first','second'].map(id=>({id,name:id,book_type:'online',status:'unknown',total_chapters:5,version:1} as Model<'Book'>))
+ vi.spyOn(api,'books').mockResolvedValue({items,total:2,page:1,page_size:20});await mount()
+ localStorage.setItem(key,JSON.stringify({sort:'title',pinned:['first'],knownChapters:{first:5,other:99}}))
+ window.dispatchEvent(new StorageEvent('storage',{key}));await nextTick()
+ expect(host.querySelector('.book-card .book-pin-badge')?.textContent).toBe('置顶')
+ const second=[...host.querySelectorAll('.book-card')].find(x=>x.querySelector('h2')?.textContent==='second')!
+ const pin=[...second.querySelectorAll('button')].find(x=>x.textContent==='置顶书架')!;pin.click();await nextTick()
+ expect(JSON.parse(localStorage.getItem(key)!).pinned).toEqual(['first','second'])
+ expect(JSON.parse(localStorage.getItem(key)!).knownChapters.other).toBe(99)
+})
+it('P2-19 replays changed shelf filter after all local imports fail and keeps failure notice',async()=>{
+ importOwner('p219');const list=vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20});let reject!:(e:unknown)=>void
+ const upload=vi.spyOn(api,'importBook').mockReturnValue(new Promise((_r,j)=>{reject=j}));await mount();chooseFiles([new File(['x'],'failure.txt')]);await vi.waitFor(()=>expect(upload).toHaveBeenCalledTimes(1))
+ typeShelf('新筛选');reject(new Error('fixture fails'))
+ await vi.waitFor(()=>expect(list.mock.calls.at(-1)?.[1]).toBe('新筛选'))
+ await vi.waitFor(()=>expect(host.querySelector('[title*="failure.txt"]')).not.toBeNull())
 })

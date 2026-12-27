@@ -28,6 +28,7 @@ export function useCacheTask(bookId: Ref<string>, selection?: Ref<string | undef
   const active = computed(() => confirmed.value && !missing.value && isActiveJob(job.value))
   const blocksSubmit = computed(() => unpersisted.value || unavailable.value || (!missing.value && isActiveJob(job.value)))
   let session = getSessionGeneration()
+  let disposed=false
   let generation = 0, timer: ReturnType<typeof setTimeout> | undefined
   let queuedPoll: Promise<void> | undefined
 
@@ -57,7 +58,7 @@ export function useCacheTask(bookId: Ref<string>, selection?: Ref<string | undef
   }
   watch([bookId, () => selection?.value], reset, { flush: 'sync' })
   sessionEvents.addEventListener('change', sessionChanged)
-  onScopeDispose(() => { sessionEvents.removeEventListener('change', sessionChanged); reset() })
+  onScopeDispose(() => { disposed=true;sessionEvents.removeEventListener('change', sessionChanged); reset() })
 
   function changed() {
     stop()
@@ -154,15 +155,16 @@ export function useCacheTask(bookId: Ref<string>, selection?: Ref<string | undef
     stop(); busy.value = true; error.value = ''; operationNotice.value = ''
     try {
       const result = await api.cacheBook(at.book, data)
-      if (!valid(at)) return
+      const sameOwner=()=>at.session===getSessionGeneration()&&at.owner===getSession()?.user.id&&(disposed||(at.book===bookId.value&&at.selected===selection?.value))
+      if(!sameOwner())return
       if (!isCacheJobId(result?.id)) throw new Error('服务端未返回有效任务编号')
       const id = result.id
-      job.value = result; missing.value = false; confirmed.value = true
+      if(valid(at)){job.value = result; missing.value = false; confirmed.value = true}
       try {
         await db.transaction('rw', db.jobs, async () => {
-          if (!valid(at) || job.value?.id !== id) return
+          if (!sameOwner()) return
           await rememberCacheJob(at.owner, at.book, result)
-          if (!valid(at) || job.value?.id !== id) throw new DOMException('任务上下文已失效', 'AbortError')
+          if (!sameOwner()) throw new DOMException('任务上下文已失效', 'AbortError')
         })
         if (valid(at) && job.value?.id === id) registration.value = { id, kind: 'persisted' }
       } catch {

@@ -144,3 +144,10 @@ it('A03 enforces byte cap and touches a warm hit before evicting least recently 
   expect(cachedBookCover(owner, 'bytes1', raw)).toBeUndefined()
   expect(cachedBookCover(owner, 'bytes0', raw)).toBe('blob:resource-1')
 })
+
+it('P2-21 limits unreferenced failed cover entries and evicts oldest in retry window',async()=>{
+ setup();vi.useFakeTimers();const fetcher=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',fetcher)
+ async function load(id:string){const failure=expect(loadBookCover(owner,id,raw,'',true)).rejects.toThrow();await vi.advanceTimersByTimeAsync(1);await failure}
+ try{for(let i=0;i<65;i++)await load('failure'+i);expect(fetcher).toHaveBeenCalledTimes(65);await load('failure64');expect(fetcher).toHaveBeenCalledTimes(65);await load('failure0');expect(fetcher).toHaveBeenCalledTimes(66)}
+ finally{vi.useRealTimers()}
+})

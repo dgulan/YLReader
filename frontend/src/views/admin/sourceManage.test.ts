@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api/reader'
-import type { Model } from '@/api/client'
+import { setSession, type Model } from '@/api/client'
 import { buildSourceCreate, deleteSelectedSources, exportFilename, exportSourcesBundle, sourcePageGroups, filterSourcePage, enabledFailedSourceIds } from './sourceManage'
 
 afterEach(() => {
@@ -103,4 +103,12 @@ describe('current page source governance', () => {
     expect(enabledFailedSourceIds(filterSourcePage(rows,'all','group:A','all','default'))).toEqual(['a'])
     expect(enabledFailedSourceIds(filterSourcePage(rows,'disabled','all','all','default'))).toEqual([])
   })
+})
+
+it('P2-14 create request preserves raw unsafe-size integer tokens in rules/header',async()=>{
+ setSession({access_token:'fixture',user:{id:'fixture-owner',username:'fixture-owner',role:'user',created_at:''}})
+ const send=vi.fn(async(_path:string,_opts:RequestInit)=>Response.json({}));vi.stubGlobal('fetch',send)
+ try{await api.createSource(buildSourceCreate({url:'https://fixture.invalid',name:'raw',group:'',type:0,enabled:true,enabledExplore:true,weight:0,rules:'{"n":9007199254740993}',header:'{"n":9007199254740995}'}))
+ const body=String(send.mock.calls[0]![1].body);expect(body).toContain('"rules":{"n":9007199254740993}');expect(body).toContain('"header":{"n":9007199254740995}')}
+ finally{setSession(null);vi.unstubAllGlobals()}
 })

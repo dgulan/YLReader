@@ -11,7 +11,7 @@ import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
 import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
 import { isCacheJobId } from '@/views/admin/cacheTask'
-import { bookGroupIdentity, filterMultiSource, groupSearchResults, normalizedBookTitle, pickPreferredVariant, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
+import { bookGroupIdentity, uniqueSourceCount, filterMultiSource, groupSearchResults, normalizedBookTitle, pickPreferredVariant, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
 import { createSearchHistory } from './searchHistory'
 import { buildSearchScopeOptions, resolveSearchScope, SEARCH_SOURCE_LIMIT } from './searchScope'
 import { createShelfOrganization, orderShelf, observeChapters, acknowledgeBook, chapterDelta, shelfUpdateTargets, checkShelfUpdates, type ShelfSort, type ShelfOrganization, type ShelfUpdateProgress } from './shelfOrganization'
@@ -96,7 +96,7 @@ function repeatSearch(term: string) {
   void findBooks()
 }
 const addedBook = ref<Model<'Book'>>(), addNotice = ref('')
-let addNoticeSerial = 0
+let addNoticeSerial = 0, addToken=0
 function resetAddedBook() {
   ++addNoticeSerial; addedBook.value = undefined; addNotice.value = ''
 }
@@ -118,7 +118,7 @@ const allResults = computed(() => {
     (positions.get(a.key) ?? arrivals.length) - (positions.get(b.key) ?? arrivals.length))
 })
 const resultSources = computed(() => [...new Map(allResults.value.flatMap(result => result.variants.map(v => [v.book.source_id, v.source] as const)))])
-const hasMultiResults = computed(() => allResults.value.some(result => result.variants.length > 1))
+const hasMultiResults = computed(() => allResults.value.some(result => uniqueSourceCount(result) > 1))
 const results = computed(() => sortSearchResults(filterMultiSource(allResults.value, onlyMulti.value), activeSearchKeyword.value, resultSort.value).flatMap(result => {
   const variants = resultSource.value ? result.variants.filter(v => v.book.source_id === resultSource.value) : result.variants
   if (!variants.length) return []
@@ -159,7 +159,7 @@ async function remove(book: Model<'Book'>) {
     } catch { return }
     if (!current()) return
     await api.deleteBook(book.id)
-    if (!current()) return
+    if (getSession()?.user.id!==owner) return
     invalidateBookCover(owner, book.id)
     let cacheFailed = false
     try { await clearBookCache(owner, book.id, { deletedBook: true }) }
@@ -243,17 +243,21 @@ function isBookInShelf(item: Model<'SearchBook'>): boolean {
 let listOwner = getSession()?.user.id
 const organization = createShelfOrganization(), shelfOrg = ref(organization.read(listOwner))
 const orderedBooks = computed(() => orderShelf(books.value?.items ?? [], shelfOrg.value))
-function persistOrganization(state: ShelfOrganization) {
-  const owner = getSession()?.user.id
-  if (owner && owner === listOwner && !disposed) shelfOrg.value = organization.write(owner, state)
+function persistOrganization(mutate:(latest:ShelfOrganization)=>ShelfOrganization) {
+  const owner=getSession()?.user.id
+  if(owner&&owner===listOwner&&!disposed)shelfOrg.value=organization.update(owner,mutate)
 }
-function changeShelfSort(sort: ShelfSort) { persistOrganization({...shelfOrg.value,sort}) }
-function togglePin(book: Model<'Book'>, event: MouseEvent) {
+function changeShelfSort(sort:ShelfSort){persistOrganization(latest=>({...latest,sort}))}
+function togglePin(book:Model<'Book'>,event:MouseEvent){
   closeActionMenu(event)
-  const pins=shelfOrg.value.pinned
-  persistOrganization({...shelfOrg.value,pinned:pins.includes(book.id)?pins.filter(id=>id!==book.id):[...pins,book.id]})
+  const pin=!shelfOrg.value.pinned.includes(book.id)
+  persistOrganization(latest=>({...latest,pinned:pin?[...new Set([...latest.pinned,book.id])]:latest.pinned.filter(id=>id!==book.id)}))
 }
-function markBookRead(book: Model<'Book'>) { persistOrganization(acknowledgeBook(shelfOrg.value,book)) }
+function markBookRead(book:Model<'Book'>){persistOrganization(latest=>acknowledgeBook(latest,book))}
+function shelfStorageChanged(event:StorageEvent){
+  const owner=getSession()?.user.id
+  if(owner&&owner===listOwner&&(event.key===null||event.key==='ylreader:shelf-organization:'+owner))shelfOrg.value=organization.read(owner)
+}
 const updateTargets = computed(()=>shelfUpdateTargets(books.value?.items ?? []))
 const checkingUpdates=ref(false), updateProgress=ref<ShelfUpdateProgress>(), updateStatus=ref('')
 let updateController: AbortController | undefined
@@ -284,7 +288,7 @@ async function checkUpdates() {
     if(updateController===controller){updateReloading=false;updateController=undefined;checkingUpdates.value=false;updateProgress.value=undefined}
   }
 }
-let loadSerial = 0
+let loadSerial = 0, loadedQuery:string|undefined
 let loadController: AbortController | undefined
 let disposed = false, pageHidden = false
 function cancelLoad() { ++loadSerial; loadController?.abort(); loadController = undefined; busy.value = false; window.removeEventListener('beforeunload', cancelLoad) }
@@ -309,10 +313,8 @@ async function load() {
         continue
       }
       page.value = result.total ? requested : 1
-      books.value = result
-      // Initialize unseen books silently; never acknowledge existing growth on refresh.
-      const next=observeChapters(shelfOrg.value,result.items)
-      if(next!==shelfOrg.value) persistOrganization(next)
+      books.value = result;loadedQuery=filter
+      persistOrganization(latest=>observeChapters(latest,result.items))
       return
     }
   } catch (e) { if (current()) error.value = errorText(e) }
@@ -355,6 +357,7 @@ function shelfSessionChanged() {
   const session = getSessionGeneration()
   if (session !== recoverySession) {
     recoverySession = session
+    ++addToken;adding.value=''
     stopUpdateCheck(); resetRemoval()
     cancelShelfFilter()
     resetImport(); notice.value = ''; error.value = ''
@@ -370,7 +373,7 @@ function shelfSessionChanged() {
   shelfOrg.value=organization.read(owner)
   resetScope(); clearSearch()
   cancelLoad()
-  books.value = undefined
+  books.value = undefined;loadedQuery=undefined
   editingBook.value = undefined
   editorOpen.value = false
   page.value = 1
@@ -427,7 +430,7 @@ function onDrop(event: DragEvent) {
 async function importFiles(files: File[], initialFailures: string[] = []) {
   const owner = getSession()?.user.id, session = getSessionGeneration()
   if (importing.value || disposed || pageHidden || !owner || !(files.length || initialFailures.length)) return
-  const serial = ++importSerial
+  const serial = ++importSerial, importQuery=query.value
   const current = () => !disposed && !pageHidden && serial === importSerial &&
     getSession()?.user.id === owner && getSessionGeneration() === session
   resetAddedBook(); importing.value = true; error.value = ''; notice.value = ''; importedBook.value = undefined; importNotice.value = ''
@@ -462,7 +465,13 @@ async function importFiles(files: File[], initialFailures: string[] = []) {
     }
     if (failures.length) error.value = [error.value, `失败 ${failures.length} 本：${failures.join('；')}`].filter(Boolean).join('；')
   } finally {
-    if (current()) { importing.value = false; importProgress.value = '' }
+    if (current()) {
+      importing.value=false;importProgress.value=''
+      if(query.value!==loadedQuery&&(query.value!==importQuery||successes.length)){
+        const importError=error.value;page.value=1;await load()
+        if(current())error.value=[error.value,importError].filter(Boolean).join('；')
+      }
+    }
   }
 }
 let searchController: AbortController | undefined
@@ -483,7 +492,7 @@ function resetSearchResults() {
 }
 function clearSearch() {
   resetSearchResults()
-  keyword.value = ''; addedUrls.value = {}; adding.value = ''; resetAddedBook()
+  keyword.value = ''; addedUrls.value = {}; resetAddedBook()
 }
 async function findBooks() {
   const term = keyword.value.trim()
@@ -533,31 +542,30 @@ async function findBooks() {
 }
 
 async function add(book: Model<'SearchBook'>) {
-  if (adding.value || isBookInShelf(book)) return
-  const session = getSessionGeneration()
-  const identity = searchBookIdentity(book.source_id, book.book_url)
+  if(adding.value||disposed||pageHidden||!getSession()||isBookInShelf(book))return
+  const session=getSessionGeneration(),token=++addToken
+  const identity=searchBookIdentity(book.source_id,book.book_url)
   resetAddedBook()
-  const noticeSerial = addNoticeSerial
-  adding.value = identity; error.value = ''
-  try {
-    const added = await api.addBook(book)
-    if (session !== getSessionGeneration()) return
-    addedUrls.value[identity] = true; notice.value = `《${added.name}》已加入书架`
-    // Never resurrect an old quick-read button after clearing, navigating, or switching owner.
-    if (noticeSerial === addNoticeSerial && !disposed && !pageHidden) {
-      importedBook.value = undefined; importNotice.value = ''
-      addedBook.value = added; addNotice.value = notice.value
+  const noticeSerial=addNoticeSerial
+  const current=()=>token===addToken&&session===getSessionGeneration()
+  const show=()=>current()&&noticeSerial===addNoticeSerial&&!disposed&&!pageHidden
+  adding.value=identity;error.value=''
+  try{
+    const added=await api.addBook(book)
+    if(!current()||disposed||pageHidden)return
+    addedUrls.value[identity]=true
+    if(show()){
+      notice.value=`《${added.name}》已加入书架`
+      importedBook.value=undefined;importNotice.value=''
+      addedBook.value=added;addNotice.value=notice.value
     }
     await load()
-  } catch (e) {
-    if (session === getSessionGeneration()) error.value = errorText(e)
-  } finally {
-    if (session === getSessionGeneration()) adding.value = ''
-  }
+  }catch(e){if(show())error.value=errorText(e)}
+  finally{if(current())adding.value=''}
 }
 function read(book: Model<'Book'>) { markBookRead(book); void router.push(`/reader/${book.id}`) }
-onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
-onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; stopUpdateCheck(); resetRemoval(); cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
+onMounted(() => { window.addEventListener('storage',shelfStorageChanged); sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
+onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged); sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; stopUpdateCheck(); resetRemoval(); cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
   <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @touchcancel.passive="touchStart = null"><div class="page-heading"><div><h1>我的书房</h1></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>

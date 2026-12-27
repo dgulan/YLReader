@@ -273,3 +273,13 @@ it('YLB-039 book overview uses already cached shelf cover revision',async()=>{
  await vi.waitFor(()=>expect(host.querySelector('.overview-cover img')?.getAttribute('src')).toBe(pre))
  expect(fetcher).toHaveBeenCalledTimes(1)
 })
+
+it('P2-23 standalone navigation escapes and aborts a stalled book detail read',async()=>{
+ let seen:AbortSignal|undefined,finish!:(v:Model<'Book'>)=>void
+ const read=vi.spyOn(api,'book').mockImplementation((_id,signal)=>{seen=signal;return new Promise(r=>{finish=r})})
+ const router=createRouter({history:createMemoryHistory(),routes:[{path:'/books/:bookId/edit',component:BookEditorView},{path:'/bookshelf',component:{render:()=>h('div','shelf')}}]})
+ await router.push('/books/book-1/edit');app=createApp({render:()=>h(RouterView)});app.use(router);app.mount(host)
+ await vi.waitFor(()=>expect(read).toHaveBeenCalledOnce())
+ try{await router.push('/bookshelf');expect(router.currentRoute.value.path).toBe('/bookshelf');expect(seen?.aborted).toBe(true)}
+ finally{finish(makeBook())}
+})

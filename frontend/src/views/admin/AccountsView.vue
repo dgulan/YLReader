@@ -89,6 +89,7 @@ async function create(){
  try{
   const created=await request<Account>('/auth/users',{method:'POST',...jsonBody({username:name.value,password:temporary.value})})
   if(!currentOp())return
+  temporary.value='';initialConfirm.value='';showInitial.value=false
   recent.value=created
   name.value='';createNotice.value='普通账号已创建：'+created.username
   try{await readPage('',token,gen)}

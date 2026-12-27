@@ -1,7 +1,7 @@
 import Dexie, { type Table } from 'dexie'
 import { getSessionGeneration, type Model } from '@/api/client'
 import type { ReaderPreferences, PreferencePatch } from '@/stores/readerPreferences'
-export interface CachedPreferences { owner: string; values: ReaderPreferences; pending: PreferencePatch }
+export interface CachedPreferences { owner: string; values: ReaderPreferences; pending: PreferencePatch; pendingWriters?: Partial<Record<keyof PreferencePatch,string>> }
 export interface CachedJob { key: string; owner: string; bookId: string; job: Model<'Job'> }
 export interface CachedChapter { key: string; owner: string; bookId: string; index: number; context: string; content: Model<'ChapterContent'> }
 export interface CachedBook { key: string; owner: string; book: Model<'Book'>; toc: Model<'ChapterList'> }

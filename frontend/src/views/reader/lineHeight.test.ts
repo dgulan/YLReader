@@ -13,3 +13,8 @@ it('computes chapter percent and bounded cache ranges', () => {
   expect(cacheRange(190, 200, 50)).toEqual({ from_chapter: 190, to_chapter: 199 })
   expect(cacheRange(5, 200, 'all')).toEqual({ from_chapter: 5, to_chapter: 199 })
 })
+
+it('P2-7 sparse readable cache range follows real indices rather than chapter count',()=>{
+ expect(cacheRange(5,3,15,[0,5,9])).toEqual({from_chapter:5,to_chapter:9})
+ expect(cacheRange(5,3,1,[0,5,9])).toEqual({from_chapter:5,to_chapter:5})
+})

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { api } from '@/api/reader'
+import { withDeadline } from '@/api/deadline'
 import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import VirtualList from '@/components/VirtualList.vue'
 
@@ -62,7 +63,7 @@ const selected = ref('')
 const preview = ref<PreparedSwitch>()
 const error = ref('')
 const notice = ref('')
-const busy = ref(false)
+const busy = ref(false), initialLoading = ref(false)
 const refreshing = ref(false)
 const scanState = ref<'idle' | 'scanning' | 'done' | 'stopped' | 'partial_error' | 'error'>('idle')
 const searched = ref(0)
@@ -264,7 +265,7 @@ function reset() {
   preview.value = undefined
   error.value = ''
   notice.value = ''
-  busy.value = false
+  busy.value = false; initialLoading.value=false
   scanState.value = 'idle'
   searched.value = 0
   sort.value = 'default'
@@ -294,21 +295,23 @@ async function open() {
   const at = snapshot()
   if (!at.valid()) { dialog.value?.close(); return }
   if (!dialog.value?.open) dialog.value?.showModal()
-  busy.value = true
+  busy.value = true; initialLoading.value=true
   try {
-    const [list, progress] = await Promise.all([api.mappings(at.book, at.signal), api.progress(at.book, at.signal)])
+    const readController=new AbortController(), readSignal=AbortSignal.any([at.signal,readController.signal])
+    const pending=Promise.all([api.mappings(at.book,readSignal),api.progress(at.book,readSignal)])
+    const [list,progress]=await withDeadline(signal=>{signal.addEventListener('abort',()=>readController.abort(signal.reason),{once:true});return pending})
     if (!at.valid()) return
     mappings.value = list
     version.value = progress.version
     const sourceId = props.activeSource
     if (sourceId && !activeMapping.value?.source_name) {
-      const source = await api.source(sourceId, at.signal).catch(() => undefined)
+      const source = await withDeadline(signal=>api.source(sourceId,AbortSignal.any([at.signal,signal]))).catch(()=>undefined)
       if (at.valid() && sourceId === props.activeSource) activeDetails.value = source
     }
   } catch (e) {
     if (at.valid()) error.value = errorText(e)
   } finally {
-    if (at.valid()) busy.value = false
+    if (at.valid()) {busy.value=false;initialLoading.value=false}
   }
 }
 
@@ -481,13 +484,13 @@ defineExpose({ open })
 </script>
 
 <template>
-  <dialog ref="dialog" class="switch-dialog" aria-labelledby="switch-title" @cancel="busy ? $event.preventDefault() : close()" @close="!dialog?.open && reset()">
+  <dialog ref="dialog" class="switch-dialog" aria-labelledby="switch-title" @cancel="busy && !initialLoading ? $event.preventDefault() : close()" @close="!dialog?.open && reset()">
     <header>
       <h2 id="switch-title">切换书源</h2>
       <div class="header-actions">
         <button v-if="refreshing" type="button" @click="stopScan">停止</button>
         <button v-else-if="bookName" type="button" :disabled="busy" @click="refreshSources">刷新书源</button>
-        <button type="button" autofocus :disabled="busy" @click="close">关闭</button>
+        <button type="button" autofocus :disabled="busy && !initialLoading" @click="close">关闭</button>
       </div>
     </header>
     <p class="current-source">当前源：{{ currentName }}</p>

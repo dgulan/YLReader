@@ -16,7 +16,9 @@ export function chapterPercent(index: number, total: number): number {
   if (!Number.isFinite(index) || !Number.isFinite(total) || total <= 0) return 0
   return Math.max(0, Math.min(100, Math.round(((index + 1) / total) * 100)))
 }
-export function cacheRange(index: number, total: number, count: number | 'all'): { from_chapter: number; to_chapter: number } {
+export function cacheRange(index: number, total: number, count: number | 'all', order: readonly number[] = []): { from_chapter: number; to_chapter: number } {
+  const at = order.indexOf(index)
+  if(at >= 0) return {from_chapter:index,to_chapter:order[count==='all' ? order.length-1 : Math.min(order.length-1,at+count-1)]!}
   const last = Math.max(0, total - 1), from = Math.max(0, Math.min(index, last))
   return { from_chapter: from, to_chapter: count === 'all' ? last : Math.min(last, from + count - 1) }
 }

@@ -81,14 +81,16 @@ function relevance(result: BookGroup, keyword: string): number {
   }, 0)
 }
 
+export const uniqueSourceCount=(item:BookGroup)=>new Set(item.variants.map(v=>v.book.source_id)).size
+
 export function sortSearchResults(items: readonly BookGroup[], keyword: string, sort: SearchResultSort): BookGroup[] {
   if (sort === 'arrival') return [...items]
   const term = normalized(keyword)
   return items.map((item, index) => ({ item, index, score: sort === 'relevance' ? relevance(item, term) : 0 }))
-    .sort((a, b) => b.score - a.score || b.item.variants.length - a.item.variants.length || a.index - b.index)
+    .sort((a, b) => b.score - a.score || uniqueSourceCount(b.item) - uniqueSourceCount(a.item) || a.index - b.index)
     .map(({ item }) => item)
 }
 
 export function filterMultiSource(items: readonly BookGroup[], onlyMulti: boolean): BookGroup[] {
-  return items.filter(item => !onlyMulti || item.variants.length >= 2)
+  return items.filter(item => !onlyMulti || uniqueSourceCount(item) >= 2)
 }

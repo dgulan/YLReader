@@ -152,3 +152,12 @@ it.each(['fetch', 'body'])('FM-5 times out stalled me %s and permits a new resto
     expect(s.snapshot().user?.id).toBe(bob.id)
   } finally { late?.(mode === 'fetch' ? body(alice) : alice); vi.useRealTimers() }
 })
+
+it('P2-8 login deadline covers a stalled JSON body and releases serialized login queue',async()=>{
+ vi.useFakeTimers();let finish!:(v:unknown)=>void
+ const stalled=body(alice);vi.spyOn(stalled,'json').mockReturnValue(new Promise(resolve=>{finish=resolve}))
+ const f=vi.fn<typeof fetch>().mockResolvedValueOnce(stalled).mockResolvedValueOnce(body(bob))
+ const s=new BrowserSessionV2(f), first=s.login('alice','x').catch(e=>e)
+ try {await vi.advanceTimersByTimeAsync(15000);expect(f.mock.calls[0]![1]!.signal!.aborted).toBe(true);expect(await first).toMatchObject({name:'RequestDeadlineError'});expect((await s.login('bob','x')).id).toBe(bob.id)}
+ finally{finish?.(alice);await first;vi.useRealTimers()}
+})

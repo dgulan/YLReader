@@ -6,7 +6,8 @@ export function preserveSourceUpdate(data: Model<'SourceUpdate'>, raw: { rules?:
   sourceRawUpdates.set(data, raw)
   return data
 }
-function sourceUpdateBody(data: Model<'SourceUpdate'>): RequestInit {
+export function preserveSourceCreate(data:Model<'SourceCreate'>,raw:{rules:string;header:string}){sourceRawUpdates.set(data,raw);return data}
+function sourceUpdateBody(data: Model<'SourceUpdate'>|Model<'SourceCreate'>): RequestInit {
   const raw = sourceRawUpdates.get(data)
   if (!raw) return jsonBody(data)
   const metadata = JSON.stringify({ ...data, rules: undefined, header: undefined })
@@ -36,7 +37,7 @@ export const api = {
   deleteBook: (bookId: string) => request<void>(`/books/${id(bookId)}`, { method: 'DELETE' }),
   importBook: (file: File) => request<Model<'BookImportResult'>>(`/books/import?filename=${id(file.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file }),
   source: (sourceId: string, signal?: AbortSignal) => requestJsonDocument<Model<'Source'>>(`/sources/${id(sourceId)}`, { signal }),
-  createSource: (data: Model<'SourceCreate'>) => request<Model<'Source'>>('/sources', { method: 'POST', ...jsonBody(data) }),
+  createSource: (data: Model<'SourceCreate'>) => request<Model<'Source'>>('/sources', { method: 'POST', ...sourceUpdateBody(data) }),
   exportSources: (ids?: string[]) => requestJsonDocument<Model<'Source'>[]>(`/sources/export${ids?.length ? `?ids=${ids.map(id).join(',')}` : ''}`),
   updateSource: (sourceId: string, data: Model<'SourceUpdate'>) => request<Model<'Source'>>(`/sources/${id(sourceId)}`, { method: 'PUT', ...sourceUpdateBody(data) }),
   deleteSource: (sourceId: string) => request<void>(`/sources/${id(sourceId)}`, { method: 'DELETE' }),

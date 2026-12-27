@@ -1,4 +1,6 @@
 import 'fake-indexeddb/auto'
+import {db,bookKey} from '@/db/chapters'
+import 'fake-indexeddb/auto'
 import { createApp, effectScope, h, nextTick, ref, type App, type VNode } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
@@ -321,4 +323,12 @@ it('W27 0306 bookmark panel keeps jump and discards old account draft', async ()
   expect.soft(host.querySelector('dialog')?.open).toBe(false)
   expect.soft(host.querySelector('textarea')).toBeNull()
   expect(host.textContent).not.toContain('visible')
+})
+
+it('P2-18 clears confirmed deleted book cache even after view unmount',async()=>{
+ const id='delete-after-unmount-216',key=bookKey('owner-a',id);await db.books.put({key,owner:'owner-a',book:book(id),toc:{book_id:id,source_id:'src',total:0,items:[]}})
+ vi.spyOn(api,'books').mockResolvedValue(page(1,1,[id]));const held=pending<void>(),remove=vi.spyOn(api,'deleteBook').mockReturnValue(held.promise)
+ vi.mocked(ElMessageBox.confirm).mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>);await mountShelf();await vi.waitFor(()=>expect(visibleBooks()).toEqual([id]))
+ ;[...host.querySelectorAll<HTMLButtonElement>('.book-menu button')].find(x=>x.textContent==='删除书籍')!.click();await vi.waitFor(()=>expect(remove).toHaveBeenCalledTimes(1));app!.unmount();app=undefined;held.resolve()
+ try{await vi.waitFor(async()=>expect(await db.books.get(key)).toBeUndefined())}finally{await db.books.delete(key)}
 })
