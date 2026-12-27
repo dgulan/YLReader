@@ -36,3 +36,15 @@ export function detectTapZoneAction(
   if (!Number.isFinite(ratio) || ratio < 0 || ratio > 1) return 'toggle-toolbar'
   return ratio < 0.3 ? 'prev-page' : ratio >= 0.7 ? 'next-page' : 'toggle-toolbar'
 }
+
+// Tab navigation tolerates shorter, slightly curved thumb gestures. Reader
+// chapter navigation deliberately retains its stricter independent contract.
+export function detectTabSwipe(start: TouchPoint | null, end: TouchPoint, hasSelection = false): SwipeDirection {
+  if (!start || hasSelection) return null
+  const dt = end.time - start.time
+  if (dt <= 0 || dt > 800) return null
+  const dx = end.x - start.x
+  const dy = end.y - start.y
+  if (Math.abs(dx) < 40 || Math.abs(dy) > 72 || Math.abs(dx) < Math.abs(dy) * 1.15) return null
+  return dx < 0 ? 'next' : 'prev'
+}

@@ -35,3 +35,24 @@ describe('detectTapZoneAction', () => {
     }
   })
 })
+
+describe('detectTabSwipe (shelf tab gesture only)', () => {
+  it('accepts a light horizontal swipe and a thumb arc without changing reader gestures', async () => {
+    const { detectTabSwipe } = await import('./touchNavigation')
+    const start = { x: 210, y: 310, time: 100 }
+    expect(detectTabSwipe(start, { x: 170, y: 310, time: 900 })).toBe('next')
+    expect(detectTabSwipe(start, { x: 293, y: 382, time: 450 })).toBe('prev')
+    expect(detectHorizontalSwipe(start, { x: 170, y: 310, time: 500 })).toBeNull()
+  })
+  it('rejects vertical, slow, tiny, selected and invalid-duration gestures', async () => {
+    const { detectTabSwipe } = await import('./touchNavigation')
+    const start = { x: 210, y: 310, time: 100 }
+    for (const end of [
+      { x: 160, y: 370, time: 300 }, { x: 125, y: 383, time: 300 },
+      { x: 120, y: 310, time: 901 }, { x: 171, y: 310, time: 300 },
+      { x: 100, y: 310, time: 100 },
+    ]) expect(detectTabSwipe(start, end)).toBeNull()
+    expect(detectTabSwipe(start, { x: 100, y: 310, time: 300 }, true)).toBeNull()
+    expect(detectTabSwipe(null, { x: 100, y: 310, time: 300 })).toBeNull()
+  })
+})

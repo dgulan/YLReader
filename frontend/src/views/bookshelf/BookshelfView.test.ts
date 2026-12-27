@@ -397,3 +397,38 @@ it('A10 rejects 70 MiB TXT before upload and allows 70 MiB EPUB', async () => {
   await vi.waitFor(() => expect(host.querySelector('[title*="64 MiB"]')).not.toBeNull())
   expect(upload.mock.calls.map(c=>c[0].name)).toEqual(['large.epub'])
 })
+
+function dispatchShelfTouch(target: Element, type: 'touchstart' | 'touchend', x: number, y: number) {
+  const event = new Event(type, { bubbles: true })
+  Object.defineProperty(event, type === 'touchstart' ? 'touches' : 'changedTouches', {
+    value: [{ clientX: x, clientY: y }],
+  })
+  target.dispatchEvent(event)
+}
+it('switches the actual shelf tab on a light thumb swipe from the library', async () => {
+  importOwner()
+  vi.spyOn(api, 'books').mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+  const sources = vi.spyOn(api, 'sources').mockResolvedValue({ items: [], total: 0, page: 1, page_size: 100 })
+  await mount()
+  let now = 1000
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const main = host.querySelector('main.library')!
+  dispatchShelfTouch(main, 'touchstart', 220, 300)
+  now += 400
+  dispatchShelfTouch(main, 'touchend', 170, 335)
+  await vi.waitFor(() => expect(sources).toHaveBeenCalledTimes(1))
+})
+it('does not switch tabs when a strong swipe starts inside an editable input', async () => {
+  importOwner()
+  vi.spyOn(api, 'books').mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+  const sources = vi.spyOn(api, 'sources').mockResolvedValue({ items: [], total: 0, page: 1, page_size: 100 })
+  await mount()
+  let now = 1000
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  const input = host.querySelector('input[aria-label="筛选书架"]')!
+  dispatchShelfTouch(input, 'touchstart', 240, 300)
+  now += 300
+  dispatchShelfTouch(input, 'touchend', 120, 305)
+  await nextTick(); await nextTick()
+  expect(sources).not.toHaveBeenCalled()
+})
