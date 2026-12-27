@@ -30,7 +30,7 @@ async function setup(opts: {
   initial: Model<'Progress'>; indices?: number[]; reportedTotal?: number; adjusted?: Model<'Progress'>;
   draft?: { index: number; offset: number; base: Model<'Progress'> }; bookmark?: number;
   extras?: Model<'Chapter'>[]; tocOffline?: boolean; failIndex?: number; hold?: Promise<void>;
-  bookType?: 'online' | 'local'; overridden?: boolean;
+  bookType?: 'online' | 'local'; overridden?: boolean; chapterTitle?: string;
 }) {
   for (const name of ['showModal', 'close'] as const) if (!HTMLDialogElement.prototype[name]) Object.defineProperty(HTMLDialogElement.prototype, name, {
     configurable: true, value(this: HTMLDialogElement) { this.open = name === 'showModal' },
@@ -58,7 +58,9 @@ async function setup(opts: {
   const content = vi.spyOn(api, 'content').mockImplementation(async (requestedBook, requested) => {
     if (opts.hold && requestedBook === bookId && requested === 10) await opts.hold
     if (opts.failIndex === requested || !rows.some(c => c.chapter_index === requested)) throw new Error('夹具：没有正文')
-    return { chapter: { ...row(requested), is_overridden: Boolean(opts.overridden) }, source_id: source, content: '当前是有足够码点校验偏移的合成正文第 ' + requested + ' 章。', cached: false, word_count: 40, is_overridden: Boolean(opts.overridden) }
+    const chapter = { ...row(requested), is_overridden: Boolean(opts.overridden) }
+    if (opts.chapterTitle) chapter.title = opts.chapterTitle
+    return { chapter, source_id: source, content: '当前是有足够码点校验偏移的合成正文第 ' + requested + ' 章。', cached: false, word_count: 40, is_overridden: Boolean(opts.overridden) }
   })
   const save = vi.spyOn(api, 'saveProgress').mockImplementation(async (_book, data, version) =>
     pos(data.chapter_index, data.char_offset ?? 0, version + 1, data.chapter_ratio ?? 0))
@@ -86,6 +88,16 @@ beforeEach(async () => {
   await records.clear()
 })
 afterEach(() => { close(); setSession(null); localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+it.each([
+  ['第一章 风起', '正文 · 40 字'],
+  ['第 1 章 风起', '正文 · 40 字'],
+  ['风起', '正文 · 第 1 章 · 40 字'],
+])('keeps the original title and shows the chapter number once for %s', async (chapterTitle, details) => {
+  await setup({ initial: pos(0, 0, 3), chapterTitle })
+  await vi.waitFor(() => expect(visibleTitle()).toBe(chapterTitle))
+  expect(host!.querySelector('.reader-kicker')?.textContent).toBe(details)
+})
 
 it('applies the locally saved 书卷 palette through ReaderView without syncing a new server enum', async () => {
   const initial = pos(0, 0, 3); const run = await setup({ initial })
