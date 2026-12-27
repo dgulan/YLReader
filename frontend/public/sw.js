@@ -5,7 +5,7 @@ const INDEX_SHA256 = '__YLREADER_SW_INDEX_SHA256__'
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION
 const injected = '__YLREADER_PRECACHE_ASSETS__'
 const STATIC_ASSETS = Array.isArray(injected) ? injected : []
-const PINNED = new Set(['/manifest.webmanifest', '/icon.svg', ...STATIC_ASSETS])
+const PINNED = new Set(['/manifest.webmanifest', '/icon.svg', '/apple-touch-icon.png', ...STATIC_ASSETS])
 const APP_ROUTE = /^(?:\/(?:login|bookshelf|admin|settings(?:\/(?:accounts|sessions|replace-rules))?)\/?|\/(?:reader\/[^/.]+|books\/[^/.]+\/(?:cache|edit)|admin\/sources\/[^/.]+)\/?|\/)$/
 
 function isCacheableResponse(response, url) {

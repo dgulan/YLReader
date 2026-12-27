@@ -29,7 +29,7 @@ function appShellServiceWorkerPlugin(): Plugin {
       const index = await readFile(path.join(outDir, 'index.html'))
       const indexHash = createHash('sha256').update(index).digest('hex')
       hash.update(indexHash)
-      for (const name of ['manifest.webmanifest', 'icon.svg']) {
+      for (const name of ['manifest.webmanifest', 'icon.svg', 'apple-touch-icon.png']) {
         hash.update(await readFile(path.join(outDir, name)))
       }
       hash.update(assets.join('\n'))

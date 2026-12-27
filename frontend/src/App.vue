@@ -4,8 +4,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { useUser } from '@/stores/user'
 import { useReaderConfig } from '@/stores/readerConfig'
 import { restoreSession } from '@/api/client'
+import { resolveThemeColor, syncDocumentThemeColor } from '@/utils/themeColor'
 const route = useRoute(), router = useRouter(), user = useUser()
 const readerConfig = useReaderConfig()
+watch([() => route.name, () => readerConfig.theme], ([name, theme]) => syncDocumentThemeColor(resolveThemeColor(name, theme)), { immediate: true })
 watch(() => user.user?.id, id => { if (id) void readerConfig.initialize(id) }, { immediate: true })
 const isLoginRoute = computed(() => route.name === 'login' || route.path === '/login')
 const shell = computed(() => user.signedIn && route.name !== 'reader' && !isLoginRoute.value)

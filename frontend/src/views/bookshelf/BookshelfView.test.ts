@@ -432,3 +432,37 @@ it('does not switch tabs when a strong swipe starts inside an editable input', a
   await nextTick(); await nextTick()
   expect(sources).not.toHaveBeenCalled()
 })
+
+it('exposes current-page organization, pins a book and checks updates without selecting local books', async () => {
+  importOwner('suite-shelf')
+  const first={id:'first',name:'Zulu',author:'',book_type:'online',status:'unknown',total_chapters:3,version:1,created_at:'',updated_at:''} as Model<'Book'>
+  const second={...first,id:'second',name:'Alpha',book_type:'local'} as Model<'Book'>
+  const list=vi.spyOn(api,'books').mockResolvedValue({items:[first,second],total:2,page:1,page_size:20})
+  const chapters=vi.spyOn(api,'chapters').mockResolvedValue({book_id:'first',source_id:'source',total:5,items:[]})
+  await mount();await vi.waitFor(()=>expect(host.querySelectorAll('.book-card')).toHaveLength(2))
+  const sort=host.querySelector<HTMLSelectElement>('[aria-label="书架排序"]')
+  expect(sort).not.toBeNull();sort!.value='title';sort!.dispatchEvent(new Event('change',{bubbles:true}));await nextTick()
+  expect(host.querySelector('.book-card h2')?.textContent).toBe('Alpha')
+  const card=host.querySelectorAll('.book-card')[1]!
+  const pin=[...card.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='置顶书架')!
+  pin.click();await nextTick();expect(host.querySelector('.book-card h2')?.textContent).toBe('Zulu')
+  list.mockResolvedValue({items:[{...first,total_chapters:5},second],total:2,page:1,page_size:20})
+  ;[...host.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='检查更新')!.click()
+  await vi.waitFor(()=>expect(host.querySelector('.book-update-badge')?.textContent).toBe('+2'))
+  expect(chapters).toHaveBeenCalledTimes(1);expect(chapters.mock.calls[0]?.slice(0,3)).toEqual(['first',true,undefined])
+})
+
+it('stops an in-flight shelf check and discards a late chapter response',async()=>{
+  importOwner('suite-stop')
+  const book={id:'stop',name:'Stop fixture',author:'',book_type:'online',status:'unknown',total_chapters:3,version:1,created_at:'',updated_at:''} as Model<'Book'>
+  const list=vi.spyOn(api,'books').mockResolvedValue({items:[book],total:1,page:1,page_size:20})
+  let finish!:(v:Model<'ChapterList'>)=>void
+  const chapters=vi.spyOn(api,'chapters').mockReturnValue(new Promise(ok=>{finish=ok}))
+  await mount();await vi.waitFor(()=>expect(host.querySelector('.book-card')).not.toBeNull())
+  const action=()=>[...host.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='检查更新')
+  action()!.click();await vi.waitFor(()=>expect(chapters).toHaveBeenCalledTimes(1))
+  ;[...host.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='停止检查')!.click()
+  expect(chapters.mock.calls[0]?.[3]?.aborted).toBe(true)
+  finish({book_id:'stop',source_id:'source',total:20,items:[]});await nextTick();await nextTick()
+  expect(list).toHaveBeenCalledTimes(1);expect(host.querySelector('.book-update-badge')).toBeNull()
+})

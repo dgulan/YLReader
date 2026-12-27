@@ -167,9 +167,9 @@ onMounted(()=>{if(admin.value)void load()})
 .account-form label:not(.show-password) { display: grid; gap: 4px; }
 
 .account-form input:not([type=checkbox]) { min-width: 0; width: 100%; }
-.accounts-page button { white-space: normal; min-height: var(--settings-control); max-width: 100%; padding: 6px 12px; border: 1px solid #d6dcd3; border-radius: 6px; background: #edf1ec; color: #24382f; cursor: pointer; }
-.account-form input:not([type=checkbox]) { min-height: var(--settings-control); border: 1px solid #d6dcd3; border-radius: 6px; padding: 6px 10px; background: #fff; color: #24382f; }
-.account-form > button { background: #315d4d; border-color: #315d4d; color: white; }
+.accounts-page button { white-space: normal; min-height: var(--settings-control); max-width: 100%; padding: 6px 12px; border: 1px solid var(--btn-border); border-radius: var(--radius-control); background: var(--btn-bg); color: var(--btn-ink); box-shadow: var(--btn-shadow); cursor: pointer; }
+.account-form input:not([type=checkbox]) { min-height: var(--settings-control); border: 1px solid var(--btn-border); border-radius: var(--radius-control); padding: 6px 10px; background: var(--btn-bg); color: var(--btn-ink); }
+.account-form > button { background: var(--accent); border-color: var(--accent); color: white; }
 .account-list button { color: #a44233; }
 .accounts-page button:disabled { opacity: .45; cursor: default; }
 .accounts-page :is(button,input,a):focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }

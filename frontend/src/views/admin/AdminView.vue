@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router'
 import { api } from '@/api/reader'
 import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import { useSourceImport } from './sourceImport'
+import { healthTargetIds, classifySourceHealth, failedHealthIds, type SourceHealthRow } from './sourceHealthCheck'
 import {
   buildSourceCreate, deleteSelectedSources, exportSourcesBundle, sourcePageGroups,
   sourceFailureCount, filterSourcePage, enabledFailedSourceIds,
@@ -67,6 +68,70 @@ let disposed = false
 let sessionGeneration = 0
 let loadedSessionGen = -1
 let activeDeleteGen = 0, activeUpdateGen = 0
+const healthOpen=ref(false), healthKeyword=ref('斗破'), healthRunning=ref(false), healthConfirming=ref(false)
+const healthRows=ref<SourceHealthRow[]>([]), healthNotice=ref(''), healthSearched=ref(0), healthTotal=ref(0), healthMatched=ref(0)
+const healthBusy=computed(()=>healthRunning.value||healthConfirming.value)
+const healthTargets=computed(()=>healthTargetIds(sources.value?.items??[]))
+const healthStartBlocked=computed(()=>healthBusy.value||selecting.value||deleting.value||batchUpdating.value||loading.value||togglingAny.value||busy.value||creating.value||exporting.value||!healthTargets.value.length)
+let healthController: AbortController|undefined
+let healthVersions=new Map<string,number>()
+const healthById=computed(()=>new Map(healthRows.value.map(row=>[row.id,row])))
+const healthFailures=computed(()=>failedHealthIds(healthRows.value,sources.value?.items??[]).filter(id=>
+  sources.value?.items.some(row=>row.id===id&&row.version===healthVersions.get(id))))
+const healthCounts=computed(()=>({hit:healthRows.value.filter(r=>r.status==='hit').length,nohit:healthRows.value.filter(r=>r.status==='nohit').length,failed:healthRows.value.filter(r=>r.status==='failed').length}))
+const healthReasonCounts=computed(()=>{
+  const groups=new Map<string,number>()
+  for(const row of healthRows.value)if(row.status==='failed'){const reason=row.reason??'探测失败';groups.set(reason,(groups.get(reason)??0)+1)}
+  return [...groups].map(([reason,count])=>({reason,count}))
+})
+function resetHealth(message='') {
+  healthController?.abort();healthController=undefined;healthRunning.value=false
+  if(healthConfirming.value){healthConfirming.value=false;ElMessageBox.close?.()}
+  healthRows.value=[];healthVersions=new Map();healthNotice.value=message;healthSearched.value=0;healthTotal.value=0;healthMatched.value=0
+}
+async function startHealthCheck() {
+  const term=healthKeyword.value.trim(), owner=getSession()?.user.id
+  if(!owner||!term||term.length>100||disposed||loadedSessionGen!==sessionGeneration||healthStartBlocked.value)return
+  resetHealth()
+  const ids=[...healthTargets.value], controller=new AbortController(), startedGen=sessionGeneration,browserGen=getSessionGeneration(), initialPage=page.value, initialFilter=filter.value
+  healthVersions=new Map((sources.value?.items??[]).filter(s=>ids.includes(s.id)).map(s=>[s.id,s.version]))
+  healthController=controller;healthRunning.value=true;healthTotal.value=ids.length
+  const matched=new Set<string>()
+  const current=()=>!disposed&&healthController===controller&&!controller.signal.aborted&&sessionGeneration===startedGen&&
+    getSessionGeneration()===browserGen&&getSession()?.user.id===owner&&page.value===initialPage&&filter.value===initialFilter
+  try{
+    const result=await api.search(term,controller.signal,group=>{
+      if(current()&&ids.includes(group.source_id)&&group.items.length){matched.add(group.source_id);healthMatched.value=matched.size}
+    },count=>{if(current())healthSearched.value=Math.min(ids.length,Math.max(healthSearched.value,count))},ids)
+    if(!current())return
+    healthRows.value=classifySourceHealth(ids,result);healthSearched.value=ids.length;healthMatched.value=healthCounts.value.hit
+    healthNotice.value='体检完成。无命中不代表失效。'
+    await load()
+  }catch(e){if(current()){healthRows.value=[];healthNotice.value='体检未完整结束，未生成可禁用清单。'+errorText(e)}}
+  finally{if(healthController===controller){healthController=undefined;healthRunning.value=false}}
+}
+function selectHealthFailures(ids=healthFailures.value) {
+  if(healthBusy.value||loading.value||deleting.value||batchUpdating.value||togglingAny.value||disposed||!getSession()||loadedSessionGen!==sessionGeneration||!ids.length)return
+  // Reveal every confirmed current-page target before using the existing
+  // selection/update path (which deliberately works on visible rows only).
+  statusFilter.value='all';groupFilter.value='all';failureFilter.value='all';pageSort.value='default'
+  selecting.value=true;selected.value=[...ids]
+}
+async function disableHealthFailures() {
+  if(healthBusy.value||loading.value||deleting.value||batchUpdating.value||togglingAny.value||!healthFailures.value.length||!getSession()||loadedSessionGen!==sessionGeneration)return
+  const ids=[...healthFailures.value], owner=getSession()?.user.id,browserGen=getSessionGeneration(), startedGen=sessionGeneration, initialPage=page.value, initialFilter=filter.value
+  healthConfirming.value=true
+  try{
+    await ElMessageBox.confirm(`仅禁用本次报告失效且仍启用的 ${ids.length} 个书源？无命中书源不会禁用。`,'确认禁用失效源',{type:'warning',confirmButtonText:'确认禁用',cancelButtonText:'取消'})
+    if(!healthConfirming.value||disposed||sessionGeneration!==startedGen||getSession()?.user.id!==owner||getSessionGeneration()!==browserGen||page.value!==initialPage||filter.value!==initialFilter||loading.value||batchUpdating.value)return
+    const current=healthFailures.value
+    if(ids.length!==current.length||!ids.every(id=>current.includes(id))){healthNotice.value='书源状态已变化，请重新体检。';return}
+    healthConfirming.value=false
+    selectHealthFailures(ids)
+    await updateSelection(false)
+  }catch{ /* cancelled; no update */ }
+  finally{if(sessionGeneration===startedGen)healthConfirming.value=false}
+}
 function sessionFingerprint(session: ReturnType<typeof getSession>) {
   if (!session) return ''
   return session.user.id + ':' + getSessionGeneration()
@@ -78,6 +143,7 @@ function onSessionChanged() {
   if (nextFingerprint === activeSessionFingerprint) return
   activeSessionFingerprint = nextFingerprint
   sessionGeneration++
+  resetHealth();healthOpen.value=false;healthKeyword.value='斗破'
   loadVersion++
   activeDeleteGen++
   activeUpdateGen++
@@ -151,24 +217,24 @@ async function load(clearSelection = false) {
     if (!disposed && version === loadVersion && sessionGeneration === startedGen) loading.value = false
   }
 }
-function refreshList() { if (!batchUpdating.value) void load(true) }
+function refreshList() { if (!batchUpdating.value && !healthBusy.value) { resetHealth(); void load(true) } }
 function applyFilter() {
-  if (batchUpdating.value) return
-  selected.value = []
+  if (batchUpdating.value || healthBusy.value) return
+  resetHealth(); selected.value = []
   page.value = 1
   filter.value = filterText.value.trim()
   void load()
 }
-function changePage() { if (!batchUpdating.value) { selected.value = []; void load() } }
-function toggleSelection() { if (!batchUpdating.value) { selecting.value = !selecting.value; selected.value = [] } }
-function cancelSelection() { if (!batchUpdating.value) { selecting.value = false; selected.value = [] } }
+function changePage() { if (!batchUpdating.value && !healthBusy.value) { resetHealth(); selected.value = []; void load() } }
+function toggleSelection() { if (!batchUpdating.value && !healthBusy.value) { selecting.value = !selecting.value; selected.value = [] } }
+function cancelSelection() { if (!batchUpdating.value && !healthBusy.value) { selecting.value = false; selected.value = [] } }
 function setSelected(id: string, checked: boolean) {
-  if (batchUpdating.value || !selectable.value.some(source => source.id === id)) return
+  if (batchUpdating.value || healthBusy.value || !selectable.value.some(source => source.id === id)) return
   selected.value = checked ? [...new Set([...selected.value, id])] : selected.value.filter(value => value !== id)
 }
-function selectAll() { if (!batchUpdating.value) selected.value = allSelected.value ? [] : selectable.value.map(source => source.id) }
+function selectAll() { if (!batchUpdating.value && !healthBusy.value) selected.value = allSelected.value ? [] : selectable.value.map(source => source.id) }
 function selectFailedSources() {
-  if (disposed || !getSession() || loadedSessionGen !== sessionGeneration || loading.value ||
+  if (healthBusy.value || disposed || !getSession() || loadedSessionGen !== sessionGeneration || loading.value ||
       deleting.value || batchUpdating.value || togglingAny.value || !failedSelectionIds.value.length) return
   selecting.value = true
   selected.value = [...failedSelectionIds.value]
@@ -177,7 +243,7 @@ function domain(value: string) {
   try { return new URL(value).hostname } catch { return '' }
 }
 async function toggleSource(source: Model<'Source'>, enabled: boolean) {
-  if (source.book_source_type === 3 || toggling.has(source.id) || deleting.value || batchUpdating.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  if (healthBusy.value || source.book_source_type === 3 || toggling.has(source.id) || deleting.value || batchUpdating.value || loading.value || loadedSessionGen !== sessionGeneration) return
   const startedGen = sessionGeneration
   toggling.add(source.id)
   manageError.value = ''
@@ -194,7 +260,7 @@ async function toggleSource(source: Model<'Source'>, enabled: boolean) {
   }
 }
 async function deleteSelection() {
-  if (!selected.value.length || deleting.value || batchUpdating.value || togglingAny.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  if (healthBusy.value || !selected.value.length || deleting.value || batchUpdating.value || togglingAny.value || loading.value || loadedSessionGen !== sessionGeneration) return
   const startedSession = getSession()
   if (!startedSession) {
     bulkError.value = errorText(new ApiError(401, 'unauthorized', null))
@@ -249,7 +315,7 @@ async function deleteSelection() {
   }
 }
 async function updateSelection(target: boolean) {
-  if (!selected.value.length || deleting.value || batchUpdating.value || togglingAny.value || loading.value || loadedSessionGen !== sessionGeneration) return
+  if (healthBusy.value || !selected.value.length || deleting.value || batchUpdating.value || togglingAny.value || loading.value || loadedSessionGen !== sessionGeneration) return
   const owner = getSession()?.user.id
   if (!owner) return
   const startedGen = sessionGeneration, browserGen = getSessionGeneration(), myGen = ++activeUpdateGen
@@ -290,7 +356,7 @@ async function updateSelection(target: boolean) {
 }
 async function chooseFile(event: Event) { const input = event.target as HTMLInputElement, file = input.files?.[0]; input.value = ''; if (file) await readFile(file) }
 async function createOne() {
-  if (creating.value || disposed || !getSession()) return
+  if (healthBusy.value || creating.value || disposed || !getSession()) return
   const gen = sessionGeneration, browserGen = getSessionGeneration()
   const current = () => !disposed && gen === sessionGeneration && browserGen === getSessionGeneration()
   manageError.value = ''; manageNotice.value = ''
@@ -309,7 +375,7 @@ async function createOne() {
   finally { if (current()) creating.value = false }
 }
 async function exportAll() {
-  if (exporting.value || disposed || !getSession()) return
+  if (healthBusy.value || exporting.value || disposed || !getSession()) return
   const gen = sessionGeneration, browserGen = getSessionGeneration()
   const current = () => !disposed && gen === sessionGeneration && browserGen === getSessionGeneration()
   manageError.value = ''; manageNotice.value = ''; exporting.value = true
@@ -333,6 +399,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  resetHealth()
   closeImportConfirmation()
   sessionGeneration++
   loadVersion++
@@ -347,53 +414,72 @@ onBeforeUnmount(() => {
       <div class="section-heading source-list-heading">
         <h2>书源列表 <small class="muted">{{ sources?.total ?? 0 }} 个</small></h2>
         <div class="button-row source-tools">
-          <ElButton :disabled="deleting || batchUpdating" @click="toggleSelection">{{ selecting ? '退出多选' : '多选' }}</ElButton>
-          <ElButton :loading="exporting" @click="exportAll">导出 JSON</ElButton>
-          <ElButton :disabled="deleting || batchUpdating" @click="refreshList">刷新</ElButton>
+          <ElButton :disabled="healthBusy || deleting || batchUpdating" @click="toggleSelection">{{ selecting ? '退出多选' : '多选' }}</ElButton>
+          <ElButton :disabled="healthBusy" :loading="exporting" @click="exportAll">导出 JSON</ElButton>
+          <ElButton :disabled="healthBusy || deleting || batchUpdating" @click="refreshList">刷新</ElButton>
+          <ElButton :aria-expanded="healthOpen" aria-controls="source-health-panel" :disabled="healthBusy || selecting || deleting || batchUpdating || loading" @click="healthOpen=!healthOpen">健康体检</ElButton>
         </div>
       </div>
+      <section v-if="healthOpen" id="source-health-panel" class="source-health-panel" aria-label="书源健康体检">
+        <p class="muted">仅体检当前页 {{ healthTargets.length }} 个已启用非内置书源；无命中不代表失效。</p>
+        <div class="source-health-tools">
+          <label>探测关键词 <input v-model="healthKeyword" aria-label="体检关键词" maxlength="100" :disabled="healthBusy" /></label>
+          <ElButton v-if="healthRunning" @click="resetHealth('已停止体检，未生成可禁用清单。')">停止体检</ElButton>
+          <ElButton v-else :disabled="healthStartBlocked || !healthKeyword.trim()" @click="startHealthCheck">开始体检</ElButton>
+        </div>
+        <p v-if="healthRunning" role="status">已探测 {{ healthSearched }} / {{ healthTotal }} 个书源 · 命中 {{ healthMatched }} 个</p>
+        <p v-if="healthNotice" role="status">{{ healthNotice }}</p>
+        <template v-if="healthRows.length">
+          <p role="status">正常 {{ healthCounts.hit }} 个 · 无命中 {{ healthCounts.nohit }} 个 · 失效 {{ healthCounts.failed }} 个</p>
+          <ul v-if="healthReasonCounts.length"><li v-for="item in healthReasonCounts" :key="item.reason">{{ item.reason }}：{{ item.count }} 个</li></ul>
+          <div class="source-health-tools">
+            <ElButton :disabled="healthBusy || loading || deleting || batchUpdating || togglingAny || !healthFailures.length" @click="selectHealthFailures()">选中失效源（{{ healthFailures.length }} 个）</ElButton>
+            <ElButton type="danger" :disabled="healthBusy || loading || deleting || batchUpdating || togglingAny || !healthFailures.length" @click="disableHealthFailures">一键禁用失效源（{{ healthFailures.length }} 个）</ElButton>
+          </div>
+        </template>
+      </section>
       <form class="search-row source-filter" @submit.prevent="applyFilter">
-        <ElInput v-model="filterText" aria-label="筛选书源" placeholder="按书源名称或网址筛选" maxlength="100" clearable :disabled="deleting || batchUpdating" @clear="applyFilter" />
-        <ElButton native-type="submit" :loading="loading" :disabled="deleting || batchUpdating">筛选</ElButton>
+        <ElInput v-model="filterText" aria-label="筛选书源" placeholder="按书源名称或网址筛选" maxlength="100" clearable :disabled="healthBusy || deleting || batchUpdating" @clear="applyFilter" />
+        <ElButton native-type="submit" :loading="loading" :disabled="healthBusy || deleting || batchUpdating">筛选</ElButton>
       </form>
       <details class="source-filter-panel">
         <summary>{{ activePageFilters ? '筛选与排序（已启用 ' + activePageFilters + ' 项）' : '筛选与排序（当前页）' }}</summary>
         <p class="source-page-scope muted">以下筛选、排序及勾选仅作用于当前已加载页（每页最多 100 个）。</p>
         <div class="source-page-filters">
           <label class="source-status-filter">状态
-            <select v-model="statusFilter" aria-label="当前页书源状态" :disabled="deleting || batchUpdating || loading">
+            <select v-model="statusFilter" aria-label="当前页书源状态" :disabled="healthBusy || deleting || batchUpdating || loading">
               <option value="all">全部</option><option value="enabled">已启用</option><option value="disabled">已禁用</option>
             </select>
           </label>
           <label class="source-status-filter">分组
-            <select v-model="groupFilter" aria-label="当前页书源分组" :disabled="deleting || batchUpdating || loading">
+            <select v-model="groupFilter" aria-label="当前页书源分组" :disabled="healthBusy || deleting || batchUpdating || loading">
               <option value="all">全部分组</option>
               <option v-for="group in groupOptions" :key="group.value" :value="group.value">{{ group.label }}</option>
             </select>
           </label>
           <label class="source-status-filter">失败次数
-            <select v-model="failureFilter" aria-label="当前页失败筛选" :disabled="deleting || batchUpdating || loading">
+            <select v-model="failureFilter" aria-label="当前页失败筛选" :disabled="healthBusy || deleting || batchUpdating || loading">
               <option value="all">全部</option><option value="failing">仅失败</option><option value="repeated">多次失败（≥3）</option>
             </select>
           </label>
           <label class="source-status-filter">排序
-            <select v-model="pageSort" aria-label="当前页书源排序" :disabled="deleting || batchUpdating || loading">
+            <select v-model="pageSort" aria-label="当前页书源排序" :disabled="healthBusy || deleting || batchUpdating || loading">
               <option value="default">默认顺序</option><option value="failures_desc">失败最多</option><option value="weight_desc">权重最高</option>
             </select>
           </label>
           <div class="source-tools">
-            <ElButton :disabled="!failedSelectionIds.length || loading || togglingAny || deleting || batchUpdating" @click="selectFailedSources">选中本页失败源</ElButton>
+            <ElButton :disabled="healthBusy || !failedSelectionIds.length || loading || togglingAny || deleting || batchUpdating" @click="selectFailedSources">选中本页失败源</ElButton>
           </div>
         </div>
       </details>
       <div v-if="selecting" class="selection-bar">
         <p class="selection-summary muted" role="status">已选 {{ selected.length }} / 本页可选 {{ selectable.length }} 个（仅当前页）</p>
         <div class="button-row source-tools">
-          <ElButton :disabled="!selectable.length || loading || deleting || batchUpdating" @click="selectAll">{{ allSelected ? '取消全选' : '全选本页' }}</ElButton>
-          <ElButton :disabled="deleting || batchUpdating" @click="cancelSelection">取消选择</ElButton>
-          <ElButton :disabled="!selected.length || loading || togglingAny || deleting || batchUpdating" @click="updateSelection(true)">批量启用</ElButton>
-          <ElButton :disabled="!selected.length || loading || togglingAny || deleting || batchUpdating" @click="updateSelection(false)">批量禁用</ElButton>
-          <ElButton type="danger" :disabled="!selected.length || loading || togglingAny || deleting || batchUpdating" :loading="deleting" @click="deleteSelection">删除所选 ({{ selected.length }})</ElButton>
+          <ElButton :disabled="healthBusy || !selectable.length || loading || deleting || batchUpdating" @click="selectAll">{{ allSelected ? '取消全选' : '全选本页' }}</ElButton>
+          <ElButton :disabled="healthBusy || deleting || batchUpdating" @click="cancelSelection">取消选择</ElButton>
+          <ElButton :disabled="healthBusy || !selected.length || loading || togglingAny || deleting || batchUpdating" @click="updateSelection(true)">批量启用</ElButton>
+          <ElButton :disabled="healthBusy || !selected.length || loading || togglingAny || deleting || batchUpdating" @click="updateSelection(false)">批量禁用</ElButton>
+          <ElButton type="danger" :disabled="healthBusy || !selected.length || loading || togglingAny || deleting || batchUpdating" :loading="deleting" @click="deleteSelection">删除所选 ({{ selected.length }})</ElButton>
         </div>
       </div>
       <p v-if="!loading && !visibleSources.length" class="muted">没有匹配的书源。</p>
@@ -403,28 +489,29 @@ onBeforeUnmount(() => {
       <ul class="source-list" aria-label="书源列表" :aria-busy="loading || batchUpdating">
         <li v-for="source in visibleSources" :key="source.id" class="source-row">
           <div class="source-main">
-            <ElCheckbox v-if="selecting" class="source-check" :model-value="selected.includes(source.id)" @change="setSelected(source.id, $event === true)" :aria-label="'选择 ' + source.book_source_name" :disabled="source.book_source_type === 3 || loading || deleting || batchUpdating" />
+            <ElCheckbox v-if="selecting" class="source-check" :model-value="selected.includes(source.id)" @change="setSelected(source.id, $event === true)" :aria-label="'选择 ' + source.book_source_name" :disabled="healthBusy || source.book_source_type === 3 || loading || deleting || batchUpdating" />
             <div class="source-copy">
               <div class="source-headline">
                 <strong class="source-name" :title="source.book_source_name">{{ source.book_source_name }}</strong>
                 <span class="source-status" :class="{ enabled: source.enabled && source.book_source_type !== 3, builtin: source.book_source_type === 3 }">{{ sourceStatusLabel(source) }}</span>
+                <span v-if="healthById.has(source.id)" class="source-health-status" :class="healthById.get(source.id)?.status">{{ healthById.get(source.id)?.status==='hit'?'正常':healthById.get(source.id)?.status==='nohit'?'无命中':healthById.get(source.id)?.reason }}</span>
                 <span v-if="sourceFailureCount(source) > 0" class="source-failures">失败 {{ sourceFailureCount(source) }} 次</span>
               </div>
               <small class="source-meta" :title="source.book_source_url">{{ [domain(source.book_source_url), source.book_source_group].filter(Boolean).join(' · ') || '未分组' }}</small>
             </div>
           </div>
           <div class="source-actions">
-            <ElSwitch :model-value="source.enabled" :aria-label="'启用 ' + source.book_source_name" :loading="isToggling(source.id)" :disabled="source.book_source_type === 3 || deleting || batchUpdating" @change="toggleSource(source, $event === true)" />
-            <ElButton size="small" :disabled="source.book_source_type === 3 || deleting || batchUpdating" @click="editSource(source.id)">编辑</ElButton>
+            <ElSwitch :model-value="source.enabled" :aria-label="'启用 ' + source.book_source_name" :loading="isToggling(source.id)" :disabled="healthBusy || source.book_source_type === 3 || deleting || batchUpdating" @change="toggleSource(source, $event === true)" />
+            <ElButton size="small" :disabled="healthBusy || source.book_source_type === 3 || deleting || batchUpdating" @click="editSource(source.id)">编辑</ElButton>
           </div>
         </li>
       </ul>
-      <ElPagination v-if="sources && sources.total > 100" v-model:current-page="page" :disabled="deleting || batchUpdating" :page-size="100" :total="sources.total" layout="prev, pager, next" @current-change="changePage" />
+      <ElPagination v-if="sources && sources.total > 100" v-model:current-page="page" :disabled="healthBusy || deleting || batchUpdating" :page-size="100" :total="sources.total" layout="prev, pager, next" @current-change="changePage" />
     </section>
-    <section class="surface"><div class="section-heading"><h2>导入书源</h2><ElButton :aria-expanded="showImport" aria-controls="source-import-body" :disabled="busy" @click="showImport = !showImport">{{ showImport ? '收起导入' : '展开导入' }}</ElButton></div>
-      <div id="source-import-body" v-show="showImport"><label class="file-button secondary">选择 JSON 文件<input aria-label="选择书源文件" type="file" accept=".json,application/json" :disabled="busy" @change="chooseFile"></label>
-      <div class="search-row"><ElInput v-model="sourceUrl" :disabled="busy" aria-label="在线书源网址" placeholder="粘贴在线书源网址（http/https），直接抓取导入" clearable /><ElButton :disabled="!canPreviewUrl" :loading="busy" @click="importUrl(true)">网址预检</ElButton><ElButton type="primary" :disabled="!canCommitUrl" :loading="busy" @click="importUrl(false)">导入在线书源</ElButton></div>
-      <p v-if="fileLabel" role="status">已加载文件：{{ fileLabel }}，可预检后导入。</p><ElInput v-model="text" :disabled="busy" type="textarea" :rows="5" aria-label="书源 JSON" placeholder="粘贴 Legado 书源 JSON 数组或选择文件" /><div class="button-row"><ElButton :disabled="!canPreview" :loading="busy" @click="importText(true)">预检</ElButton><ElButton type="primary" :disabled="!canCommitText" @click="importText(false)">确认导入</ElButton></div>
+    <section class="surface"><div class="section-heading"><h2>导入书源</h2><ElButton :aria-expanded="showImport" aria-controls="source-import-body" :disabled="healthBusy || busy" @click="showImport = !showImport">{{ showImport ? '收起导入' : '展开导入' }}</ElButton></div>
+      <div id="source-import-body" v-show="showImport"><label class="file-button secondary">选择 JSON 文件<input aria-label="选择书源文件" type="file" accept=".json,application/json" :disabled="healthBusy || busy" @change="chooseFile"></label>
+      <div class="search-row"><ElInput v-model="sourceUrl" :disabled="healthBusy || busy" aria-label="在线书源网址" placeholder="粘贴在线书源网址（http/https），直接抓取导入" clearable /><ElButton :disabled="healthBusy || !canPreviewUrl" :loading="busy" @click="importUrl(true)">网址预检</ElButton><ElButton type="primary" :disabled="healthBusy || !canCommitUrl" :loading="busy" @click="importUrl(false)">导入在线书源</ElButton></div>
+      <p v-if="fileLabel" role="status">已加载文件：{{ fileLabel }}，可预检后导入。</p><ElInput v-model="text" :disabled="healthBusy || busy" type="textarea" :rows="5" aria-label="书源 JSON" placeholder="粘贴 Legado 书源 JSON 数组或选择文件" /><div class="button-row"><ElButton :disabled="healthBusy || !canPreview" :loading="busy" @click="importText(true)">预检</ElButton><ElButton type="primary" :disabled="healthBusy || !canCommitText" @click="importText(false)">确认导入</ElButton></div>
       <p v-if="dryRun" role="status">预检：可导入 {{ dryRun.imported }}，跳过 {{ dryRun.skipped }}，失败 {{ dryRun.failed.length }}。确认后才会保存。</p>
       <p v-if="result" role="status">已导入 {{ result.imported }}，跳过 {{ result.skipped }}，失败 {{ result.failed.length }}。</p>
       <p v-if="result && (result.overwritten_count ?? result.updated) > 0" class="muted">覆盖更新 {{ result.overwritten_count ?? result.updated }} 条。</p>
@@ -449,9 +536,9 @@ onBeforeUnmount(() => {
 <style scoped>
 :deep(.el-alert) { margin-bottom: 16px; }
 .source-filter { margin: 12px 0; }
-.source-filter :deep(.el-input__wrapper) { border-radius: 999px; }
+.source-filter :deep(.el-input__wrapper) { border-radius: var(--radius-control); }
 .source-filter :deep(.el-input__inner) { font-size: 16px; }
-.selection-bar { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin: 8px 0 12px; border: 1px solid #d6dcd3; border-radius: 8px; background: #f4f6f2; }
+.selection-bar { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; margin: 8px 0 12px; border: 1px solid var(--paper-border); border-radius: var(--radius-control); background: var(--paper-surface); }
 .selection-summary { margin: 0; font-size: 13px; }
 .source-tools { gap: 8px; margin: 6px 0; }
 .source-tools :deep(.el-button + .el-button) { margin-left: 0; }
@@ -481,7 +568,7 @@ onBeforeUnmount(() => {
 @media (max-width: 650px) {
   .admin-page { gap: 8px; }
   .source-list-heading { gap: 4px; }
-  .source-list-heading > .source-tools { flex-wrap: nowrap; gap: 6px; margin: 2px 0; }
+  .source-list-heading > .source-tools { flex-wrap: wrap; gap: 6px; margin: 2px 0; }
   .source-tools :deep(.el-button), .source-actions :deep(.el-button), .source-filter :deep(.el-button) {
     min-height: 44px; min-width: 44px; padding: 6px 10px; font-size: 13px;
   }
@@ -505,4 +592,13 @@ onBeforeUnmount(() => {
   .source-actions :deep(.el-switch) { min-height: 44px; }
 }
 
+ .source-health-panel { border:1px solid var(--paper-border); border-radius:var(--radius-control); background:var(--paper-surface); padding:10px; margin:8px 0; min-width:0; overflow-wrap:anywhere; }
+.source-health-panel p { margin:6px 0; font-size:13px; }
+.source-health-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.source-health-tools label { display:flex; flex-wrap:wrap; gap:6px; align-items:center; min-width:0; max-width:100%; }
+.source-health-tools input { min-width:0; width:10em; max-width:100%; min-height:var(--settings-control); border:1px solid var(--btn-border); border-radius:var(--radius-control); padding:6px; color:var(--ink-primary); background:var(--paper-surface); }
+.source-health-tools :deep(.el-button) { margin:0; }
+.source-health-status { border-radius:6px; font-size:11px; padding:2px 4px; color:#4b5a51; background:#edf1ec; }
+.source-health-status.hit { color:#23553b; background:#dcece0; }
+.source-health-status.failed { color:#8a3429; background:#fbe9e5; }
 </style>

@@ -44,3 +44,7 @@ describe('PWA app shell', () => {
     expect(register).toHaveBeenCalledWith('/sw.js', { scope: '/', updateViaCache: 'none' })
   })
 })
+
+it('pins the 180px Apple icon in the public static shell', () => {
+  expect(swSource).toContain("'/apple-touch-icon.png'")
+})

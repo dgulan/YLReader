@@ -52,7 +52,8 @@ async function reset() { try { await ElMessageBox.confirm('恢复默认主题和
 <style scoped>
 .el-select { width: min(100%,320px); }.appearance-preview { border: 1px solid #8884; border-radius: 8px; background: rgb(246, 241, 231); color: #423c30; line-height: 2; font-family: 'Noto Serif SC',SimSun,serif; }.appearance-preview[data-theme=day] { background: #fbfbf7; color: #303930; }.appearance-preview[data-theme=night] { background: #1d2422; color: #c6cfc7; }.appearance-preview[data-theme=green] { background: #dce8d8; color: #334831; }.appearance-preview[data-theme=scroll] { background: var(--reader-bg); color: var(--reader-ink); }.appearance-preview h2 { font-size: 26px; font-weight: 500; }
  .appearance-controls { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: start; }
-.security-link { display: inline-flex; align-items: center; justify-content: center; min-width: var(--settings-control); min-height: var(--settings-control); padding: 4px 10px; background: #edf1ec; color: #254638; border-radius: 6px; overflow-wrap: anywhere; }
+.security-link { display: inline-flex; align-items: center; justify-content: center; min-width: var(--settings-control); min-height: var(--settings-control); padding: 4px 10px; background: var(--btn-bg); color: var(--btn-ink); border: 1px solid var(--btn-border); border-radius: var(--radius-control); box-shadow: var(--btn-shadow); overflow-wrap: anywhere; }
+.security-link:hover { background: #e8eee6; }
 .security-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .account-security .button-row { margin-block-start: 8px; }
 .appearance-preview p { margin: 0; }

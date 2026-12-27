@@ -601,3 +601,44 @@ describe('SOURCE-UX-01 current-page groups and failure governance', () => {
     expect(buttonByText('选中本页失败源')!.disabled).toBe(true)
   })
 })
+
+it('health scan classifies no-hit safely, confirms and disables only the reported failed source',async()=>{
+  login('suite-health')
+  const items=[makeSource('hit'),makeSource('nohit'),makeSource('fail'),makeSource('off',{enabled:false}),makeSource('builtin',{book_source_type:3})]
+  const {sourcesSpy}=await mountAdmin(items)
+  const search=vi.spyOn(api,'search').mockImplementation(async(_term,_signal,onGroup,onProbe)=>{
+    const group={source_id:'hit',source_name:'hit',items:[{source_id:'hit',book_url:'https://fixture.invalid/book',name:'合成'}]}
+    onGroup?.(group);onProbe?.(3)
+    return {keyword:'斗破',total:1,groups:[group],failures:[{source_id:'fail',code:'source_timeout',message:'slow'}]}
+  })
+  const update=vi.spyOn(api,'updateSource').mockImplementation(async(id,payload)=>{
+    const result={...items.find(x=>x.id===id)!,enabled:payload.enabled??true,version:2}
+    sourcesSpy.mockResolvedValue({items:items.map(x=>x.id===id?result:x),total:items.length,page:1,page_size:100})
+    return result
+  })
+  vi.mocked(ElMessageBox.confirm).mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+  expect(buttonByText('健康体检')).toBeDefined();buttonByText('健康体检')!.click();await nextTick()
+  buttonByText('开始体检')!.click()
+  await vi.waitFor(()=>expect(host.querySelectorAll('.source-health-status')).toHaveLength(3))
+  expect(search.mock.calls[0]?.[4]).toEqual(['hit','nohit','fail'])
+  expect(host.querySelectorAll('.source-health-status')[1]?.textContent).toContain('无命中')
+  buttonByText('一键禁用失效源')!.click()
+  await vi.waitFor(()=>expect(update).toHaveBeenCalledTimes(1))
+  expect(ElMessageBox.confirm).toHaveBeenCalled();expect(update.mock.calls[0]?.[0]).toBe('fail')
+})
+
+it('health stop aborts and discards late streaming results; no disable on incomplete scan',async()=>{
+  login('suite-stop-health')
+  await mountAdmin([makeSource('f')])
+  const held=deferred<Model<'SearchResponse'>>()
+  const search=vi.spyOn(api,'search').mockReturnValue(held.promise)
+  const update=vi.spyOn(api,'updateSource')
+  buttonByText('健康体检')!.click();await nextTick();buttonByText('开始体检')!.click()
+  await vi.waitFor(()=>expect(search).toHaveBeenCalledTimes(1))
+  buttonByText('停止体检')!.click();expect(search.mock.calls[0]?.[1]?.aborted).toBe(true)
+  held.resolve({keyword:'斗破',total:0,groups:[],failures:[{source_id:'f',code:'source_timeout',message:'late'}]})
+  await nextTick();await nextTick()
+  expect(host.querySelector('.source-health-status')).toBeNull()
+  expect(buttonByText('一键禁用失效源')).toBeUndefined()
+  expect(update).not.toHaveBeenCalled()
+})

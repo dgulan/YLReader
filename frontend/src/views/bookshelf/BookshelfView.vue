@@ -14,6 +14,7 @@ import { isCacheJobId } from '@/views/admin/cacheTask'
 import { bookGroupIdentity, filterMultiSource, groupSearchResults, normalizedBookTitle, pickPreferredVariant, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
 import { createSearchHistory } from './searchHistory'
 import { buildSearchScopeOptions, resolveSearchScope, SEARCH_SOURCE_LIMIT } from './searchScope'
+import { createShelfOrganization, orderShelf, observeChapters, acknowledgeBook, chapterDelta, shelfUpdateTargets, checkShelfUpdates, type ShelfSort, type ShelfOrganization, type ShelfUpdateProgress } from './shelfOrganization'
 import { detectTabSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
@@ -214,7 +215,7 @@ function cancelShelfFilter() {
   clearTimeout(shelfFilterTimer); shelfFilterTimer = undefined
 }
 function submitShelfFilter() {
-  cancelShelfFilter(); page.value = 1; void load()
+  stopUpdateCheck(); cancelShelfFilter(); page.value = 1; void load()
 }
 watch(query, (next, prev) => {
   cancelShelfFilter()
@@ -240,6 +241,49 @@ function isBookInShelf(item: Model<'SearchBook'>): boolean {
     || (Boolean(title) && bookGroupIdentity(b.name, b.author) === identity))
 }
 let listOwner = getSession()?.user.id
+const organization = createShelfOrganization(), shelfOrg = ref(organization.read(listOwner))
+const orderedBooks = computed(() => orderShelf(books.value?.items ?? [], shelfOrg.value))
+function persistOrganization(state: ShelfOrganization) {
+  const owner = getSession()?.user.id
+  if (owner && owner === listOwner && !disposed) shelfOrg.value = organization.write(owner, state)
+}
+function changeShelfSort(sort: ShelfSort) { persistOrganization({...shelfOrg.value,sort}) }
+function togglePin(book: Model<'Book'>, event: MouseEvent) {
+  closeActionMenu(event)
+  const pins=shelfOrg.value.pinned
+  persistOrganization({...shelfOrg.value,pinned:pins.includes(book.id)?pins.filter(id=>id!==book.id):[...pins,book.id]})
+}
+function markBookRead(book: Model<'Book'>) { persistOrganization(acknowledgeBook(shelfOrg.value,book)) }
+const updateTargets = computed(()=>shelfUpdateTargets(books.value?.items ?? []))
+const checkingUpdates=ref(false), updateProgress=ref<ShelfUpdateProgress>(), updateStatus=ref('')
+let updateController: AbortController | undefined
+let updateReloading=false
+watch([query,page],()=>{if(checkingUpdates.value)stopUpdateCheck()}, {flush:'sync'})
+function stopUpdateCheck(message='') {
+  const active=!!updateController
+  if(updateReloading){updateReloading=false;cancelLoad()}
+  updateController?.abort();updateController=undefined;checkingUpdates.value=false;updateProgress.value=undefined
+  updateStatus.value=active?message:''
+}
+async function checkUpdates() {
+  const owner=getSession()?.user.id, generation=getSessionGeneration()
+  if (!owner||owner!==listOwner||disposed||pageHidden||checkingUpdates.value||busy.value||!updateTargets.value.length) return
+  const controller=new AbortController(), targets=[...updateTargets.value], initialPage=page.value, filter=query.value
+  updateController=controller;checkingUpdates.value=true;updateStatus.value=''
+  updateProgress.value={done:0,total:targets.length,updated:0,failed:0}
+  const current=()=>!disposed&&!pageHidden&&updateController===controller&&!controller.signal.aborted&&
+    getSession()?.user.id===owner&&getSessionGeneration()===generation&&page.value===initialPage&&query.value===filter
+  try {
+    const result=await checkShelfUpdates(targets,controller.signal,(id,signal)=>api.chapters(id,true,undefined,signal),progress=>{if(current())updateProgress.value=progress})
+    if (!current()) return
+    updateReloading=true
+    await load()
+    if(updateController===controller)updateReloading=false
+    if (current()) updateStatus.value=`检查完成：${result.updated} 本有新增章节，${result.failed} 本失败。`
+  } finally {
+    if(updateController===controller){updateReloading=false;updateController=undefined;checkingUpdates.value=false;updateProgress.value=undefined}
+  }
+}
 let loadSerial = 0
 let loadController: AbortController | undefined
 let disposed = false, pageHidden = false
@@ -266,6 +310,9 @@ async function load() {
       }
       page.value = result.total ? requested : 1
       books.value = result
+      // Initialize unseen books silently; never acknowledge existing growth on refresh.
+      const next=observeChapters(shelfOrg.value,result.items)
+      if(next!==shelfOrg.value) persistOrganization(next)
       return
     }
   } catch (e) { if (current()) error.value = errorText(e) }
@@ -308,7 +355,7 @@ function shelfSessionChanged() {
   const session = getSessionGeneration()
   if (session !== recoverySession) {
     recoverySession = session
-    resetRemoval()
+    stopUpdateCheck(); resetRemoval()
     cancelShelfFilter()
     resetImport(); notice.value = ''; error.value = ''
     resetScope(); clearSearch()
@@ -320,6 +367,7 @@ function shelfSessionChanged() {
   if (owner === listOwner) return
   query.value = ''
   listOwner = owner
+  shelfOrg.value=organization.read(owner)
   resetScope(); clearSearch()
   cancelLoad()
   books.value = undefined
@@ -330,7 +378,7 @@ function shelfSessionChanged() {
   notice.value = ''
   if (owner) void load()
 }
-function hidePage() { pageHidden = true; resetRemoval(); cancelScopeLoad(); resetAddedBook(); cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
+function hidePage() { pageHidden = true; stopUpdateCheck(); resetRemoval(); cancelScopeLoad(); resetAddedBook(); cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
 function showPage(event: PageTransitionEvent) {
   pageHidden = false
   if (!event.persisted) return
@@ -507,9 +555,9 @@ async function add(book: Model<'SearchBook'>) {
     if (session === getSessionGeneration()) adding.value = ''
   }
 }
-function read(book: Model<'Book'>) { void router.push(`/reader/${book.id}`) }
+function read(book: Model<'Book'>) { markBookRead(book); void router.push(`/reader/${book.id}`) }
 onMounted(() => { sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
-onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; resetRemoval(); cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
+onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; stopUpdateCheck(); resetRemoval(); cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
   <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @touchcancel.passive="touchStart = null"><div class="page-heading"><div><h1>我的书房</h1></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>
@@ -536,24 +584,37 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
       </template>
     </section>
     <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row shelf-filter-row" @submit.prevent="submitShelfFilter"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books ? `${books.total} 本藏书` : busy ? '正在读取藏书…' : '藏书数量暂不可用' }}</span></form>
+      <div v-if="books" class="shelf-organization">
+        <label>排序 <select aria-label="书架排序" :value="shelfOrg.sort" @change="changeShelfSort(($event.target as HTMLSelectElement).value as ShelfSort)">
+          <option value="default">默认顺序</option><option value="last_read">最近阅读</option><option value="latest_update">最近更新</option><option value="title">书名排序</option>
+        </select></label>
+        <button v-if="checkingUpdates" type="button" @click="stopUpdateCheck('已停止检查。')">停止检查</button>
+        <button v-else type="button" :disabled="busy || !updateTargets.length" @click="checkUpdates">检查更新</button>
+        <small v-if="books.total > 20" class="muted">排序和置顶仅当前页</small>
+        <p v-if="updateProgress" role="status">正在检查更新 {{ updateProgress.done }} / {{ updateProgress.total }}…</p>
+        <p v-else-if="updateStatus" role="status">{{ updateStatus }}</p>
+      </div>
       <ElSkeleton v-if="busy && !books" :rows="6" animated />
       <ElEmpty v-else-if="books && !books.items.length" description="书架还很安静。导入一本书，或去找书吧。" />
       <section v-else-if="books" ref="bookGrid" class="book-grid" aria-label="书架">
-        <article v-for="book in books.items" :key="book.id" class="book-card">
+        <article v-for="book in orderedBooks" :key="book.id" class="book-card">
           <div class="cover-frame">
             <button type="button" class="book-open" :aria-label="book.progress ? '继续阅读' : '开始阅读'" :aria-description="book.name" @click="read(book)">
               <BookCover :title="book.name" :book-id="book.id" :revision="book.version" :shelf-owner="listOwner" :base="book.active_book_url" :url="book.custom_cover_url || book.cover_url" :local="book.book_type === 'local'" />
             </button>
+            <span v-if="shelfOrg.pinned.includes(book.id)" class="book-pin-badge">置顶</span>
+            <span v-if="chapterDelta(book,shelfOrg)>0" class="book-update-badge">+{{ Math.min(99,chapterDelta(book,shelfOrg)) }}</span>
             <details name="shelf-book-actions" class="book-menu" @click.stop @keydown.esc.stop.prevent="($event.currentTarget as HTMLDetailsElement).querySelector('summary')?.focus(); ($event.currentTarget as HTMLDetailsElement).open = false">
               <summary :aria-label="'书籍操作 ' + book.name">⋯</summary>
               <div class="book-menu-items">
                 <button type="button" @click.stop="manageBook(book, $event)">管理书籍</button>
+                <button type="button" @click.stop="togglePin(book,$event)">{{ shelfOrg.pinned.includes(book.id) ? '取消置顶' : '置顶书架' }}</button>
                 <button v-if="book.book_type === 'online'" type="button" @click.stop="closeActionMenu($event); router.push({ name: 'cache-task', params: { bookId: book.id } })">后台缓存</button>
                 <button type="button" :disabled="removing" @click.stop="closeActionMenu($event); remove(book)">删除书籍</button>
               </div>
             </details>
           </div>
-          <h2><RouterLink :to="'/reader/' + book.id">{{ book.name }}</RouterLink></h2>
+          <h2><RouterLink :to="'/reader/' + book.id" @click="markBookRead(book)">{{ book.name }}</RouterLink></h2>
           <p class="book-author">{{ book.author || '佚名' }}</p>
           <div class="book-meta">
             <span v-if="book.needs_source">需要重新选源</span>
@@ -564,7 +625,7 @@ onBeforeUnmount(() => { sessionEvents.removeEventListener('change', shelfSession
           <span v-else class="shelf-progress shelf-progress-empty" aria-hidden="true"></span>
         </article>
       </section>
-      <ElPagination v-if="books && books.total > 20" v-model:current-page="page" :page-size="20" :total="books.total" layout="prev, pager, next" @current-change="load" />
+      <ElPagination v-if="books && books.total > 20" v-model:current-page="page" :page-size="20" :total="books.total" layout="prev, pager, next" @current-change="stopUpdateCheck(); load()" />
     </ElTabPane>
     <ElTabPane label="发现新书" name="search">
       <form class="search-row discovery-search-row" @submit.prevent="findBooks">
@@ -815,4 +876,15 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
     transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease-out, color 160ms ease-out, box-shadow 160ms ease-out;
   }
 }
+/* Compact current-page organization; badges never intercept the cover/menu. */
+.shelf-organization { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:4px 0 10px; font-size:12px; min-width:0; }
+.shelf-organization label { display:flex; align-items:center; gap:6px; min-width:0; }
+.shelf-organization :is(button,select) { min-height:36px; max-width:100%; padding:4px 10px; border:1px solid var(--btn-border); border-radius:var(--radius-control); color:var(--btn-ink); background:var(--btn-bg); box-shadow:var(--btn-shadow); }
+.shelf-organization button:disabled { opacity:.45; cursor:default; }
+.shelf-organization button:not(:disabled) { cursor:pointer; }
+.shelf-organization p { flex-basis:100%; margin:0; }
+.book-pin-badge,.book-update-badge { position:absolute; top:4px; pointer-events:none; padding:2px 4px; border-radius:5px; font-size:10px; line-height:1.2; color:#fcfbf8; background:#315d4d; font-weight:600; }
+.book-pin-badge { left:4px; }
+.book-update-badge { right:4px; background:#81522f; }
+@media(max-width:650px) { .shelf-organization :is(button,select) { min-height:44px; } .shelf-organization select { font-size:16px; } }
 </style>
