@@ -48,12 +48,19 @@ func TestWave26CF0092Identifiers(t *testing.T) {
 			}
 		})
 	}
-	e := New(nil)
+	e := New(sb)
 	e.SetVariable("a", "3")
 	e.SetVariable("b", "4")
-	if got, err := e.Eval(t.Context(), "{{a+b}}", ""); got != "7" || err != nil {
-		t.Errorf("numeric-string arithmetic=%q, %v want=7", got, err)
+	if got, err := e.Eval(t.Context(), "{{a+b}}", ""); got != "34" || err != nil {
+		t.Errorf("string addition=%q, %v want=34", got, err)
 	}
+	e = New(nil)
+	e.SetVariableAny("a", 3)
+	e.SetVariableAny("b", 4)
+	if got, err := e.Eval(t.Context(), "{{a+b}}", ""); got != "7" || err != nil {
+		t.Errorf("numeric arithmetic=%q, %v want=7", got, err)
+	}
+
 }
 
 func TestWave26CF0096Scalar(t *testing.T) {

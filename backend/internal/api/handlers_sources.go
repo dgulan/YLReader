@@ -72,8 +72,8 @@ func (s *Server) ListSources(w http.ResponseWriter, r *http.Request, params List
 // CreateSource 处理 POST /sources。
 func (s *Server) CreateSource(w http.ResponseWriter, r *http.Request, _ CreateSourceParams) {
 	uid := userIDFrom(r.Context())
-	var req SourceCreate
-	if err := decodeJSON(w, r, &req); err != nil {
+	var req rawSourceCreate
+	if err := decodeJSON(w, r, &req); err != nil || !validOptionalJSONObject(req.Header) || !validOptionalSourceRules(req.Rules) {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
@@ -108,12 +108,7 @@ func (s *Server) CreateSource(w http.ResponseWriter, r *http.Request, _ CreateSo
 		writeError(w, r, err)
 		return
 	}
-	got, err := s.Sources.Get(r.Context(), uid, src.ID)
-	if err != nil {
-		writeError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, toAPISource(got))
+	writeJSON(w, http.StatusCreated, toAPISource(src))
 }
 
 // GetSource 处理 GET /sources/{sourceId}。
@@ -406,7 +401,13 @@ func invalidSourceWeight(value *int) bool {
 	return value != nil && (*value < math.MinInt32 || *value > math.MaxInt32)
 }
 
-func applySourceCreate(dst *repository.BookSource, req SourceCreate) {
+type rawSourceCreate struct {
+	SourceCreate
+	Header json.RawMessage `json:"header"`
+	Rules  json.RawMessage `json:"rules"`
+}
+
+func applySourceCreate(dst *repository.BookSource, req rawSourceCreate) {
 	if req.BookSourceGroup != nil && strings.TrimSpace(*req.BookSourceGroup) != "" {
 		dst.BookSourceGroup = *req.BookSourceGroup
 	}
@@ -434,15 +435,11 @@ func applySourceCreate(dst *repository.BookSource, req SourceCreate) {
 	if req.LoginCheckJs != nil {
 		dst.LoginCheckJS = req.LoginCheckJs
 	}
-	if req.Header != nil {
-		if b, err := json.Marshal(*req.Header); err == nil {
-			dst.Header = b
-		}
+	if len(req.Header) > 0 {
+		dst.Header = req.Header
 	}
-	if req.Rules != nil {
-		if b, err := json.Marshal(req.Rules); err == nil {
-			dst.Rules = b
-		}
+	if len(req.Rules) > 0 {
+		dst.Rules = req.Rules
 	}
 }
 

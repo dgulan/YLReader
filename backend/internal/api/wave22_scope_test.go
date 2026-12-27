@@ -91,6 +91,7 @@ func TestWave22CF0048MappingEligibility(t *testing.T) {
 			t.Fatalf("mapping readback %s", got)
 		}
 		insertChapters(t, db, book.BookID, src, 1, "https://control.invalid/ch%d")
+		execWave14(t, db, "UPDATE book_source_mappings SET last_synced_at=now() WHERE book_id=$1 AND source_id=$2 AND book_url=$3", book.BookID, src, url)
 		before := wave22BookState(t, db, book.BookID)
 		status, raw = post(book.BookID, src, "switch-source", "", true)
 		if status != 200 || before != wave22BookState(t, db, book.BookID) {
@@ -123,6 +124,7 @@ func TestWave22CF0065RelocationIndexBounds(t *testing.T) {
 			book := seedMultiSourceBook(t, db, base, token, user, "Index "+tc.name, 2, 0)
 			if tc.key != "" {
 				execWave14(t, db, "INSERT INTO chapters(book_id,source_id,chapter_index,sort_order,title,normalized_title,url,url_hash) VALUES($1,$2,$3,$3,'Target title',$4,'https://fixture.invalid/target','target-id')", book.BookID, book.OtherSource, tc.target, tc.key)
+				execWave14(t, db, "UPDATE book_source_mappings SET last_synced_at=now() WHERE book_id=$1 AND source_id=$2 AND book_url=$3", book.BookID, book.OtherSource, "http://mock-ms2.example/book/1")
 			}
 			endpoint := base + "/books/" + book.BookID.String()
 			request, err := http.NewRequestWithContext(t.Context(), http.MethodPut, endpoint+"/progress", strings.NewReader(string(mustJSON(t, map[string]any{"chapter_index": tc.index, "chapter_title": "Original title", "normalized_title": "uniquetitleabcdef", "char_offset": 42, "chapter_ratio": 0.25}))))

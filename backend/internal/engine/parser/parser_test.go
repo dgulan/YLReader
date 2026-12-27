@@ -157,8 +157,13 @@ func TestEngineVariables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("error: %v", err)
 	}
-	if got != "7" {
-		t.Fatalf("got %q want %q", got, "7")
+	if got != "34" {
+		t.Fatalf("got %q want 34", got)
+	}
+	e.SetVariableAny("a", 3)
+	e.SetVariableAny("b", 4)
+	if got, err = e.Eval(ctx, "{{a+b}}", ""); err != nil || got != "7" {
+		t.Fatalf("numeric got %q %v want 7", got, err)
 	}
 }
 

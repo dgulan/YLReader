@@ -313,13 +313,18 @@ func (r *MappingRepository) Get(ctx context.Context, q Querier, userID, bookID, 
 		userID, bookID, sourceID, bookURL))
 }
 
+// A publication may invalidate siblings and update the owner in one
+// transaction, so both updated_at triggers can produce the same timestamp.
+// Prefer the stamped owner only on a timestamp tie. A later Add still wins.
+const mappingCatalogueOrder = `(m.sync_status = 'active') DESC, m.updated_at DESC, (m.last_synced_at IS NOT NULL) DESC, m.id`
+
 // GetBySourceID 读取某用户某本书在某源下的任意一条绑定（active 优先，其次新近）。
 func (r *MappingRepository) GetBySourceID(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) (*BookSourceMapping, error) {
 	return scanMapping(q.QueryRow(ctx, `SELECT `+mappingColumns+`
 		FROM book_source_mappings m
 		JOIN books b ON b.id = m.book_id AND b.user_id = $1
 		WHERE m.book_id = $2 AND m.source_id = $3
-		ORDER BY (m.sync_status = 'active') DESC, m.updated_at DESC
+		ORDER BY `+mappingCatalogueOrder+`
 		LIMIT 1`, userID, bookID, sourceID))
 }
 
@@ -436,8 +441,16 @@ func (r *BookRepository) updateTOCMeta(ctx context.Context, q Querier, userID, b
 	return err
 }
 
-// UpdateCatalogSummary records the fetched catalogue only on its binding, without changing its status.
+// UpdateCatalogSummary publishes the sole catalogue ownership marker without
+// changing mapping status. The caller holds the book and mapping locks in the
+// same transaction as ReplaceTOC; any error rolls the entire publication back.
 func (r *MappingRepository) UpdateCatalogSummary(ctx context.Context, q Querier, userID, bookID, sourceID, mappingID uuid.UUID, at time.Time, total int, latestTitle string) error {
+	if _, err := q.Exec(ctx, `UPDATE book_source_mappings m SET last_synced_at = NULL
+		WHERE m.book_id = $1 AND m.source_id = $2 AND m.id <> $4 AND m.last_synced_at IS NOT NULL
+		  AND EXISTS (SELECT 1 FROM books b WHERE b.id = $1 AND b.user_id = $3)`,
+		bookID, sourceID, userID, mappingID); err != nil {
+		return err
+	}
 	tag, err := q.Exec(ctx, `UPDATE book_source_mappings m SET last_synced_at = $5,
 		total_chapters = $6, latest_chapter_title = NULLIF($7, '')
 		WHERE m.id = $4 AND m.book_id = $1 AND m.source_id = $2
@@ -498,14 +511,31 @@ func (r *MappingRepository) DeleteByID(ctx context.Context, q Querier, userID, b
 	return nil
 }
 
-// DeleteUnmappedChapters removes a standby directory after its last mapping is removed.
-// The caller holds the book row lock in tx, which serializes TOC publication and FK-referencing inserts.
-func (r *MappingRepository) DeleteUnmappedChapters(ctx context.Context, tx pgx.Tx, userID, bookID, sourceID uuid.UUID) error {
+// DeleteUnownedCatalogue removes a standby directory if its owner was
+// removed, or the remaining historical ownership markers cannot prove an
+// owner. An unstamped sibling can be removed without dropping a uniquely
+// stamped owner's catalogue. The caller holds the book lock across deletion.
+func (r *MappingRepository) DeleteUnownedCatalogue(ctx context.Context, tx pgx.Tx, userID, bookID, sourceID uuid.UUID, removedSynced bool) error {
+	var remainingOwners int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM book_source_mappings m
+		JOIN books b ON b.id=m.book_id AND b.user_id=$1
+		WHERE m.book_id=$2 AND m.source_id=$3 AND m.last_synced_at IS NOT NULL`,
+		userID, bookID, sourceID).Scan(&remainingOwners); err != nil {
+		return err
+	}
+	if !removedSynced && remainingOwners == 1 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE book_source_mappings m SET last_synced_at=NULL
+		WHERE m.book_id=$2 AND m.source_id=$3 AND m.last_synced_at IS NOT NULL
+		  AND EXISTS(SELECT 1 FROM books b WHERE b.id=$2 AND b.user_id=$1 AND b.active_source_id IS DISTINCT FROM $3)`,
+		userID, bookID, sourceID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `DELETE FROM chapters c
 		USING books b
 		WHERE b.id = $2 AND b.user_id = $1 AND b.active_source_id IS DISTINCT FROM $3
-		  AND c.book_id = b.id AND c.source_id = $3
-		  AND NOT EXISTS (SELECT 1 FROM book_source_mappings m WHERE m.book_id = b.id AND m.source_id = $3)`,
+		  AND c.book_id = b.id AND c.source_id = $3`,
 		userID, bookID, sourceID)
 	return err
 }

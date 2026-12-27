@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -26,6 +27,7 @@ import (
 	"yreader/backend/internal/api"
 	"yreader/backend/internal/migration"
 	"yreader/backend/internal/pkg/storage"
+	"yreader/backend/internal/repository"
 	"yreader/backend/internal/service"
 )
 
@@ -149,6 +151,36 @@ func TestBatch1RealImportBackupRestore(t *testing.T) {
 	}
 	svg := importBook("svg.epub", "epub", epub("cover.svg", gbk, false))
 	wrapped := importBook("wrapper.epub", "epub", epub("cover.xhtml", utf16body, true))
+	// Actual formerly corrupting inputs must be rejected before either backup.
+	oldBook, e := repository.NewBookRepository().Get(ctx, src, uid, txt)
+	must(e)
+	local, e := service.NewLocalSourceService(src).EnsureLocalSource(ctx, uid)
+	must(e)
+	if _, _, e = books.Create(ctx, uid, service.CreateBookInput{Name: "type-three-online", BookURL: "https://fixture.invalid/type3", SourceID: local.ID}); !errors.Is(e, repository.ErrInvalidArgument) {
+		t.Fatal("online create with local source accepted", e)
+	}
+	source := &repository.BookSource{BookSourceURL: "https://fixture.invalid/r2", BookSourceName: "r2", Enabled: true, Rules: []byte("{}")}
+	sources := service.NewSourceService(src)
+	must(sources.Create(ctx, uid, source))
+	if _, _, e = books.Create(ctx, uid, service.CreateBookInput{Name: oldBook.Name, Author: oldBook.Author, BookURL: "https://fixture.invalid/same", SourceID: source.ID}); !errors.Is(e, repository.ErrDuplicate) {
+		t.Fatal("same-name local mapping accepted", e)
+	}
+	if _, e = service.NewProgressService(src).Update(ctx, uid, &repository.ReadingProgress{UserID: uid, BookID: txt, ChapterIndex: 9999}, 1); !errors.Is(e, repository.ErrInvalidArgument) {
+		t.Fatal("out-of-range progress accepted", e)
+	}
+	if _, e = service.NewBookmarkService(src, nil).Create(ctx, uid, txt, service.CreateBookmarkInput{ChapterIndex: 9999}); !errors.Is(e, repository.ErrInvalidArgument) {
+		t.Fatal("out-of-range bookmark accepted", e)
+	}
+	bad := &repository.BookSource{BookSourceURL: "https://fixture.invalid/bad-header", BookSourceName: "bad", Enabled: true, Header: []byte(`{"x":"\uD800"}`), Rules: []byte("{}")}
+	if e = sources.Create(ctx, uid, bad); !errors.Is(e, repository.ErrInvalidArgument) {
+		t.Fatal("non-paired header accepted", e)
+	}
+	// Store legal state and prove both restored libraries retain it.
+	_, e = service.NewProgressService(src).Update(ctx, uid, &repository.ReadingProgress{UserID: uid, BookID: txt, ChapterIndex: 0, ChapterRatio: 0.25}, 1)
+	must(e)
+	_, e = service.NewBookmarkService(src, nil).Create(ctx, uid, txt, service.CreateBookmarkInput{ChapterIndex: 0, CharOffset: 0})
+	must(e)
+	t.Log("R2 local/mapping/chapter/header guards and legal state PASS")
 	verify := func(db string, p *pgxpool.Pool) {
 		t.Helper()
 		root := dirs[db]
@@ -187,6 +219,21 @@ func TestBatch1RealImportBackupRestore(t *testing.T) {
 		must(e)
 		if !report.OK {
 			t.Fatal("library objects invalid")
+		}
+		pr, e := service.NewProgressService(p).Get(ctx, uid, txt)
+		must(e)
+		if pr.ChapterIndex != 0 || pr.ChapterRatio != 0.25 {
+			t.Fatal("R2 valid progress changed", pr)
+		}
+		bm, e := service.NewBookmarkService(p, nil).List(ctx, uid, txt)
+		must(e)
+		if len(bm) != 1 || bm[0].ChapterIndex != 0 {
+			t.Fatal("R2 valid bookmark changed", bm)
+		}
+		var nbad int
+		must(p.QueryRow(ctx, `SELECT (SELECT count(*) FROM books WHERE user_id=$1 AND name='type-three-online')+(SELECT count(*) FROM book_sources WHERE user_id=$1 AND book_source_url='https://fixture.invalid/bad-header')+(SELECT count(*) FROM book_source_mappings m JOIN book_sources s ON s.id=m.source_id WHERE m.book_id=$2 AND s.book_source_type<>3)`, uid, txt).Scan(&nbad))
+		if nbad != 0 {
+			t.Fatal("R2 rejected entities persisted", nbad)
 		}
 		t.Log(db, "empty TXT + GBK/UTF16 EPUB + cover + reading PASS")
 	}

@@ -99,25 +99,7 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 		if verr := ValidateSourceURL(target); verr != nil {
 			return nil, verr
 		}
-		readable, err := repository.NewChapterRepository().HasReadable(ctx, tx, userID, bookID, sourceID)
-		if err != nil {
-			return nil, err
-		}
-		if readable {
-			var count int
-			var matched bool
-			err = tx.QueryRow(ctx, `SELECT count(*), COALESCE(bool_or(m.book_url=$4),false)
-				FROM book_source_mappings m JOIN books b ON b.id=m.book_id
-				WHERE b.user_id=$1 AND m.book_id=$2 AND m.source_id=$3`, userID, bookID, sourceID, target).Scan(&count, &matched)
-			if err != nil {
-				return nil, err
-			}
-			active := book.ActiveSourceID != nil && *book.ActiveSourceID == sourceID
-			sameActive := active && book.ActiveBookURL != nil && *book.ActiveBookURL == target
-			if count > 1 || (count == 1 && !matched) || (active && !sameActive) || (count == 0 && !sameActive) {
-				return nil, fmt.Errorf("%w: target book URL does not identify the cached catalogue; fetch target catalogue first", ErrRelocationFailed)
-			}
-		}
+
 	} else {
 		m, merr := s.mappings.GetBySourceID(ctx, tx, userID, bookID, sourceID)
 		if merr != nil {
@@ -132,6 +114,27 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 		target = m.BookURL
 	}
 
+	// Both explicit and inherited URLs must prove catalogue ownership.
+	readable, err := repository.NewChapterRepository().HasReadable(ctx, tx, userID, bookID, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	if readable {
+		var count int
+		var matched, synced bool
+		err = tx.QueryRow(ctx, `SELECT count(*), COALESCE(bool_or(m.book_url=$4),false), COALESCE(bool_or(m.book_url=$4 AND m.last_synced_at IS NOT NULL),false)
+				FROM book_source_mappings m JOIN books b ON b.id=m.book_id
+				WHERE b.user_id=$1 AND m.book_id=$2 AND m.source_id=$3`, userID, bookID, sourceID, target).Scan(&count, &matched, &synced)
+		if err != nil {
+			return nil, err
+		}
+		active := book.ActiveSourceID != nil && *book.ActiveSourceID == sourceID
+		sameActive := active && book.ActiveBookURL != nil && *book.ActiveBookURL == target
+		if count > 1 || (count == 1 && !matched) || (active && !sameActive) || (count == 0 && !sameActive) || (!sameActive && !synced) {
+			return nil, fmt.Errorf("%w: target book URL does not identify the cached catalogue; fetch target catalogue first", ErrRelocationFailed)
+		}
+	}
+
 	prog, err := s.progress.Get(ctx, tx, userID, bookID)
 	if err != nil {
 		return nil, err
@@ -144,6 +147,11 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 	offset := int32(0)
 	res := &SwitchSourceResult{BookID: bookID, SourceID: sourceID, Strategy: strategy, Confidence: confidence, ChapterIndex: *ch.ChapterIndex, ChapterRatio: prog.ChapterRatio, CharOffset: offset, ChapterTitle: ch.Title, TotalChapters: total, DryRun: dryRun}
 	if !dryRun {
+		if book.ActiveSourceID == nil || *book.ActiveSourceID != sourceID {
+			if err := s.relocateBookmarks(ctx, tx, userID, book, sourceID); err != nil {
+				return nil, err
+			}
+		}
 		if err := s.books.UpdateActiveSource(ctx, tx, userID, bookID, sourceID, target); err != nil {
 			return nil, err
 		}
@@ -197,6 +205,48 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 		return nil, err
 	}
 	return res, nil
+}
+
+// relocateBookmarks computes every destination before writing, preserving IDs,
+// offsets, notes and creation times. The book lock serializes creates; lock
+// existing bookmark rows too, so concurrent deletes cannot be resurrected.
+func (s *MappingService) relocateBookmarks(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `SELECT id FROM bookmarks WHERE user_id=$1 AND book_id=$2 FOR UPDATE`, uid, book.ID); err != nil {
+		return err
+	}
+	marks, err := repository.NewBookmarkRepository().ListByBook(ctx, tx, uid, book.ID)
+	if err != nil || len(marks) == 0 {
+		return err
+	}
+	type key struct{ index, offset int32 }
+	seen := map[key]bool{}
+	keep := make([]*repository.Bookmark, 0, len(marks))
+	for _, m := range marks {
+		p := &repository.ReadingProgress{ChapterIndex: m.ChapterIndex, ChapterTitle: m.ChapterTitle}
+		ch, _, _, _, err := relocateChapter(ctx, tx, uid, book, source, p)
+		if err != nil {
+			return err
+		}
+		k := key{*ch.ChapterIndex, m.CharOffset}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		m.ChapterIndex, m.ChapterTitle = k.index, ch.Title
+		keep = append(keep, m)
+	}
+	// Remove original key positions before reinserting retained rows to avoid
+	// transient uniqueness conflicts when two bookmarks exchange chapter keys.
+	if _, err = tx.Exec(ctx, `DELETE FROM bookmarks WHERE user_id=$1 AND book_id=$2`, uid, book.ID); err != nil {
+		return err
+	}
+	for _, m := range keep {
+		if _, err = tx.Exec(ctx, `INSERT INTO bookmarks(id,user_id,book_id,chapter_index,char_offset,chapter_title,excerpt,note,created_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, m.ID, m.UserID, m.BookID, m.ChapterIndex, m.CharOffset, m.ChapterTitle, m.Excerpt, m.Note, m.CreatedAt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // List 返回某本书的全部多源绑定（按 created_at 升序；无绑定返回空切片）。
@@ -278,10 +328,6 @@ func (s *MappingService) Delete(ctx context.Context, userID, bookID, mappingID u
 		if err := s.mappings.DeleteByID(ctx, tx, userID, bookID, mappingID); err != nil {
 			return err
 		}
-		// An inconsistent historical active mapping is not a standby directory.
-		if m.SyncStatus == repository.MappingStatusActive {
-			return nil
-		}
-		return s.mappings.DeleteUnmappedChapters(ctx, tx, userID, bookID, m.SourceID)
+		return s.mappings.DeleteUnownedCatalogue(ctx, tx, userID, bookID, m.SourceID, m.LastSyncedAt != nil)
 	})
 }

@@ -159,7 +159,20 @@ func (l *LocalFS) Put(ctx context.Context, key string, r io.Reader, size int64) 
 		return fmt.Errorf("storage: rename %s: %w", key, err)
 	}
 	published = true
+	if err := syncLocalParent(filepath.Dir(target)); err != nil {
+		return fmt.Errorf("%w: sync parent directory: %v", ErrCommitUnknown, err)
+	}
 	return nil
+}
+
+// syncLocalParent persists the directory entry after atomic rename.
+func syncLocalParent(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
 }
 
 func (l *LocalFS) Get(ctx context.Context, key string) (io.ReadCloser, error) {

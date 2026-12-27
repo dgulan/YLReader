@@ -24,9 +24,10 @@ func fastPath(expr string, vars map[string]any) (string, bool) {
 		return "", false
 	}
 	p.skipSpace()
-	if p.pos != len(p.src) {
+	if p.pos != len(p.src) || (p.stringOperand && p.addition) {
 		return "", false
 	}
+	// String operands in addition require JS coercion semantics in the sandbox.
 	// Only a bare string identifier that reached the numeric fast path loses
 	// its spelling. Arithmetic and rejected expressions keep their paths.
 	bare := expr
@@ -41,9 +42,11 @@ func fastPath(expr string, vars map[string]any) (string, bool) {
 }
 
 type fpParser struct {
-	src  []rune
-	pos  int
-	vars map[string]any
+	src           []rune
+	pos           int
+	vars          map[string]any
+	stringOperand bool
+	addition      bool
 }
 
 func (p *fpParser) skipSpace() {
@@ -72,6 +75,7 @@ func (p *fpParser) parseExpr() (float64, bool) {
 			return 0, false
 		}
 		if op == '+' {
+			p.addition = true
 			v += rhs
 		} else {
 			v -= rhs
@@ -161,6 +165,9 @@ func (p *fpParser) parseIdent() (float64, bool) {
 		p.pos++
 	}
 	name := string(p.src[start:p.pos])
+	if _, ok := p.vars[name].(string); ok {
+		p.stringOperand = true
+	}
 	return resolveNumber(name, p.vars)
 }
 

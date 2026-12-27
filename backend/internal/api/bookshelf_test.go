@@ -369,6 +369,7 @@ func TestSwitchSourceDryRunAndOverrideCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	execWave14(t, pool, "UPDATE book_source_mappings SET last_synced_at=now() WHERE book_id=$1 AND source_id=$2 AND book_url=$3", book.ID, s2, "https://src2.example.com/book/s2")
 	if _, err := pool.Exec(context.Background(), `UPDATE books SET total_chapters=201 WHERE id=$1`, book.ID); err != nil {
 		t.Fatal(err)
 	}

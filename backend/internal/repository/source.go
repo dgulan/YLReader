@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -79,7 +81,57 @@ func sealSourceHeaderValue(s *BookSource) (json.RawMessage, error) {
 	return json.RawMessage(wrapped), nil
 }
 
+// encoding/json replaces unpaired UTF-16 escapes with U+FFFD. Reject those
+// inputs rather than silently changing an object key or a secret-file path.
+func ValidHeaderUnicode(data []byte) bool {
+	if !utf8.Valid(data) {
+		return false
+	}
+	inside := false
+	for i := 0; i < len(data); i++ {
+		if data[i] == '"' {
+			inside = !inside
+			continue
+		}
+		if !inside || data[i] != '\\' {
+			continue
+		}
+		i++
+		if i >= len(data) {
+			return false
+		}
+		if data[i] != 'u' {
+			continue
+		}
+		if i+5 > len(data) {
+			return false
+		}
+		value, e := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
+		if e != nil {
+			return false
+		}
+		i += 4
+		if value >= 0xdc00 && value <= 0xdfff {
+			return false
+		}
+		if value >= 0xd800 && value <= 0xdbff {
+			if i+7 > len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
+				return false
+			}
+			low, e := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
+			if e != nil || low < 0xdc00 || low > 0xdfff {
+				return false
+			}
+			i += 6
+		}
+	}
+	return true
+}
+
 func sourceHeaderObject(raw []byte) bool {
+	if !ValidHeaderUnicode(raw) {
+		return false
+	}
 	var fields map[string]json.RawMessage
 	return json.Unmarshal(raw, &fields) == nil && fields != nil
 }

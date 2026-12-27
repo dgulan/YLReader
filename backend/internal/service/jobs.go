@@ -195,7 +195,7 @@ func (s *JobService) CacheBook(ctx context.Context, userID, bookID uuid.UUID, in
 	}
 
 	// ⑤ 目标源必须有可读章节（chapter_index IS NOT NULL），否则无法预热。
-	readable, err := s.chapters.HasReadable(ctx, s.pool, userID, bookID, targetSourceID)
+	readable, err := s.chapters.HasOwnedReadable(ctx, s.pool, userID, bookID, targetSourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -508,7 +508,7 @@ func isJobSourceRuleError(err error) bool {
 }
 
 func isJobSourceTimeout(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, sandbox.ErrSandboxTimeout)
+	return errors.Is(err, sandbox.ErrSandboxTimeout) || (errors.Is(err, context.DeadlineExceeded) && errors.Is(err, fetcher.ErrUpstreamError))
 }
 
 func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxChapters int) error {

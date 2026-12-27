@@ -201,7 +201,7 @@ func (r *ChapterRepository) ListWithOverridesAndRefreshTime(ctx context.Context,
 			SELECT m.last_synced_at FROM book_source_mappings m
 			JOIN books b ON b.id = m.book_id AND b.user_id = $1
 			WHERE m.book_id = $2 AND m.source_id = $3
-			ORDER BY (m.sync_status = 'active') DESC, m.updated_at DESC
+			ORDER BY `+mappingCatalogueOrder+`
 			LIMIT 1
 		) AS last_synced_at) stamp
 		LEFT JOIN LATERAL (
@@ -218,6 +218,10 @@ func (r *ChapterRepository) ListWithOverridesAndRefreshTime(ctx context.Context,
 			AND c.source_id = b.active_source_id
 		LEFT JOIN book_sources s ON s.id = o.source_id AND s.user_id = $1
 		WHERE c.book_id = $2 AND c.source_id = $3
+		  AND (b.active_source_id = $3 OR b.book_type = 'local' OR (
+			stamp.last_synced_at IS NOT NULL AND
+			(SELECT count(*) FROM book_source_mappings m WHERE m.book_id=$2 AND m.source_id=$3 AND m.last_synced_at IS NOT NULL)=1
+		  ))
 		) toc ON TRUE
 		ORDER BY toc.sort_order`, userID, bookID, sourceID)
 	if err != nil {
@@ -247,9 +251,25 @@ func (r *ChapterRepository) ListWithOverridesAndRefreshTime(ctx context.Context,
 	return out, refreshedAt, rows.Err()
 }
 
+// A source-only cache job may use the active catalogue or a standby
+// catalogue with exactly one ownership marker. An ambiguous old catalogue
+// must not be warmed. Keep this predicate inside the same snapshot as rows
+// (and the last readable index), not as a separate preflight.
+const catalogueOwnerScope = ` AND (b.active_source_id = c.source_id OR
+	(SELECT count(*) FROM book_source_mappings owner
+	 WHERE owner.book_id=c.book_id AND owner.source_id=c.source_id AND owner.last_synced_at IS NOT NULL)=1)`
+
+// HasOwnedReadable checks cache admission; HasReadable remains the raw
+// physical witness used for stricter URL-specific switch validation.
+func (r *ChapterRepository) HasOwnedReadable(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1`+readableChapterScope+`)`, userID, bookID, sourceID).Scan(&exists)
+	return exists, err
+}
+
 const readableChapterScope = ` FROM chapters c
 		JOIN books b ON b.id = c.book_id AND b.user_id = $1
-		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL`
+		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index IS NOT NULL` + catalogueOwnerScope
 
 const readableChapterRange = readableChapterScope + `
 		  AND ($4::int IS NULL OR c.chapter_index >= $4)

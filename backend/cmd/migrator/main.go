@@ -254,8 +254,8 @@ func readLegadoImportFile(path string) ([]json.RawMessage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stat import file: %w", err)
 	}
-	if info.IsDir() {
-		return nil, fmt.Errorf("import path %q is a directory", path)
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("import path %q must be a regular file", path)
 	}
 	if info.Size() > maxImportFileBytes {
 		return nil, fmt.Errorf("import file exceeds %d bytes", maxImportFileBytes)

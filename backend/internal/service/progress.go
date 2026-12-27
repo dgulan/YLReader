@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"math"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yreader/backend/internal/repository"
@@ -43,6 +45,9 @@ func (s *ProgressService) Update(ctx context.Context, userID uuid.UUID, p *repos
 	if err != nil {
 		return nil, err
 	}
+	if err := validateProgressChapter(ctx, tx, s.books, userID, p.BookID, p.ChapterIndex); err != nil {
+		return nil, err
+	}
 	p.ProgressPercent = math.Min(100, math.Max(0, (float64(p.ChapterIndex)+p.ChapterRatio)/float64(max(total, 1))*100))
 	// 无持久化记录时，GET 对外承诺的是合成 version=1；首次 PUT 视为基于
 	// 该状态的一次推进，落库为 version=2（与契约 1→2 对齐）。
@@ -69,4 +74,31 @@ func (s *ProgressService) Update(ctx context.Context, userID uuid.UUID, p *repos
 		return nil, err
 	}
 	return p, nil
+}
+
+// validateProgressChapter runs under the owned book row lock; only local
+// catalogues require an existing readable chapter. Online catalogues may shift.
+func validateProgressChapter(ctx context.Context, tx pgx.Tx, books *repository.BookRepository, uid, bid uuid.UUID, index int32) error {
+	if index < 0 {
+		return fmt.Errorf("%w: chapter_index must be non-negative", repository.ErrInvalidArgument)
+	}
+	b, err := books.Get(ctx, tx, uid, bid)
+	if err != nil {
+		return err
+	}
+	if b.BookType != repository.BookTypeLocal {
+		return nil
+	}
+	if b.ActiveSourceID == nil {
+		return fmt.Errorf("%w: local book missing active source", repository.ErrInvalidArgument)
+	}
+	var ok bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM chapters WHERE book_id=$1 AND source_id=$2 AND NOT is_volume AND chapter_index=$3)`, bid, *b.ActiveSourceID, index).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: local chapter_index does not exist", repository.ErrInvalidArgument)
+	}
+	return nil
 }
