@@ -18,6 +18,27 @@ import { createShelfOrganization, orderShelf, observeChapters, acknowledgeBook, 
 import { detectTabSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
+const noticeFloating = ref(false)
+let noticeTimer: ReturnType<typeof setTimeout> | undefined, noticeToken = 0
+function clearNoticeTimer() {
+  if (noticeTimer !== undefined) clearTimeout(noticeTimer)
+  noticeTimer = undefined
+}
+function dismissNotice() {
+  clearNoticeTimer()
+  ++noticeToken
+  notice.value = ''
+  noticeFloating.value = false
+}
+function showNotice(text: string, floating: boolean) {
+  clearNoticeTimer()
+  const token = ++noticeToken
+  notice.value = text
+  noticeFloating.value = floating
+  if (floating) noticeTimer = setTimeout(() => {
+    if (!disposed && token === noticeToken && notice.value === text) dismissNotice()
+  }, 3000)
+}
 const importProgress = ref(''), importedBook = ref<Model<'Book'>>(), importNotice = ref(''), draggingFiles = ref(false)
 let importSerial = 0, dragDepth = 0
 function resetImport() {
@@ -102,6 +123,9 @@ function resetAddedBook() {
 }
 watch(notice, value => {
   if (addedBook.value && value !== addNotice.value) resetAddedBook()
+  if (importedBook.value && value !== importNotice.value) {
+    importedBook.value = undefined; importNotice.value = ''
+  }
 }, { flush: 'sync' })
 const searched = ref<number>()
 const searchProblem = ref('')
@@ -152,7 +176,7 @@ async function remove(book: Model<'Book'>) {
   const current = () => !disposed && !pageHidden && serial === removeSerial &&
     getSession()?.user.id === owner && getSessionGeneration() === session
   removing.value = true
-  error.value = ''; notice.value = ''
+  error.value = ''; dismissNotice()
   try {
     try {
       await ElMessageBox.confirm('将从书架移除《' + book.name + '》及其阅读记录。', '删除书籍', { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' })
@@ -167,7 +191,7 @@ async function remove(book: Model<'Book'>) {
     if (!current()) return
     if (books.value?.items.length === 1 && page.value > 1) page.value--
     if (book.active_source_id && book.active_book_url) delete addedUrls.value[searchBookIdentity(book.active_source_id, book.active_book_url)]
-    notice.value = cacheFailed ? '书籍已删除，本机缓存清理失败' : '书籍已删除'
+    showNotice(cacheFailed ? '书籍已删除，本机缓存清理失败' : '书籍已删除', !cacheFailed)
     if (recoveryOpen.value) void loadRecovery()
     await load()
   } catch (e) { if (current()) error.value = errorText(e) }
@@ -216,6 +240,12 @@ function cancelShelfFilter() {
 }
 function submitShelfFilter() {
   stopUpdateCheck(); cancelShelfFilter(); page.value = 1; void load()
+}
+function clearShelfFilter() {
+  // Only a nonblank previous value triggers the synchronous watcher below.
+  const willReload = Boolean(query.value.trim())
+  query.value = ''
+  if (!willReload) submitShelfFilter()
 }
 watch(query, (next, prev) => {
   cancelShelfFilter()
@@ -288,7 +318,12 @@ async function checkUpdates() {
     if(updateController===controller){updateReloading=false;updateController=undefined;checkingUpdates.value=false;updateProgress.value=undefined}
   }
 }
-let loadSerial = 0, loadedQuery:string|undefined
+let loadSerial = 0
+const loadedQuery = ref<string>()
+const shelfCount = computed(() => {
+  if (!books.value) return busy.value ? '正在读取藏书…' : '藏书数量暂不可用'
+  return loadedQuery.value?.trim() ? `匹配 ${books.value.total} 本` : `${books.value.total} 本藏书`
+})
 let loadController: AbortController | undefined
 let disposed = false, pageHidden = false
 function cancelLoad() { ++loadSerial; loadController?.abort(); loadController = undefined; busy.value = false; window.removeEventListener('beforeunload', cancelLoad) }
@@ -313,7 +348,8 @@ async function load() {
         continue
       }
       page.value = result.total ? requested : 1
-      books.value = result;loadedQuery=filter
+      books.value = result
+      loadedQuery.value = filter
       persistOrganization(latest=>observeChapters(latest,result.items))
       return
     }
@@ -353,6 +389,7 @@ function toggleRecovery() {
   else resetRecovery()
 }
 function shelfSessionChanged() {
+  if (noticeFloating.value) dismissNotice()
   syncHistoryOwner()
   const session = getSessionGeneration()
   if (session !== recoverySession) {
@@ -360,7 +397,7 @@ function shelfSessionChanged() {
     ++addToken;adding.value=''
     stopUpdateCheck(); resetRemoval()
     cancelShelfFilter()
-    resetImport(); notice.value = ''; error.value = ''
+    resetImport(); dismissNotice(); error.value = ''
     resetScope(); clearSearch()
     recoveryOwner.value = getSession()?.user.id
     resetRecovery()
@@ -373,15 +410,16 @@ function shelfSessionChanged() {
   shelfOrg.value=organization.read(owner)
   resetScope(); clearSearch()
   cancelLoad()
-  books.value = undefined;loadedQuery=undefined
+  books.value = undefined
+  loadedQuery.value = undefined
   editingBook.value = undefined
   editorOpen.value = false
   page.value = 1
   error.value = ''
-  notice.value = ''
+  dismissNotice()
   if (owner) void load()
 }
-function hidePage() { pageHidden = true; stopUpdateCheck(); resetRemoval(); cancelScopeLoad(); resetAddedBook(); cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
+function hidePage() { pageHidden = true; if (noticeFloating.value) dismissNotice(); stopUpdateCheck(); resetRemoval(); cancelScopeLoad(); resetAddedBook(); cancelShelfFilter(); resetImport(); cancelLoad(); stopSearch(); resetRecovery() }
 function showPage(event: PageTransitionEvent) {
   pageHidden = false
   if (!event.persisted) return
@@ -433,7 +471,7 @@ async function importFiles(files: File[], initialFailures: string[] = []) {
   const serial = ++importSerial, importQuery=query.value
   const current = () => !disposed && !pageHidden && serial === importSerial &&
     getSession()?.user.id === owner && getSessionGeneration() === session
-  resetAddedBook(); importing.value = true; error.value = ''; notice.value = ''; importedBook.value = undefined; importNotice.value = ''
+  resetAddedBook(); importing.value = true; error.value = ''; dismissNotice(); importedBook.value = undefined; importNotice.value = ''
   const failures = [...initialFailures], successes: Model<'Book'>[] = [], warnings: string[] = []
   const total = files.length + initialFailures.length
   try {
@@ -458,16 +496,17 @@ async function importFiles(files: File[], initialFailures: string[] = []) {
       page.value = 1; query.value = ''; tab.value = 'shelf'
       await load()
       if (!current()) return
+      let text = total === 1 ? `《${successes[0]!.name}》已加入书架` : `已导入 ${successes.length} 本，失败 ${failures.length} 本`
+      if (warnings.length) text += ' · ' + warnings.join('；')
+      showNotice(text, total === 1 && !warnings.length && !failures.length)
       if (total === 1 && successes[0]?.id) importedBook.value = successes[0]
-      notice.value = total === 1 ? `《${successes[0]!.name}》已加入书架` : `已导入 ${successes.length} 本，失败 ${failures.length} 本`
-      if (warnings.length) notice.value += ' · ' + warnings.join('；')
-      importNotice.value = notice.value
+      importNotice.value = text
     }
     if (failures.length) error.value = [error.value, `失败 ${failures.length} 本：${failures.join('；')}`].filter(Boolean).join('；')
   } finally {
     if (current()) {
       importing.value=false;importProgress.value=''
-      if(query.value!==loadedQuery&&(query.value!==importQuery||successes.length)){
+      if(query.value!==loadedQuery.value&&(query.value!==importQuery||successes.length)){
         const importError=error.value;page.value=1;await load()
         if(current())error.value=[error.value,importError].filter(Boolean).join('；')
       }
@@ -493,6 +532,7 @@ function resetSearchResults() {
 function clearSearch() {
   resetSearchResults()
   keyword.value = ''; addedUrls.value = {}; resetAddedBook()
+  if (noticeFloating.value) dismissNotice()
 }
 async function findBooks() {
   const term = keyword.value.trim()
@@ -514,7 +554,7 @@ async function findBooks() {
   const session = getSessionGeneration()
   const controller = new AbortController()
   searchController = controller
-  searching.value = true; searchState.value = 'running'; error.value = ''; notice.value = ''
+  searching.value = true; searchState.value = 'running'; error.value = ''; dismissNotice()
   const current = () => searchController === controller && session === getSessionGeneration()
   try {
     const onGroup = (group: Model<'SearchGroup'>) => {
@@ -555,7 +595,7 @@ async function add(book: Model<'SearchBook'>) {
     if(!current()||disposed||pageHidden)return
     addedUrls.value[identity]=true
     if(show()){
-      notice.value=`《${added.name}》已加入书架`
+      showNotice(`《${added.name}》已加入书架`, true)
       importedBook.value=undefined;importNotice.value=''
       addedBook.value=added;addNotice.value=notice.value
     }
@@ -565,14 +605,17 @@ async function add(book: Model<'SearchBook'>) {
 }
 function read(book: Model<'Book'>) { markBookRead(book); void router.push(`/reader/${book.id}`) }
 onMounted(() => { window.addEventListener('storage',shelfStorageChanged); sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
-onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged); sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; stopUpdateCheck(); resetRemoval(); cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
+onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged); sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; dismissNotice(); stopUpdateCheck(); resetRemoval(); cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>
 <template>
   <main class="library page-width" :class="{ 'dragging-files': draggingFiles }" @dragenter="onDragEnter" @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @touchcancel.passive="touchStart = null"><div class="page-heading"><div><h1>我的书房</h1></div><div class="shelf-heading-actions"><label class="file-button" :class="{ disabled: importing }">{{ importing ? (importProgress || '正在导入…') : '＋ 导入本地书' }}<input aria-label="导入本地书" type="file" accept=".txt,.epub" multiple :disabled="importing" @change="importLocal"></label><ElButton :aria-expanded="recoveryOpen" aria-controls="local-cache-tasks" @click="toggleRecovery">本机缓存任务</ElButton></div></div>
-    <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon /><ElAlert v-if="notice" :title="notice" type="success" closable @close="notice = ''" />
+    <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <p v-if="importing" role="status" class="muted">{{ importProgress }}</p>
-    <button v-if="importedBook && notice && notice === importNotice" type="button" class="file-button import-read" @click="read(importedBook)">立即阅读</button>
-    <button v-if="addedBook && notice && notice === addNotice" type="button" class="file-button import-read added-read" @click="read(addedBook)">立即阅读</button>
+    <div v-if="notice" :key="noticeToken" :class="{ 'shelf-toast': noticeFloating }">
+      <ElAlert :title="notice" type="success" closable @close="dismissNotice()" />
+      <button v-if="importedBook && notice === importNotice" type="button" class="file-button import-read" @click="read(importedBook)">立即阅读</button>
+      <button v-if="addedBook && notice === addNotice" type="button" class="file-button import-read added-read" @click="read(addedBook)">立即阅读</button>
+    </div>
     <section v-if="recoveryOpen" id="local-cache-tasks" class="surface" aria-label="本机缓存任务">
       <p v-if="!recoveryOwner" role="status">登录后可查看本机缓存任务。</p>
       <template v-else>
@@ -591,29 +634,55 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
         </ul>
       </template>
     </section>
-    <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf"><form class="search-row shelf-filter-row" @submit.prevent="submitShelfFilter"><ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable /><ElButton native-type="submit" :loading="busy">筛选</ElButton><span class="muted count">{{ books ? `${books.total} 本藏书` : busy ? '正在读取藏书…' : '藏书数量暂不可用' }}</span></form>
-      <div v-if="books" class="shelf-organization">
-        <label>排序 <select aria-label="书架排序" :value="shelfOrg.sort" @change="changeShelfSort(($event.target as HTMLSelectElement).value as ShelfSort)">
-          <option value="default">默认顺序</option><option value="last_read">最近阅读</option><option value="latest_update">最近更新</option><option value="title">书名排序</option>
-        </select></label>
-        <button v-if="checkingUpdates" type="button" @click="stopUpdateCheck('已停止检查。')">停止检查</button>
-        <button v-else type="button" :disabled="busy || !updateTargets.length" @click="checkUpdates">检查更新</button>
-        <small v-if="books.total > 20" class="muted">排序和置顶仅当前页</small>
-        <p v-if="updateProgress" role="status">正在检查更新 {{ updateProgress.done }} / {{ updateProgress.total }}…</p>
-        <p v-else-if="updateStatus" role="status">{{ updateStatus }}</p>
+    <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf">
+      <div class="shelf-toolbar">
+        <form class="search-row shelf-filter-row" @submit.prevent="submitShelfFilter">
+          <ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable>
+            <template #prefix>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" />
+              </svg>
+            </template>
+          </ElInput>
+          <ElButton type="primary" native-type="submit" :loading="busy">筛选</ElButton>
+        </form>
+        <div class="shelf-organization">
+          <span class="muted count" role="status">{{ shelfCount }}</span>
+          <template v-if="books">
+            <label><span>排序</span>
+              <select aria-label="书架排序" :value="shelfOrg.sort" @change="changeShelfSort(($event.target as HTMLSelectElement).value as ShelfSort)">
+                <option value="default">默认顺序</option><option value="last_read">最近阅读</option><option value="latest_update">最近更新</option><option value="title">书名排序</option>
+              </select>
+            </label>
+            <button v-if="checkingUpdates" type="button" @click="stopUpdateCheck('已停止检查。')">停止检查</button>
+            <button v-else type="button" :disabled="busy || !updateTargets.length" @click="checkUpdates">检查更新</button>
+          </template>
+        </div>
+      </div>
+      <div v-if="books && (books.total > 20 || updateProgress || updateStatus)" class="shelf-status muted">
+        <span v-if="books.total > 20">排序和置顶仅当前页</span>
+        <span v-if="updateProgress" role="status">正在检查更新 {{ updateProgress.done }} / {{ updateProgress.total }}…</span>
+        <span v-else-if="updateStatus" role="status">{{ updateStatus }}</span>
       </div>
       <ElSkeleton v-if="busy && !books" :rows="6" animated />
+      <ElEmpty v-else-if="books && !books.items.length && loadedQuery?.trim()" description="书架中没有匹配的书名或作者">
+        <ElButton class="clear-shelf-filter" :disabled="busy" @click="clearShelfFilter">清除筛选</ElButton>
+      </ElEmpty>
       <ElEmpty v-else-if="books && !books.items.length" description="书架还很安静。导入一本书，或去找书吧。" />
       <section v-else-if="books" ref="bookGrid" class="book-grid" aria-label="书架">
         <article v-for="book in orderedBooks" :key="book.id" class="book-card">
           <div class="cover-frame">
-            <button type="button" class="book-open" :aria-label="book.progress ? '继续阅读' : '开始阅读'" :aria-description="book.name" @click="read(book)">
+            <button type="button" class="book-open" :data-tone="(book.name.codePointAt(0) ?? 0) % 4" :title="book.name" :aria-label="book.progress ? '继续阅读' : '开始阅读'" :aria-description="book.name" @click="read(book)">
               <BookCover :title="book.name" :book-id="book.id" :revision="book.version" :shelf-owner="listOwner" :base="book.active_book_url" :url="book.custom_cover_url || book.cover_url" :local="book.book_type === 'local'" />
             </button>
             <span v-if="shelfOrg.pinned.includes(book.id)" class="book-pin-badge">置顶</span>
             <span v-if="chapterDelta(book,shelfOrg)>0" class="book-update-badge">+{{ Math.min(99,chapterDelta(book,shelfOrg)) }}</span>
             <details name="shelf-book-actions" class="book-menu" @click.stop @keydown.esc.stop.prevent="($event.currentTarget as HTMLDetailsElement).querySelector('summary')?.focus(); ($event.currentTarget as HTMLDetailsElement).open = false">
-              <summary :aria-label="'书籍操作 ' + book.name">⋯</summary>
+              <summary :aria-label="'书籍操作 ' + book.name">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                  <circle cx="4" cy="10" r="1.5" /><circle cx="10" cy="10" r="1.5" /><circle cx="16" cy="10" r="1.5" />
+                </svg>
+              </summary>
               <div class="book-menu-items">
                 <button type="button" @click.stop="manageBook(book, $event)">管理书籍</button>
                 <button type="button" @click.stop="togglePin(book,$event)">{{ shelfOrg.pinned.includes(book.id) ? '取消置顶' : '置顶书架' }}</button>
@@ -622,10 +691,10 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
               </div>
             </details>
           </div>
-          <h2><RouterLink :to="'/reader/' + book.id" @click="markBookRead(book)">{{ book.name }}</RouterLink></h2>
-          <p class="book-author">{{ book.author || '佚名' }}</p>
+          <h2><RouterLink :title="book.name" :to="'/reader/' + book.id" @click="markBookRead(book)">{{ book.name }}</RouterLink></h2>
+          <p class="book-author" :title="book.author">{{ book.author || '佚名' }}</p>
           <div class="book-meta">
-            <span v-if="book.needs_source">需要重新选源</span>
+            <span v-if="book.needs_source" class="needs-source">需要重新选源</span>
             <span v-else-if="book.progress" :title="'第 ' + readingChapter(book) + ' 章 / 共 ' + book.total_chapters + ' 章'">第 {{ readingChapter(book) }} 章 / {{ book.total_chapters }}</span>
             <span v-else>共 {{ book.total_chapters }} 章</span>
           </div>
@@ -787,36 +856,114 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
 .failure-details summary { min-height: 44px; align-content: center; }
 @media (max-width: 390px) { .search-row :deep(.el-input) { flex-basis: 100%; } }
 
-.page-heading { align-items: flex-end; flex-wrap: wrap; margin: 0 0 8px; gap: 10px; }
-.page-heading > div:first-child { align-self: flex-start; }
-.page-heading h1 { font-size: clamp(24px, 4vw, 32px); line-height: 1.15; margin: 0 0 3px; }
-.shelf-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; min-width: 0; margin-top: 8px; padding-bottom: 1px; }
+.page-heading { align-items: center; flex-wrap: wrap; margin: 0 0 16px; gap: 8px; }
+.page-heading h1 { font-size: 30px; line-height: 1.3; margin: 0; }
+.shelf-heading-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
   min-height: 44px; height: auto; margin: 0; display: inline-flex;
   align-items: center; justify-content: center; text-align: center;
   min-width: 0; max-width: 100%; padding: 8px 14px; line-height: 1.4; white-space: normal;
   border-radius: var(--radius-control); color: var(--btn-ink); background: var(--btn-bg); border: 1px solid var(--btn-border); box-shadow: var(--btn-shadow);
 }
-.book-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 142px), 1fr)); gap: 20px 18px; }
-.book-card { display: flex; flex-direction: column; height: 100%; min-width: 0; padding: 7px; border: 0; border-radius: 10px; box-shadow: 0 2px 8px #24382f0b; }
+.book-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
+  gap: 28px 24px;
+  margin-top: 0;
+}
+.book-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
 .cover-frame { position: relative; }
-.book-open { display: block; }
-.book-open > .book-cover { height: auto; aspect-ratio: 3 / 4; padding: 0; position: relative; justify-content: center; gap: 4px; border-radius: 6px; box-shadow: 0 3px 10px #24382f1a; }
+.cover-frame:has(.book-menu[open]) { z-index: 4; }
+.book-open { display: block; container-type: inline-size; border-radius: 3px 7px 7px 3px; }
+.book-open > .book-cover {
+  position: relative;
+  height: auto;
+  aspect-ratio: 3 / 4;
+  padding: 0;
+  justify-content: center;
+  border-radius: inherit;
+  box-shadow: 0 4px 9px #24382f18, 0 1px 2px #24382f1a;
+}
 .book-open > .book-cover :deep(.book-cover-img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.book-open > .book-cover :deep(span) { max-height: 68%; font-size: clamp(15px, 3vw, 23px); letter-spacing: 3px; }
-.book-card h2, .book-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.book-card h2 { margin: 6px 0 2px; font-size: 14px; }
-.book-meta { margin: auto 0 4px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: #657569; }
-.shelf-progress { display: block; flex-shrink: 0; height: 2.5px; width: 100%; border-radius: 999px; accent-color: var(--accent, #315d4d); }
+.book-open[data-tone="1"] > .book-cover:not(.has-image) { background-color: #d4dfe3; color: #334f5d; }
+.book-open[data-tone="2"] > .book-cover:not(.has-image) { background-color: #ebdad0; color: #734536; }
+.book-open[data-tone="3"] > .book-cover:not(.has-image) { background-color: #dedbe5; color: #514967; }
+/* A subtle binding and an inset title frame on generated jackets only. */
+.book-open > .book-cover:not(.has-image) {
+  background-image: linear-gradient(90deg, #19291c12, transparent 3%, #19291c17 5%, #ffffff40 6%, transparent 8%);
+}
+.book-open > .book-cover:not(.has-image)::before {
+  content: "";
+  position: absolute;
+  inset: 8% 10% 24% 14%;
+  border-block: 1px solid currentColor;
+  opacity: .32;
+}
+.book-open > .book-cover :deep(span) {
+  position: absolute;
+  top: 42%;
+  left: 52%;
+  transform: translate(-50%, -50%);
+  max-height: none;
+  font-size: min(11.5cqw, 22px);
+  line-height: 1.2;
+  letter-spacing: .08em;
+  white-space: nowrap;
+}
+.book-open > .book-cover :deep(small) {
+  position: absolute;
+  left: 10%;
+  bottom: 9%;
+  font-size: clamp(10px, 8cqw, 12px);
+  line-height: 1;
+  letter-spacing: .04em;
+  opacity: 1;
+}
+.book-card h2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin: 10px 0 3px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.book-card h2 a:is(:hover, :focus-visible) { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.book-card .book-author, .book-meta { color: var(--ink-muted); font-size: 13px; line-height: 1.5; }
+.book-card .book-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 6px; }
+.book-meta { display: block; margin: auto 0 6px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.needs-source { color: #864320; }
+.shelf-progress { display: block; flex-shrink: 0; height: 3px; width: 100%; border-radius: 999px; accent-color: var(--accent); }
 progress.shelf-progress { appearance: none; border: 0; overflow: hidden; background: #dce3d9; }
 progress.shelf-progress::-webkit-progress-bar { background: #dce3d9; border-radius: 999px; }
 progress.shelf-progress::-webkit-progress-value { background: var(--accent, #315d4d); border-radius: 999px; }
 progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d); border-radius: 999px; }
-.book-menu summary { position: absolute; right: 4px; bottom: 4px; display: grid; place-items: center; width: 28px; height: 19px; border-radius: 999px; background: rgba(252, 251, 248, .80); color: #315d4d; border: 1px solid rgba(49, 93, 77, .14); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); cursor: pointer; font-size: 14px; line-height: 1; }
-.book-menu summary::after { content: ''; position: absolute; inset: -6px; clip-path: inset(0 2px 2px 0); }
+.book-menu summary {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  cursor: pointer;
+  color: var(--btn-ink);
+}
+.book-menu summary svg { width: 32px; height: 26px; padding: 3px; border-radius: 8px; background: var(--paper-surface); }
+.book-menu[open] summary svg, .book-menu summary:hover svg { color: white; background: var(--accent); }
+.book-menu summary:focus-visible, .book-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.book-menu summary:focus-visible { outline-offset: -3px; border-radius: 10px; }
 .book-menu summary::-webkit-details-marker { display: none; }
-.book-menu-items { position: absolute; right: 4px; top: calc(100% - 4px); z-index: 2; display: grid; min-width: max-content; padding: 4px; border: 1px solid #dce1d8; border-radius: 10px; background: #fcfbf8; box-shadow: 0 3px 14px #17302025; }
+.book-menu-items { position: absolute; right: 4px; top: calc(100% - 4px); z-index: 3; display: grid; min-width: max-content; padding: 4px; border: 1px solid #dce1d8; border-radius: 10px; background: #fcfbf8; box-shadow: 0 3px 14px #17302025; }
 .book-menu-items button { min-height: 44px; border: 0; background: transparent; text-align: left; padding: 6px 10px; border-radius: 6px; cursor: pointer; color: inherit; }
+.book-menu-items button:last-child { color: #a33434; }
 .book-menu-items button:is(:hover, :focus-visible) { background: #edf1ec; }
 .search-cover { width: 50px; height: 70px; flex: 0 0 50px; padding: 0; justify-content: center; }
 .search-cover :deep(span) { font-size: 12px; text-align: center; }
@@ -839,28 +986,17 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
 .library :deep(.el-tabs__item:focus-visible) { outline: 2px solid #315d4d; outline-offset: -2px; }
 @media (max-width: 650px) {
   .library { padding-top: 8px; min-height: calc(100dvh - 64px); padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
-  .page-heading { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 4px; }
-  .page-heading h1 { margin-bottom: 2px; }
-  .page-heading > div { min-width: 0; flex: 0 1 auto; }
-  .shelf-heading-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto; width: auto; margin-top: 6px; padding-bottom: 1px; }
+  .page-heading { margin-bottom: 10px; }
+  .page-heading > div { flex: 0 1 auto; }
+  .page-heading h1 { font-size: 22px; }
+  .shelf-heading-actions { gap: 6px; margin-left: auto; }
   .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
-    width: auto; min-height: 32px; margin: 0; padding: 4px 10px; white-space: nowrap;
-    font-size: 12px; border-radius: var(--radius-control); color: var(--btn-ink); background: var(--btn-bg); border: 1px solid var(--btn-border);
+    padding: 6px 8px; font-size: 12px;
   }
-  .library :deep(.el-tabs__header) { margin-bottom: 4px; }
-  .shelf-filter-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 6px; margin: 4px 0 8px; }
-  .shelf-filter-row :deep(.el-button), .shelf-filter-row :deep(.el-input__wrapper) { min-height: 44px; }
-  .shelf-filter-row :deep(.el-button) { padding: 6px 10px; margin: 0; font-size: 13px; }
-  .shelf-filter-row .count { grid-column: 1 / -1; display: block; margin: 0; font-size: 12px; line-height: 1.3; }
-  .book-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 14px; }
-  .book-card { padding: 0; background: transparent; box-shadow: none; border: 0; }
-  .book-open > .book-cover { border-radius: 6px; }
-  .book-open > .book-cover :deep(span) { font-size: 13px; letter-spacing: 1.5px; line-height: 1.35; max-height: 62%; }
-  .book-open > .book-cover :deep(small) { position: absolute; left: 4px; right: 36px; bottom: 9px; font-size: 8px; letter-spacing: 0; line-height: 1; text-align: left; white-space: nowrap; }
-  .book-card h2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3; min-height: 2.6em; font-size: 12px; }
-  .book-author { font-size: 10.5px; color: #596960; }
-  .book-meta { font-size: 10px; }
-  .book-card:nth-child(4n + 1) .book-menu-items { left: 0; right: auto; }
+  .library :deep(.el-tabs__header) { margin-bottom: 12px; }
+  .book-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 22px 14px; }
+  .book-card h2 { font-size: 14px; margin-top: 8px; }
+  .book-card .book-author, .book-meta { font-size: 12px; }
   .search-row :deep(.el-input) { flex: 1 1 0%; max-width: 100%; }
   .discovery-search-row { flex-wrap: wrap; gap: 8px; }
   .discovery-search-row :deep(.el-input) { flex: 1 1 180px; min-width: 0; max-width: 100%; }
@@ -870,13 +1006,61 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
   .search-copy { grid-column: 2; grid-row: 1; }
   .discovery-add { grid-column: 2; grid-row: 2; justify-self: start; min-height: 44px; max-width: 100%; margin: 0; }
 }
-@media (max-width: 374px) {
-  .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 12px; }
-  .book-card:nth-child(4n + 1) .book-menu-items { left: auto; right: 4px; }
+@media (max-width: 650px) {
+  .book-menu-items { right: 0; min-width: min(100%, 94px); }
+  .book-menu-items button { padding-inline: 6px; }
+  .book-card:nth-child(4n + 1) .book-menu-items { left: 0; right: auto; }
+}
+@media (max-width: 499px) {
+  .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 12px; }
+  .book-card:nth-child(4n + 1) .book-menu-items { left: auto; right: 0; }
   .book-card:nth-child(3n + 1) .book-menu-items { left: 0; right: auto; }
+}
+@media (max-width: 359px) {
+  .book-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .book-card:nth-child(3n + 1) .book-menu-items { left: auto; right: 0; }
+  .book-card:nth-child(2n + 1) .book-menu-items { left: 0; right: auto; }
 }
 .library.dragging-files { outline: 2px dashed var(--accent, #315d4d); outline-offset: -2px; }
 .import-read { min-height: 44px; }
+.shelf-toast {
+  position: fixed;
+  left: 50%;
+  bottom: max(20px, calc(12px + env(safe-area-inset-bottom)));
+  transform: translateX(-50%);
+  z-index: 40;
+  width: min(calc(100vw - 24px), 440px);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid #c7d9cb;
+  border-radius: 12px;
+  background: #f3f9f4;
+  box-shadow: 0 8px 24px #17302026;
+}
+.shelf-toast :deep(.el-alert) {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 24px 6px 0;
+  border: 0;
+  background: transparent;
+}
+.shelf-toast :deep(.el-alert__content) { min-width: 0; }
+.shelf-toast :deep(.el-alert__title) {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #315d4d;
+}
+.shelf-toast :deep(.el-alert__close-btn) { color: #315d4d; }
+.shelf-toast .import-read { flex: 0 0 auto; white-space: nowrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .shelf-toast { animation: shelf-toast-lifetime 3000ms ease-in-out; }
+  @keyframes shelf-toast-lifetime { 0%, 100% { opacity: 0; } 5.333%, 94.667% { opacity: 1; } }
+}
 .shelf-heading-actions .file-button:not(.disabled):hover, .shelf-heading-actions :deep(.el-button:not(:disabled):hover) { background: #e8eee6; }
 .shelf-heading-actions .file-button:not(.disabled):active, .shelf-heading-actions :deep(.el-button:not(:disabled):active) { background: #e2e9df; }
 @media (prefers-reduced-motion: no-preference) {
@@ -884,15 +1068,48 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
     transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease-out, color 160ms ease-out, box-shadow 160ms ease-out;
   }
 }
-/* Compact current-page organization; badges never intercept the cover/menu. */
-.shelf-organization { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:4px 0 10px; font-size:12px; min-width:0; }
-.shelf-organization label { display:flex; align-items:center; gap:6px; min-width:0; }
-.shelf-organization :is(button,select) { min-height:36px; max-width:100%; padding:4px 10px; border:1px solid var(--btn-border); border-radius:var(--radius-control); color:var(--btn-ink); background:var(--btn-bg); box-shadow:var(--btn-shadow); }
-.shelf-organization button:disabled { opacity:.45; cursor:default; }
-.shelf-organization button:not(:disabled) { cursor:pointer; }
-.shelf-organization p { flex-basis:100%; margin:0; }
+.shelf-toolbar, .shelf-organization, .shelf-organization label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.shelf-toolbar { justify-content: space-between; margin-bottom: 20px; }
+.shelf-filter-row { flex: 1; flex-wrap: nowrap; max-width: 500px; margin: 0; }
+.shelf-filter-row :deep(.el-input) { --el-input-placeholder-color: var(--ink-muted); --el-input-focus-border-color: var(--accent); }
+.shelf-filter-row :deep(.el-input__prefix) { color: var(--ink-muted); }
+.library :deep(.el-empty__description p) { color: var(--ink-muted); }
+.clear-shelf-filter { min-height: 44px; }
+.shelf-organization { flex-wrap: wrap; font-size: 14px; }
+.shelf-organization .count { display: block; margin: 0 10px 0 0; color: var(--ink-muted); }
+.shelf-organization label { gap: 6px; }
+.shelf-organization :is(button,select) {
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--btn-border);
+  border-radius: var(--radius-control);
+  color: var(--btn-ink);
+  background: var(--btn-bg);
+  cursor: pointer;
+}
+.shelf-organization :is(button,select):enabled:hover { background: #e8eee6; }
+.shelf-organization button:disabled { opacity: .55; cursor: default; }
+.shelf-status { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: -8px 0 16px; color: var(--ink-muted); }
+@media (max-width: 800px) {
+  .shelf-toolbar { flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 16px; }
+  .shelf-filter-row, .shelf-filter-row :deep(.el-input) { max-width: none; }
+  .shelf-organization { font-size: 13px; gap: 8px; }
+  .shelf-organization .count { margin-right: auto; }
+  .shelf-organization select { font-size: 16px; }
+}
+@media (max-width: 380px) {
+  .shelf-organization label span { display: none; }
+  .shelf-organization :is(button,select) { padding-inline: 7px; }
+  .page-heading h1 { font-size: 20px; }
+  .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) { padding-inline: 6px; }
+}
 .book-pin-badge,.book-update-badge { position:absolute; top:4px; pointer-events:none; padding:2px 4px; border-radius:5px; font-size:10px; line-height:1.2; color:#fcfbf8; background:#315d4d; font-weight:600; }
 .book-pin-badge { left:4px; }
 .book-update-badge { right:4px; background:#81522f; }
-@media(max-width:650px) { .shelf-organization :is(button,select) { min-height:44px; } .shelf-organization select { font-size:16px; } }
+
 </style>

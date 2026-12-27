@@ -457,6 +457,16 @@ function jumpOnlyMatch(event: KeyboardEvent) {
   if (entry && typeof entry.id === 'number') { event.preventDefault(); void changeChapter(entry.id) }
 }
 const title = computed(() => content.value?.chapter.title ?? '正在打开…')
+const chapterDetails = computed(() => {
+  const details = [offline.value ? '离线缓存' : '正文']
+  if (!/^\s*第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章回节]/u.test(title.value)) {
+    details.push(`第 ${index.value + 1} 章`)
+  }
+  const chapter = content.value
+  if (chapter && chapter.word_count > 0) details.push(`${chapter.word_count} 字`)
+  if (chapter?.is_overridden) details.push('已单章换源')
+  return details.join(' · ')
+})
 const status = computed(() => conflict.value ? '进度有冲突' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
 class NewerReadingCheckpoint extends Error {}
 type Departure = { epoch: number; checkpoint: Promise<void>; hadPut: boolean; resume?:()=>void }
@@ -1025,12 +1035,23 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 <template>
   <main class="reader" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), '--reader-family': fontAppearance.family.value, '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight, '--reader-para-gap': paragraphGaps[paragraphGap].value, '--reader-text-indent': paragraphIndent ? '2em' : '0', '--reader-max-width': readerWidths[readerWidth].pixels + 'px', '--reader-footer-height': footerHeight ? footerHeight + 'px' : undefined }">
     <header ref="readerHeader" v-show="!immersive" class="reader-header">
-      <RouterLink to="/bookshelf" aria-label="返回书架">← 书架</RouterLink>
-      <span class="reader-book-title">{{ book?.name ?? '阅读器' }}</span>
+      <RouterLink to="/bookshelf" aria-label="返回书架">
+        <svg class="reader-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6l-6 6 6 6" /></svg><span>书架</span>
+      </RouterLink>
+      <span class="reader-book-title" :title="book?.name">{{ book?.name ?? '阅读器' }}</span>
       <div class="reader-header-actions">
-        <button ref="directoryTrigger" aria-haspopup="dialog" aria-controls="reader-directory" :disabled="booting || !toc" @click="openDirectory">目录</button>
-        <button type="button" class="reader-day-night" :aria-label="config.theme === 'night' ? '切换到日间模式' : '切换到夜间模式'" :disabled="config.loading || booting || loading || restoring" @click="toggleDayNight">{{ config.theme === 'night' ? '日间' : '夜间' }}</button>
-        <button ref="settingsToggle" type="button" class="reader-settings-toggle" :aria-expanded="settingsOpen" aria-controls="reader-settings" :disabled="booting || loading || restoring" @click="toggleSettings()">设置</button>
+        <button ref="directoryTrigger" aria-haspopup="dialog" aria-controls="reader-directory" :disabled="booting || !toc" @click="openDirectory">
+          <svg class="reader-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11" /></svg><span>目录</span>
+        </button>
+        <button type="button" class="reader-day-night" :aria-label="config.theme === 'night' ? '切换到日间模式' : '切换到夜间模式'" :disabled="config.loading || booting || loading || restoring" @click="toggleDayNight">
+          <svg class="reader-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <g v-if="config.theme === 'night'"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1" /></g>
+            <path v-else d="M20.6 14.6A9 9 0 0 1 9.4 3.4a9 9 0 1 0 11.2 11.2Z" />
+          </svg><span>{{ config.theme === 'night' ? '日间' : '夜间' }}</span>
+        </button>
+        <button ref="settingsToggle" type="button" class="reader-settings-toggle" :aria-expanded="settingsOpen" aria-controls="reader-settings" :disabled="booting || loading || restoring" @click="toggleSettings()">
+          <svg class="reader-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3" /><circle cx="8.5" cy="7" r="2.5" /><circle cx="15.5" cy="17" r="2.5" /></svg><span>设置</span>
+        </button>
       </div>
     </header>
     <div class="reader-messages" :class="{ 'without-header': immersive }">
@@ -1061,7 +1082,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       <h3 v-if="previewContent">{{ previewContent.chapter.title }}</h3>
       <pre v-if="previewContent">{{ previewContent.content }}</pre>
     </section>
-    <section ref="viewport" class="reader-viewport" :aria-busy="loading || restoring" aria-label="章节阅读区" tabindex="0" @scroll="scroll" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @click="onReaderTap">
+    <section ref="viewport" class="reader-viewport" :aria-busy="booting || loading || restoring" aria-label="章节阅读区" tabindex="0" @scroll="scroll" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @click="onReaderTap">
       <div v-if="loading" class="reader-state" role="status">正在翻开这一页…</div>
       <div v-else-if="error" class="reader-state" role="alert">
         <p>{{ error }}</p>
@@ -1071,7 +1092,14 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
         </div>
         <RouterLink to="/bookshelf">返回书架</RouterLink>
       </div>
-      <article ref="article" v-show="!loading && !error && (!recovery || content)" class="reader-article"><span class="reader-kicker">{{ offline ? '离线缓存' : '正文' }} · 第 {{ index + 1 }} 章<template v-if="content?.is_overridden"> · 已单章换源</template></span><h1>{{ title }}</h1><div ref="body" class="chapter-body"><p v-for="(para, i) in paragraphs" :key="i + ':' + para.start" class="chapter-paragraph" :data-start="para.start">{{ para.text }}</p></div><p v-if="content" class="chapter-end">本章完<template v-if="content.next_chapter_index == null"> · 已是最后一章</template></p></article>
+      <article ref="article" v-show="!loading && !error && (!recovery || content)" class="reader-article">
+        <h1>{{ title }}</h1>
+        <div class="reader-kicker">{{ chapterDetails }}</div>
+        <div ref="body" class="chapter-body">
+          <p v-for="(para, i) in paragraphs" :key="i + ':' + para.start" class="chapter-paragraph" :data-start="para.start">{{ para.text }}</p>
+        </div>
+        <p v-if="content" class="chapter-end">本章完<template v-if="content.next_chapter_index == null"> · 已是最后一章</template></p>
+      </article>
     </section>
     <p v-if="immersive" class="reader-chapter-mark" aria-hidden="true">
       <span class="reader-chapter-mark-title">{{ title }}</span>
@@ -1103,7 +1131,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
           </div>
         </div>
         </section>
-        <section class="reader-setting-card" aria-label="排版"><h3>排版</h3>
+        <section class="reader-setting-card reader-layout-card" aria-label="排版"><h3>排版</h3>
         <div class="reader-setting-group">
           <span class="reader-setting-label">字号 {{ config.fontSize }}px</span>
           <div class="reader-setting-actions">
@@ -1157,9 +1185,13 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
     <footer ref="readerFooter" v-show="!immersive || atChapterBottom" class="reader-footer">
       <div v-if="chapterProgressVisible" class="reader-chapter-track" role="progressbar" aria-label="本章阅读进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="scrollPercent"><span :style="{ width: scrollPercent + '%' }" /></div>
       <div class="reader-nav">
-        <button class="reader-nav-button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.prev_chapter_index == null" @click="changeChapter(content!.prev_chapter_index!)">上一章</button>
+        <button class="reader-nav-button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.prev_chapter_index == null" @click="changeChapter(content!.prev_chapter_index!)">
+          <svg class="reader-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6l-6 6 6 6" /></svg><span>上一章</span>
+        </button>
         <span v-if="chapterProgressVisible" class="reader-progress">阅读进度 {{ scrollPercent }}%</span><span v-else class="reader-progress">阅读进度暂不可用</span>
-        <button class="reader-nav-button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.next_chapter_index == null" @click="changeChapter(content!.next_chapter_index!)">下一章</button>
+        <button class="reader-nav-button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.next_chapter_index == null" @click="changeChapter(content!.next_chapter_index!)">
+          <span>下一章</span><svg class="reader-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6l6 6-6 6" /></svg>
+        </button>
       </div>
       <span class="reader-status" role="status">{{ status }}</span>
     </footer>
@@ -1172,8 +1204,10 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
         <input v-model="directoryQuery" class="toc-search" type="search" aria-label="搜索章节" @keydown.enter="jumpOnlyMatch" placeholder="按章节名称搜索">
         <button v-if="directoryQuery" type="button" class="toc-clear" @click="clearDirectoryQuery">清空</button>
       </div>
-      <p class="toc-count" role="status">{{ directoryUnavailable ? `目录暂不可用，已知共 ${toc?.total} 章` : directoryQuery.trim() ? `匹配 ${matchedChapterCount} / ${readableChapterCount} 章` : `共 ${readableChapterCount} 章` }}{{ offline ? '（离线模式：仅搜索当前已加载目录）' : '' }}</p>
-      <p v-if="currentDirectoryPosition && readableChapterCount" class="toc-count" role="status">当前{{ directoryComplete ? '' : '已加载目录' }}第 {{ currentDirectoryPosition.number }} / {{ readableChapterCount }} 章（{{ currentDirectoryPosition.percent }}%）</p>
+      <div class="toc-summary">
+        <p class="toc-count" role="status">{{ directoryUnavailable ? `目录暂不可用，已知共 ${toc?.total} 章` : directoryQuery.trim() ? `匹配 ${matchedChapterCount} / ${readableChapterCount} 章` : `共 ${readableChapterCount} 章` }}{{ offline ? '（离线模式：仅搜索当前已加载目录）' : '' }}</p>
+        <p v-if="currentDirectoryPosition && readableChapterCount" class="toc-count" role="status">当前{{ directoryComplete ? '' : '已加载目录' }}第 {{ currentDirectoryPosition.number }} / {{ readableChapterCount }} 章（{{ currentDirectoryPosition.percent }}%）</p>
+      </div>
       <p v-if="conflict" role="status">请先处理阅读进度冲突，再切换章节。</p>
       <div class="toc-actions">
         <button type="button" @click="directoryNewestFirst = !directoryNewestFirst">{{ directoryNewestFirst ? '倒序' : '正序' }}</button>
@@ -1188,9 +1222,12 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 .reader {
   --reader-bg: rgb(246, 241, 231);
   --reader-ink: #423c30;
-  --reader-muted: #8b816d;
+  --reader-muted: #6e624d;
   background: var(--reader-bg);
   color: var(--reader-ink);
+  --reader-line: color-mix(in srgb, var(--reader-ink) 16%, transparent);
+  --reader-subtle: color-mix(in srgb, var(--reader-ink) 6%, var(--reader-bg));
+  --reader-active: color-mix(in srgb, var(--reader-ink) 13%, var(--reader-bg));
   color-scheme: light;
   height: 100dvh;
   display: flex;
@@ -1201,33 +1238,33 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 .reader[data-theme=day] {
   --reader-bg: #fbfbf7;
   --reader-ink: #303930;
-  --reader-muted: #7c897c;
+  --reader-muted: #566757;
 }
 .reader[data-theme=night] {
   --reader-bg: #1d2422;
   --reader-ink: #c6cfc7;
-  --reader-muted: #849187;
+  --reader-muted: #a2b0a8;
   color-scheme: dark;
 }
 .reader[data-theme=green] {
   --reader-bg: #dce8d8;
   --reader-ink: #334831;
-  --reader-muted: #778d72;
+  --reader-muted: #4d684a;
 }
 .reader[data-theme=paper] {
   --reader-bg: rgb(246, 241, 231);
   --reader-ink: #423c30;
-  --reader-muted: #8b816d;
+  --reader-muted: #6e624d;
 }
 
 .reader button, .reader select {
   background: transparent;
   color: inherit;
-  border: 1px solid #8884;
+  border: 1px solid var(--reader-line);
   border-radius: var(--radius-control, 10px);
   padding: 7px 12px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: 14px;
 }
 .reader button:disabled {
   opacity: .35;
@@ -1250,44 +1287,52 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 20px;
+  gap: 16px;
   min-height: 64px;
-  height: auto;
-  flex-shrink: 0;
   padding-block: max(9px, env(safe-area-inset-top)) 9px;
-  padding-inline: max(18px, env(safe-area-inset-left)) max(18px, env(safe-area-inset-right));
-  border-bottom: 1px solid #8882;
-  font-size: 13px;
+  padding-inline: max(16px, (100% - 1080px) / 2, env(safe-area-inset-left)) max(16px, (100% - 1080px) / 2, env(safe-area-inset-right));
+  border-bottom: 1px solid var(--reader-line);
+  font-size: 14px;
 }
-.reader-header button, .reader-header a {
-  flex-shrink: 0;
-  white-space: nowrap;
+.reader-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
-.reader-header a {
+.reader-header button, .reader-header a, .reader .reader-nav-button {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex: none;
   min-width: 44px;
   min-height: 44px;
-}
-.reader-header span {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  gap: 6px;
   white-space: nowrap;
-  min-width: 0;
-  flex: 1;
+  border: 0;
 }
-.reader-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
+.reader-header a { gap: 2px; }
+.reader-header-actions { display: flex; gap: 4px; }
+.reader-header-actions button { padding-inline: 10px; }
 .reader-book-title {
   flex: 1;
   min-width: 0;
+  padding-left: 16px;
+  border-left: 1px solid var(--reader-line);
+  color: var(--reader-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.reader-header-actions button[aria-expanded=true] { background: var(--reader-active); }
+@media (hover: hover) {
+  .reader-header button:enabled:hover, .reader .reader-nav-button:enabled:hover,
+  .toc-dialog button:enabled:hover { background: var(--reader-active); }
+  .reader-header a:hover { text-decoration: underline; text-underline-offset: 4px; }
 }
 .reader-messages {
   top: calc(64px + env(safe-area-inset-top));
@@ -1310,22 +1355,26 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 }
 .reader-article {
   width: min(100%, var(--reader-max-width, 800px));
-  padding-top: calc(80px + env(safe-area-inset-top));
+  padding-top: calc(104px + env(safe-area-inset-top));
   padding-inline: max(22px, env(safe-area-inset-left)) max(22px, env(safe-area-inset-right));
   padding-bottom: 0;
   margin: auto;
 }
-.reader-kicker {
-  color: var(--reader-ink);
-  opacity: .8;
-  font-size: 11px;
-  letter-spacing: .5px;
-}
 .reader h1 {
   font-family: var(--reader-family, system-ui);
-  font-size: 29px;
-  line-height: 1.5;
-  margin: 20px 0 42px;
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  margin: 0;
+}
+.reader-kicker {
+  color: var(--reader-muted);
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 10px 0 30px;
+  font-variant-numeric: tabular-nums;
 }
 .chapter-body {
   font-family: var(--reader-family, system-ui);
@@ -1334,6 +1383,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   overflow-wrap: anywhere;
   word-break: normal;
   margin: 0;
+  line-break: strict;
 }
 .chapter-paragraph {
   text-indent: var(--reader-text-indent, 2em);
@@ -1346,7 +1396,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   text-align: center;
   font-size: 12px;
   color: var(--reader-muted);
-  padding: 40px;
+  padding: 32px 12px;
 }
 .reader-state {
   text-align: center;
@@ -1391,49 +1441,42 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 .reader-footer {
   bottom: 0;
   display: flex;
-  flex-wrap: wrap;
   flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-  padding-top: 14px;
-  padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right));
-  padding-bottom: calc(14px + env(safe-area-inset-bottom));
-  border-top: 1px solid #8882;
-  flex-shrink: 0;
-  font-size: 10px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 max(14px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  border-top: 1px solid var(--reader-line);
 }
 .reader-chapter-track {
-  position: relative;
-  width: 100%;
+  width: min(100%, var(--reader-max-width, 800px));
   height: 3px;
   border-radius: 999px;
-  background: #8883;
+  background: var(--reader-line);
   overflow: hidden;
 }
 .reader-chapter-track > span {
   display: block;
   height: 100%;
-  background: var(--reader-ink);
-  opacity: .55;
-  transition: width .15s linear;
+  background: var(--reader-muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reader-chapter-track > span { transition: width .15s linear; }
 }
 .reader-nav {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  margin: 0;
+  gap: 8px;
+  width: min(100%, var(--reader-max-width, 800px));
 }
-.reader-nav-button {
-  flex: 0 0 auto;
-  white-space: nowrap;
+.reader .reader-nav-button {
+  background: var(--reader-subtle);
+  padding-inline: 14px;
 }
 .reader-progress {
   color: var(--reader-muted);
-  font-size: 12px;
-  white-space: nowrap;
-  flex: 1 1 auto;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
   text-align: center;
 }
 .reader-status {
@@ -1482,10 +1525,11 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   margin-inline: auto;
   display: flex;
   flex-direction: column;
-  max-block-size: min(60dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(12px, env(safe-area-inset-top))));
+  max-block-size: min(70dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(12px, env(safe-area-inset-top))));
   overflow: hidden;
-  border: 1px solid #8884;
-  border-radius: 12px 12px 0 0;
+  border: 1px solid var(--reader-line);
+  border-radius: 16px 16px 0 0;
+  box-shadow: 0 -8px 30px #121c1914;
   font-size: 14px;
 }
 .reader-settings-head {
@@ -1494,89 +1538,88 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left));
-  border-bottom: 1px solid #8882;
+  padding: 8px max(18px, env(safe-area-inset-right)) 8px max(18px, env(safe-area-inset-left));
+  border-bottom: 1px solid var(--reader-line);
 }
 .reader-settings-head h2 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 650;
+  font-size: 17px;
+  font-weight: 600;
 }
 .reader-settings-scroll {
   min-height: 0;
   overflow: auto;
   overscroll-behavior-y: contain;
-  padding: 8px max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left));
+  padding: 16px max(18px, env(safe-area-inset-right)) 20px max(18px, env(safe-area-inset-left));
 }
 .reader-settings-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px 28px;
   align-items: start;
 }
 .reader-setting-card {
   min-width: 0;
   display: grid;
-  gap: 6px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--reader-ink) 5%, var(--reader-bg));
-  padding: 9px 10px;
+  gap: 10px;
 }
-.reader-setting-card h3 {
-  font-size: 12.5px;
-  margin: 0;
-}
+.reader-layout-card { grid-column: 2; grid-row: 1 / 3; }
+.reader-setting-card h3 { font-size: 15px; margin: 0; }
 .reader-setting-group {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
 }
 .reader-setting-label {
-  color: var(--reader-ink);
-  font-size: 12px;
+  font-size: 14px;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
-.reader-setting-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.reader-setting-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.reader-quick-card .reader-setting-actions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  width: 100%;
 }
-.reader-setting-actions button.active {
-  border-color: var(--reader-ink);
-  color: var(--reader-ink);
-}
-.reader-header-actions button, .reader-nav-button {
-  box-sizing: border-box;
-  min-width: 44px;
-  min-height: 44px;
-}
-
-.reader-quick-card { grid-column: 1 / -1; }
-.reader-quick-card .reader-setting-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; }
-.reader-quick-card .reader-setting-group:has(.reader-setting-label) .reader-setting-actions { width: auto; gap: 3px; padding: 2px; border-radius: var(--radius-control, 10px); background: color-mix(in srgb, var(--reader-ink) 8%, var(--reader-bg)); }
+.reader-quick-card .reader-setting-label + .reader-setting-actions { width: auto; }
 .reader-settings :deep(button), .reader-settings :deep(select) {
-  min-height: 34px;
-  min-width: 0;
-  padding: 4px 8px;
+  min-height: 38px;
+  min-width: 44px;
+  padding: 6px 10px;
   border-radius: 8px;
-  font-size: 12.5px;
-  background: color-mix(in srgb, var(--reader-ink) 4%, var(--reader-bg));
+  border: 1px solid var(--reader-line);
+  font-size: 14px;
   color: var(--reader-ink);
+  background: var(--reader-subtle);
 }
-.reader-settings :deep(select) { min-height: 36px; font-size: 16px; }
-.reader-settings-head button { min-height: 30px; border-radius: var(--radius-control, 10px); }
-.reader-quick-card .reader-setting-group:has(.reader-setting-label) button { min-height: 30px; border-radius: var(--radius-control, 10px); }
-.reader-segments { flex-wrap: nowrap; gap: 2px; padding: 2px; border-radius: 10px; background: color-mix(in srgb, var(--reader-ink) 9%, var(--reader-bg)); }
-.reader-segments button { border-color: transparent; background: transparent; min-height: 32px; white-space: nowrap; }
-.reader-segments button.active { background: var(--reader-bg); border-color: var(--reader-ink); font-weight: 600; box-shadow: 0 1px 3px #0002; }
-
+.reader-settings :deep(select) { font-size: 16px; min-width: 144px; }
+.reader-settings-head button, .reader-setting-actions button.active {
+  background: var(--reader-ink);
+  color: var(--reader-bg);
+  border-color: transparent;
+  font-weight: 600;
+}
+.reader-settings-head button { padding-inline: 18px; }
+.reader-segments {
+  flex-wrap: nowrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--reader-subtle);
+}
+.reader-segments button:not(.active) { border-color: transparent; background: transparent; }
+.reader-segments button { white-space: nowrap; }
+@media (hover: hover) {
+  .reader-setting-card :deep(button:enabled:not(.active):hover) { background: var(--reader-active); }
+}
 .toc-dialog {
   width: min(520px, 95vw);
   max-height: calc(100dvh - 32px);
   overflow: auto;
-  border: 1px solid #8884;
-  border-radius: 10px;
+  border: 1px solid var(--reader-line);
+  border-radius: 16px;
   color: var(--reader-ink);
   background: var(--reader-bg);
   padding: 18px;
@@ -1592,7 +1635,8 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 }
 .toc-heading h2 {
   font-size: 18px;
-  font-weight: 500;
+  font-weight: 600;
+  margin: 0;
 }
 .toc-search-row {
   display: flex;
@@ -1610,72 +1654,83 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   background: var(--reader-bg);
   color: var(--reader-ink);
 }
+.toc-search::placeholder { color: var(--reader-muted); }
+.toc-search:focus-visible { outline: 2px solid var(--reader-ink); outline-offset: 1px; }
 .toc-clear {
   flex-shrink: 0;
   white-space: nowrap;
 }
+.toc-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin: 12px 0;
+}
 .toc-count {
-  margin: 8px 0 4px;
-  font-size: 12px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
   color: var(--reader-muted);
 }
 .toc-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin: 8px 0;
+  margin: 8px 0 12px;
 }
-
+.toc-actions button:last-child { margin-left: auto; }
+.toc-dialog :deep(.virtual-list button) { font-size: 15px; }
+.toc-dialog :deep(.virtual-list button[aria-current]) {
+  background: var(--reader-active);
+  border-radius: 8px;
+  border-color: transparent;
+  font-weight: 600;
+}
+.toc-dialog :deep(.virtual-list button[aria-current]::before) {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  margin-right: 8px;
+  vertical-align: middle;
+}
 @media (min-width: 651px) {
   .reader-article {
     padding-inline: max(42px, env(safe-area-inset-left)) max(42px, env(safe-area-inset-right));
   }
 }
+@media (max-width: 700px) {
+  .reader-settings-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .reader-layout-card { grid-column: auto; grid-row: auto; }
+  .reader-setting-card + .reader-setting-card { border-top: 1px solid var(--reader-line); padding-top: 16px; }
+  .reader-settings { max-block-size: min(58dvh, calc(100dvh - var(--reader-footer-height, 84px) - 72px - env(safe-area-inset-top))); }
+}
+@media (max-width: 650px), (pointer: coarse) {
+  .reader :is(button, select), .reader-settings :deep(button), .reader-settings :deep(select) { min-height: 44px; }
+  .reader-settings :deep(button) { padding-inline: 8px; }
+  .reader select, .reader input { font-size: 16px; }
+}
 @media (max-width: 650px) {
-  .reader-settings { max-block-size: min(44dvh, calc(100dvh - var(--reader-footer-height, 84px) - 72px - env(safe-area-inset-top))); }
-  .reader-header {
-    flex-wrap: nowrap;
-    gap: 8px;
-  }
-  .reader :is(button, select):not(.reader-settings *) {
-    min-height: 44px;
-  }
-  .reader-header-actions {
-    gap: 4px;
-    max-width: 100%;
-    min-width: 0;
-    flex-wrap: nowrap;
-  }
-  .reader-header-actions button {
-    padding-inline: 5px;
-  }
-  .reader-article {
-    padding-top: calc(72px + env(safe-area-inset-top));
-  }
-  .reader h1 {
-    font-size: 25px;
-    margin-bottom: 28px;
-  }
-  .reader-footer {
-    padding-top: 10px;
-  }
-  .reader-nav {
-    gap: 8px;
-  }
-  .reader-status {
-    text-align: left;
-  }
-  .reader select, .reader input {
-    font-size: 16px;
-  }
-  .reader-messages {
-    top: calc(72px + env(safe-area-inset-top));
-  }
+  .reader-header { gap: 10px; padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
+  .reader-book-title { padding-left: 10px; font-size: 13px; }
+  .reader-header-actions button { padding-inline: 6px; }
+  .reader-header-actions .reader-icon { display: none; }
+  .reader-article { padding-top: calc(88px + env(safe-area-inset-top)); }
+  .reader h1 { font-size: 25px; }
+  .reader-kicker { margin: 6px 0 22px; }
+  .reader .reader-nav-button { padding-inline: 8px; gap: 2px; }
+  .toc-dialog { padding: 14px; }
 }
 @media (max-width: 360px) {
-  .reader-header span {
-    display: none;
-  }
+  .reader-header { gap: 6px; }
+  .reader-header-actions { gap: 0; }
+  .reader-book-title { padding-left: 6px; }
+  .reader-settings-scroll { padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
+  .reader-settings :deep(button) { padding-inline: 6px; font-size: 13px; }
+  .reader .reader-nav-button { padding-inline: 6px; }
 }
 @media (max-height: 450px) and (orientation: landscape) {
   .reader-settings {
