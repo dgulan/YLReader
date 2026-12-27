@@ -63,6 +63,14 @@ function touch(slot: string, entry: Entry) {
   covers.set(slot, entry)
 }
 function prune() {
+  let failures=0
+  for(const [slot,e] of covers)if(!e.refs&&!e.pending&&e.failed){
+    if(e.failed.until<=Date.now())releaseCover(slot,e);else failures++
+  }
+  for(const [slot,e] of covers){
+    if(failures<=MAX_COVERS)break
+    if(!e.refs&&!e.pending&&e.failed){failures--;releaseCover(slot,e)}
+  }
   let count = 0, bytes = 0
   for (const entry of covers.values()) {
     if (entry.url) { count++; bytes += entry.bytes ?? 0 }
@@ -156,7 +164,7 @@ export function loadBookCover(owner: string, id: string, raw: string, base = '',
     if (foreground) prioritizeBookCover(owner, id, raw, base, revision)
     return entry.pending
   }
-  if (entry.failed && Date.now() < entry.failed.until) return Promise.reject(entry.failed.cause)
+  if (entry.failed && Date.now() < entry.failed.until) {touch(slot,entry);return Promise.reject(entry.failed.cause)}
   entry.failed = undefined
   const signal = entry.controller.signal
   entry.pending = schedule(entry, foreground, signal, async () => {
@@ -177,7 +185,7 @@ export function loadBookCover(owner: string, id: string, raw: string, base = '',
       if (!signal.aborted && (error instanceof RequestDeadlineError || error instanceof TypeError
         || (error instanceof Error && error.name === 'AbortError')
         || (error instanceof ApiError && [404, 410, 429, 502, 503, 504].includes(error.status)))) {
-        entry.failed = { until: Date.now() + 15_000, cause: error }
+        entry.failed = { until: Date.now() + 15_000, cause: error };touch(slot,entry);prune()
       } else if (!entry.refs) releaseCover(slot, entry)
     }
     throw error

@@ -94,3 +94,10 @@ it('YLB-039 reloads returning admin and ignores old toggle rejection and busy re
  await vi.waitFor(()=>expect(host.textContent).toContain('newrow'))
  expect(host.textContent).not.toContain('oldrow')
 })
+
+it('P2-24 clears successful initial password before stalled account list reload',async()=>{
+ const {fetcher,form,fill,submit,confirmation}=await setup();let finish!:(r:Response)=>void
+ fetcher.mockImplementationOnce(async()=>Response.json({id:'fixture-ordinary',username:'second',disabled:false},{status:201})).mockImplementationOnce(()=>new Promise(r=>{finish=r}))
+ await fill(confirmation,'SevenAa9');await vi.waitFor(()=>expect(form.querySelector('button')?.disabled).toBe(false));submit();await vi.waitFor(()=>expect(finish).toBeDefined())
+ try{expect(form.querySelectorAll<HTMLInputElement>('input')[1]!.value).toBe('');expect(confirmation.value).toBe('')}finally{finish(Response.json([]))}
+})

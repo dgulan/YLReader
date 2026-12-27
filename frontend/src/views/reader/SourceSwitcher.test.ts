@@ -163,3 +163,13 @@ it('renders partial groups, sorts by latency and latest chapter, and cancels on 
   expect(addMapping).toHaveBeenCalledWith('first', { source_id: 'fast', book_url: 'https://fast.example/book', toc_url: 'https://fast.example/toc' })
   for (const pending of searches) pending.resolve({ keyword: '测试小说', total: 0, groups: [], failures: [] })
 })
+
+it('P2-9 closes and aborts stalled read-only source loading',async()=>{
+ const pending=held<Model<'BookSourceMapping'>[]>()
+ const mappings=vi.spyOn(api,'mappings').mockReturnValue(pending.promise)
+ vi.spyOn(api,'progress').mockResolvedValue({version:1} as Model<'Progress'>)
+ const opened=child.value!.open()
+ try {await nextTick();const closeBtn=[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='关闭')!
+ expect(closeBtn.disabled).toBe(false);closeBtn.click();expect(mappings.mock.calls[0]![1]!.aborted).toBe(true);expect(host.querySelector('dialog')!.open).toBe(false)}
+ finally{pending.resolve([]);await opened}
+})

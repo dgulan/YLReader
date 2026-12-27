@@ -38,9 +38,12 @@ export function sourceObjectText(source: Model<'Source'>, wanted: 'rules' | 'hea
   jsonObject(result)
   return result
 }
-export function sourcePatch(version: number, name: string, group: string, enabled: boolean, rules: string, header: string, saved?: { rules: string; header: string }): Model<'SourceUpdate'> {
+export function sourcePatch(version: number, name: string, group: string, enabled: boolean, rules: string, header: string, saved?: { rules: string; header: string; name?:string; group?:string; enabled?:boolean }): Model<'SourceUpdate'> {
   if (!name.trim()) throw new Error('书源名称不能为空')
-  const patch: Model<'SourceUpdate'> = { version, book_source_name: name.trim(), book_source_group: group, enabled }
+  const patch: Model<'SourceUpdate'> = { version }
+  if(saved?.name===undefined || name.trim()!==saved.name)patch.book_source_name=name.trim()
+  if(saved?.group===undefined || group!==saved.group)patch.book_source_group=group
+  if(saved?.enabled===undefined || enabled!==saved.enabled)patch.enabled=enabled
   const raw: { rules?: string; header?: string } = {}
   if (!saved || rules !== saved.rules) { patch.rules = jsonObject(rules); raw.rules = rules }
   if (!saved || header !== saved.header) { patch.header = jsonObject(header); raw.header = header }

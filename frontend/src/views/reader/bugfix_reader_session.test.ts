@@ -15,7 +15,7 @@ const visible=vi.hoisted(()=>({offset:0}))
 vi.mock('./position',async orig=>({...await orig<typeof import('./position')>(),visibleOffset:()=>visible.offset}))
 let app:App|undefined,host:HTMLDivElement|undefined,pinia:Pinia|undefined
 const account=(who=owner)=>({user:{id:who,username:who,role:'user' as const,created_at:''}})
-async function open(degraded=false){
+async function open(degraded=false, setup?:()=>Promise<void>, ready=true){
   visible.offset=0
   for(const name of ['showModal','close'] as const)if(!HTMLDialogElement.prototype[name])Object.defineProperty(HTMLDialogElement.prototype,name,{configurable:true,value(this:HTMLDialogElement){this.open=name==='showModal'}})
   if(!Range.prototype.getBoundingClientRect)Object.defineProperty(Range.prototype,'getBoundingClientRect',{configurable:true,value:()=>new DOMRect(0,100,1,1)})
@@ -30,10 +30,11 @@ async function open(degraded=false){
   vi.spyOn(api,'content').mockResolvedValue({chapter:row,source_id:source,cached:false,is_overridden:false,word_count:12,content:'合成正文足够用于偏移验证'})
   let finish!: (v:Model<'Progress'>)=>void
   const save=vi.spyOn(api,'saveProgress').mockImplementation(()=>new Promise(resolve=>{finish=resolve}))
+  await setup?.()
   const router=createRouter({history:createMemoryHistory(),routes:[{path:'/reader/:bookId',component:ReaderView},{path:'/bookshelf',component:{render:()=>h('div','书架')}}]})
   await router.push('/reader/'+id);host=document.createElement('div');document.body.append(host);pinia=createPinia()
   app=createApp({render:()=>h(RouterView)});app.use(pinia).use(router).mount(host)
-  await vi.waitFor(async()=>{expect(host!.querySelector('.chapter-body')?.textContent).toContain('合成正文');expect(await db.positions.get(key)).toBeDefined();expect(host!.querySelector('.reader-viewport')?.getAttribute('aria-busy')).toBe('false')})
+  if(ready) await vi.waitFor(async()=>{expect(host!.querySelector('.chapter-body')?.textContent).toContain('合成正文');expect(await db.positions.get(key)).toBeDefined();expect(host!.querySelector('.reader-viewport')?.getAttribute('aria-busy')).toBe('false')})
   return {router,save,ack:(offset:number)=>finish({...base,version:save.mock.calls.at(-1)![2]+1,char_offset:offset})}
 }
 afterEach(()=>{app?.unmount();app=undefined;if(pinia)disposePinia(pinia);pinia=undefined;host?.remove();host=undefined;setSession(null);vi.unstubAllGlobals();vi.restoreAllMocks()})
@@ -150,4 +151,75 @@ it.each([false,true])('keeps the acknowledged CAS version when a delayed guard c
   visible.offset=5;await q.router.push('/bookshelf')
   expect(q.save).toHaveBeenCalledTimes(2);expect(q.save.mock.calls[1]![2]).toBe(4)
   q.ack(5);await vi.waitFor(async()=>expect(await db.positions.get(key)).toMatchObject({offset:5,dirty:false,base:{version:5}}))
+})
+
+it('P1-1 preserves another tab checkpoint written while bootstrap waits and never replays stale draft',async()=>{
+ let release!: (p:Model<'Progress'>)=>void
+ const q=await open(false,async()=>{
+  await db.positions.put({key,owner,base,index:0,offset:2,dirty:true,writer:'tab-b'})
+  vi.mocked(api.progress).mockImplementation(()=>new Promise(r=>{release=r}))
+ },false)
+ await vi.waitFor(()=>expect(release).toBeDefined())
+ const newer={key,owner,base,index:0,offset:7,dirty:true,writer:'tab-a'}
+ await db.positions.put(newer);release(base)
+ await vi.waitFor(()=>expect(host!.querySelector('.reader-viewport')?.getAttribute('aria-busy')).toBe('false'))
+ await new Promise(r=>setTimeout(r,40))
+ expect(await db.positions.get(key)).toEqual(newer)
+ expect(q.save).not.toHaveBeenCalled()
+})
+it('P1-2 checkpoints latest scroll after prior slow failed PUT',async()=>{
+ const q=await open();let reject!:(e:unknown)=>void
+ q.save.mockImplementation(()=>new Promise((_r,j)=>{reject=j}))
+ visible.offset=2;host!.querySelector('.reader-viewport')!.dispatchEvent(new Event('scroll'))
+ await vi.waitFor(()=>expect(q.save).toHaveBeenCalledTimes(1),{timeout:2000})
+ visible.offset=7;host!.querySelector('.reader-viewport')!.dispatchEvent(new Event('scroll'))
+ await new Promise(r=>setTimeout(r,700));reject(new TypeError('offline'))
+ await vi.waitFor(()=>expect(host!.textContent).toContain('保存结果待确认'))
+ expect(await db.positions.get(key)).toMatchObject({offset:7,dirty:true})
+})
+it('P2-1 new book saves independently of old slow PUT',async()=>{
+ const q=await open();visible.offset=2;window.dispatchEvent(new Event('pagehide'))
+ await vi.waitFor(()=>expect(q.save).toHaveBeenCalledTimes(1))
+ await q.router.push('/reader/second-book')
+ await vi.waitFor(async()=>expect(await db.positions.get(bookKey(owner,'second-book'))).toBeDefined())
+ visible.offset=6;window.dispatchEvent(new Event('pagehide'))
+ await vi.waitFor(()=>expect(q.save.mock.calls.map(c=>c[0])).toEqual([id,'second-book']))
+})
+it('P2-5 canceled navigation during a slow chapter reload restores usable reader',async()=>{
+ const q=await open(); const original=vi.mocked(api.content).getMockImplementation()!
+ let started=false
+ vi.mocked(api.content).mockImplementationOnce((_id,_i,signal)=>new Promise((_r,j)=>{started=true;signal?.addEventListener('abort',()=>j(new DOMException('Aborted','AbortError')),{once:true})}))
+ const btn=(t:string)=>[...host!.querySelectorAll('button')].find(b=>b.textContent?.trim()===t)!
+ btn('设置').click();await vi.waitFor(()=>expect(btn('刷新本章')).toBeDefined());btn('刷新本章').click()
+ await vi.waitFor(()=>expect(started).toBe(true))
+ vi.mocked(api.content).mockImplementation(original)
+ const off=q.router.beforeEach(()=>false);await q.router.push('/bookshelf');off()
+ expect(q.router.currentRoute.value.path).toBe('/reader/'+id)
+ await vi.waitFor(()=>expect(host!.querySelector('.reader-viewport')?.getAttribute('aria-busy')).toBe('false'))
+ expect(host!.querySelector('.chapter-body')?.textContent).toContain('合成正文')
+})
+it('P2-6 retains opened chapter if second ratio progress lookup fails',async()=>{
+ await open(false,async()=>{
+  vi.mocked(api.progress).mockResolvedValueOnce({...base,chapter_ratio:.5}).mockRejectedValueOnce(new TypeError('offline check'))
+ },false)
+ await vi.waitFor(()=>expect(host!.querySelector('.reader-viewport')?.getAttribute('aria-busy')).toBe('false'))
+ await vi.waitFor(()=>expect(awaitableArticle()).toBe(true))
+ function awaitableArticle(){const node=host!.querySelector<HTMLElement>('.reader-article'); return !!node && node.style.display!=='none' && !!node.textContent?.includes('合成正文')}
+ expect(await db.positions.get(key)).toBeDefined()
+})
+it('P2-3 override refresh updates cached directory to match offline refreshed content',async()=>{
+ const q=await open()
+ vi.spyOn(api,'sources').mockResolvedValue({items:[],total:0,page:1,page_size:100})
+ vi.spyOn(api,'setChapterOverride').mockResolvedValue({book_id:id,chapter_index:0,source_id:'override',source_name:'Fixture',chapter_url:'https://fixture.invalid/new',content_preview:'合成正文',status:'active',created_at:'',updated_at:''})
+ vi.mocked(api.content).mockResolvedValue({chapter:{...row,is_overridden:true,override_source_id:'override',override_url:'https://fixture.invalid/new'},source_id:'override',cached:false,is_overridden:true,word_count:12,content:'合成替换正文'})
+ const btn=(t:string)=>[...host!.querySelectorAll('button')].find(b=>b.textContent?.trim()===t)!
+ btn('设置').click();await vi.waitFor(()=>expect(btn('单章换源')).toBeDefined());btn('单章换源').click()
+ await vi.waitFor(()=>expect(host!.querySelector<HTMLDialogElement>('dialog.override-dialog')?.open).toBe(true))
+ await vi.waitFor(()=>expect(host!.querySelector<HTMLInputElement>('dialog.override-dialog input[type=url]')?.disabled).toBe(false))
+ const input=host!.querySelector<HTMLInputElement>('dialog.override-dialog input[type=url]')!;input.value='https://fixture.invalid/new';input.dispatchEvent(new Event('input'))
+ await vi.waitFor(()=>expect(input.disabled).toBe(false))
+ input.closest('form')!.dispatchEvent(new Event('submit',{cancelable:true}))
+ await vi.waitFor(()=>expect(host!.querySelector('.chapter-body')?.textContent).toContain('合成替换正文'))
+ await vi.waitFor(async()=>expect((await db.books.get(key))?.toc.items[0]).toMatchObject({is_overridden:true,override_source_id:'override',override_url:'https://fixture.invalid/new'}))
+ expect(q.save).not.toHaveBeenCalled()
 })

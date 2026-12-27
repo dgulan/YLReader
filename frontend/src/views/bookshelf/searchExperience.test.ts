@@ -110,3 +110,14 @@ it('clears quick read on notice close, clear search and owner change, ignores la
   owner('beta');await nextTick();expect(names()).toEqual([]);submit('关键词');await vi.waitFor(()=>expect(names()).toHaveLength(3));find<HTMLButtonElement>('.search-result button').click()
   await vi.waitFor(()=>expect(find('.added-read')).not.toBeNull());owner('gamma');await nextTick();expect(host.querySelector('.added-read')).toBeNull()
 })
+
+it('P2-17 clear search keeps in-flight add lock and suppresses stale receipt',async()=>{
+ const held=deferred<Model<'Book'>>(),added=vi.spyOn(api,'addBook').mockReturnValue(held.promise)
+ vi.spyOn(api,'search').mockResolvedValue(response([a]));await mount();submit('关键词');await vi.waitFor(()=>expect(names()).toHaveLength(3))
+ const plus=()=>[...host.querySelectorAll<HTMLButtonElement>('.search-result button')].find(x=>x.textContent?.includes('加入书架'))!
+ plus().click();await vi.waitFor(()=>expect(added).toHaveBeenCalledTimes(1))
+ try{[...host.querySelectorAll<HTMLButtonElement>('.discovery-search-row button')].find(x=>x.textContent==='清空')!.click();await nextTick();submit('关键词');await vi.waitFor(()=>expect(names()).toHaveLength(3))
+ expect(plus().disabled).toBe(true);plus().click();expect(added).toHaveBeenCalledTimes(1)}
+ finally{held.resolve(shelfBook)}
+ await vi.waitFor(()=>expect(host.querySelector('.added-read')).toBeNull())
+})

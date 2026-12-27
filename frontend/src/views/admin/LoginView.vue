@@ -46,7 +46,7 @@ async function submit() {
       <p v-if="user.state==='logout-unconfirmed'" role="alert">退出结果尚未确认。<button type="button" @click="retryLogout">重试退出</button></p>
       <ElForm label-position="top" @submit.prevent="submit">
         <ElFormItem label="用户名"><ElInput v-model="username" aria-label="用户名" autocomplete="username" /></ElFormItem>
-        <ElFormItem label="密码"><ElInput v-model="password" aria-label="密码" type="password" show-password autocomplete="current-password" @keyup.enter="submit" /></ElFormItem>
+        <ElFormItem label="密码"><ElInput v-model="password" aria-label="密码" type="password" show-password autocomplete="current-password" /></ElFormItem>
         <label><input v-model="remember" type="checkbox" /> 保持登录状态</label>
         <ElButton type="primary" native-type="submit" :loading="busy" class="login-submit">登录书房</ElButton>
       </ElForm>

@@ -161,11 +161,12 @@ export class BrowserSessionV2 {
     return this.queue(async () => {
       this.invalidate()
       const g = this.generation
-      const r = await withDeadline(signal=>this.perform('/auth/login', {
-        method: 'POST', signal, headers: {'Content-Type': 'application/json'}, body: JSON.stringify({username, password, remember}),
-      }))
-      if (!r.ok) throw new BrowserSessionError(r.status, 'login_failed')
-      const a = accountFrom(await r.json()),device=this.receipt(r)
+      const {r,a} = await withDeadline(async signal=>{
+        const r=await this.perform('/auth/login',{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password,remember})})
+        if(!r.ok) throw new BrowserSessionError(r.status,'login_failed')
+        return {r,a:accountFrom(await r.json())}
+      })
+      const device=this.receipt(r)
       if (intent!==this.loginIntent || this.generation!==g) {
         if(device) this.uncommittedLogin={owner:a.id,device}
         throw new BrowserSessionError(409, 'stale_session_projection')

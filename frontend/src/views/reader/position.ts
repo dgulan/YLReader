@@ -16,8 +16,12 @@ export function utf16Offset(text: string, charOffset: number) {
   return offset
 }
 const cachedOffsets = new WeakMap<Text, { text: string; offsets: number[] }>()
-export function visibleOffset(node: Text, viewport: HTMLElement) {
-  const text = node.data, top = viewport.getBoundingClientRect().top + 24
+export function readingTop(viewport: HTMLElement, header?: HTMLElement) {
+  const top=viewport.getBoundingClientRect().top+24, rect=header?.getBoundingClientRect()
+  return rect && rect.height>0 ? Math.max(top,rect.bottom+12) : top
+}
+export function visibleOffset(node: Text, viewport: HTMLElement, top=readingTop(viewport)) {
+  const text = node.data
   let cached = cachedOffsets.get(node)
   if (!cached || cached.text !== text) { const offsets = [0]; for (const point of text) offsets.push(offsets[offsets.length - 1]! + point.length); cached = { text, offsets }; cachedOffsets.set(node, cached) }
   const offsets = cached.offsets

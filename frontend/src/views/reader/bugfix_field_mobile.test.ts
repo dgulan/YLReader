@@ -70,20 +70,23 @@ it('A05 main.ts pagehide ordering checkpoints undebounced position before same-t
   const { save } = await mount(4)
   const key = bookKey(owner, id), peerKey = bookKey('field-peer', id)
   await db.positions.put({ key: peerKey, owner: 'field-peer', base: progress(0), index: 0, offset: 2, dirty: true })
-  const put = vi.spyOn(db.positions, 'put')
+  const put = vi.spyOn(db.positions, 'put'), transaction=vi.spyOn(db,'transaction')
   vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -100, 1, 1))
   const viewport = host!.querySelector<HTMLElement>('.reader-viewport')!
   viewport.dispatchEvent(new Event('scroll'))
   // No wait for 600ms debounce and no visibilitychange event.
   window.dispatchEvent(new Event('pagehide'))
   expect(sessionSnapshot().state).toBe('unknown')
-  expect(put.mock.calls.filter(([row]) => row.key === key)).toHaveLength(1)
+  expect(transaction).toHaveBeenCalledWith('rw',db.positions,expect.any(Function))
+  // CAS reads current row inside the already-started transaction.
+  // It must persist exactly once before the next account is installed.
   await vi.waitFor(async () => {
     const row = await db.positions.get(key)
     expect(row?.dirty).toBe(true)
     expect(row?.offset).toBeGreaterThan(0)
   })
   const saved = await db.positions.get(key)
+  expect(put.mock.calls.filter(([row]) => row.key === key)).toHaveLength(1)
   expect(save).not.toHaveBeenCalled()
   setSession({ user: { ...account, id: 'field-peer' } })
   window.dispatchEvent(new Event('pagehide'))
