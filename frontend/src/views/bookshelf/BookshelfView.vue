@@ -130,7 +130,7 @@ watch(notice, value => {
 const searched = ref<number>()
 const searchProblem = ref('')
 const failureSummary = computed(() => searchFailureSummary(search.value?.failures ?? []))
-const addedUrls = ref<Record<string, boolean>>({})
+const addedUrls = ref<Record<string, string>>({})
 const partialGroups = ref<Model<'SearchGroup'>[]>([])
 const selectedVariants = ref<Record<string, string>>({})
 const allResults = computed(() => {
@@ -185,12 +185,13 @@ async function remove(book: Model<'Book'>) {
     await api.deleteBook(book.id)
     if (getSession()?.user.id!==owner) return
     invalidateBookCover(owner, book.id)
+    // Retire pre-deletion GETs as soon as the server confirms, before local cleanup.
+    if (current()) forgetBook(book.id)
     let cacheFailed = false
     try { await clearBookCache(owner, book.id, { deletedBook: true }) }
     catch { cacheFailed = true }
     if (!current()) return
-    if (books.value?.items.length === 1 && page.value > 1) page.value--
-    if (book.active_source_id && book.active_book_url) delete addedUrls.value[searchBookIdentity(book.active_source_id, book.active_book_url)]
+    // load() performs authoritative last-page fallback even after the filter changed.
     showNotice(cacheFailed ? '书籍已删除，本机缓存清理失败' : '书籍已删除', !cacheFailed)
     if (recoveryOpen.value) void loadRecovery()
     await load()
@@ -213,6 +214,18 @@ function manageBook(book: Model<'Book'>, event: MouseEvent) {
 }
 async function closeEditor(done: () => void) {
   if (!editor.value || await editor.value.canClose()) done()
+}
+function forgetBook(id: string) {
+  cancelLoad()
+  for (const [identity, bookId] of Object.entries(addedUrls.value)) {
+    if (bookId === id) delete addedUrls.value[identity]
+  }
+  if (addedBook.value?.id === id) { resetAddedBook(); if (noticeFloating.value) dismissNotice() }
+  if (importedBook.value?.id === id) dismissNotice()
+  const shelf = books.value
+  if (!shelf?.items.some(book => book.id === id)) return
+  shelf.items = shelf.items.filter(book => book.id !== id)
+  shelf.total--
 }
 function editorClosed() {
   editingBook.value = undefined
@@ -468,7 +481,8 @@ function onDrop(event: DragEvent) {
 async function importFiles(files: File[], initialFailures: string[] = []) {
   const owner = getSession()?.user.id, session = getSessionGeneration()
   if (importing.value || disposed || pageHidden || !owner || !(files.length || initialFailures.length)) return
-  const serial = ++importSerial, importQuery=query.value
+  cancelShelfFilter()
+  const serial = ++importSerial
   const current = () => !disposed && !pageHidden && serial === importSerial &&
     getSession()?.user.id === owner && getSessionGeneration() === session
   resetAddedBook(); importing.value = true; error.value = ''; dismissNotice(); importedBook.value = undefined; importNotice.value = ''
@@ -506,7 +520,7 @@ async function importFiles(files: File[], initialFailures: string[] = []) {
   } finally {
     if (current()) {
       importing.value=false;importProgress.value=''
-      if(query.value!==loadedQuery.value&&(query.value!==importQuery||successes.length)){
+      if(query.value!==loadedQuery.value){
         const importError=error.value;page.value=1;await load()
         if(current())error.value=[error.value,importError].filter(Boolean).join('；')
       }
@@ -593,7 +607,7 @@ async function add(book: Model<'SearchBook'>) {
   try{
     const added=await api.addBook(book)
     if(!current()||disposed||pageHidden)return
-    addedUrls.value[identity]=true
+    addedUrls.value[identity]=added.id
     if(show()){
       showNotice(`《${added.name}》已加入书架`, true)
       importedBook.value=undefined;importNotice.value=''
@@ -797,7 +811,7 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
       :before-close="closeEditor"
       @closed="editorClosed"
     >
-      <BookEditorView v-if="editingBook" ref="editor" :book-id="editingBook.id" />
+      <BookEditorView v-if="editingBook" ref="editor" :book-id="editingBook.id" @deleted="forgetBook" />
     </ElDialog>
   </main>
 </template>

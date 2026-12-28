@@ -289,7 +289,7 @@ describe('ReaderView source switching without a usable TOC', () => {
     expect(search).toHaveBeenCalledWith(bookB.name, expect.any(AbortSignal), expect.any(Function), expect.any(Function))
     dialog.querySelector<HTMLButtonElement>('button[data-row="1"]')!.click()
     await vi.waitFor(() => expect(button('确认切换并清除单章覆盖', dialog)?.disabled).toBe(false))
-    expect(addMapping).toHaveBeenCalledWith(bookId, { source_id: sourceBId, book_url: bookUrl })
+    expect(addMapping).toHaveBeenCalledWith(bookId, { source_id: sourceBId, book_url: bookUrl }, expect.any(AbortSignal))
     button('确认切换并清除单章覆盖', dialog)!.click()
 
     await vi.waitFor(() => expect(reader.querySelector('.chapter-body')?.textContent).toBe('源B正文'))

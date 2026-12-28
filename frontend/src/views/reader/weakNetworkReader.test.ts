@@ -136,3 +136,14 @@ it.each([
   expect(calls.content).toHaveBeenCalledTimes(1)
   expect(host.querySelector('.chapter-body')?.textContent).not.toBe('本机正文')
 })
+
+it('R2-FE05 rejects cached overrides lacking the current URL', async () => {
+  const overridden = { ...body, is_overridden:true }
+  const result = await mount(true, false, {
+    catalog:{...toc,items:[{...chapter,is_overridden:true,override_source_id:source,override_url:'https://fixture.invalid/new'}]},
+    cachedBody:overridden,
+    networkContent:async () => ({...overridden,content:'新覆盖正文'}),
+  })
+  await vi.waitFor(() => expect(host.querySelector('.chapter-body')?.textContent).toBe('新覆盖正文'))
+  expect(result.content).toHaveBeenCalledOnce()
+})

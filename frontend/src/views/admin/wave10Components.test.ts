@@ -216,10 +216,10 @@ it.each(['success', 'failure'])('CF-0376 isolates late cache %s after switching 
     button('15 章')!.click()
   }
   await start()
-  expect(submit.mock.calls[0]?.[0]).toBe('a')
+  await vi.waitFor(()=>expect(submit.mock.calls[0]?.[0]).toBe('a'))
   await router.push('/reader/b')
   await start()
-  expect(submit.mock.calls[1]?.[0]).toBe('b')
+  await vi.waitFor(()=>expect(submit.mock.calls[1]?.[0]).toBe('b'))
   if (outcome === 'success') a.resolve(job('a'))
   else a.reject(new Error('book A failure'))
   await settle()

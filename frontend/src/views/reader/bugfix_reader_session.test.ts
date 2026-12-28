@@ -223,3 +223,17 @@ it('P2-3 override refresh updates cached directory to match offline refreshed co
  await vi.waitFor(async()=>expect((await db.books.get(key))?.toc.items[0]).toMatchObject({is_overridden:true,override_source_id:'override',override_url:'https://fixture.invalid/new'}))
  expect(q.save).not.toHaveBeenCalled()
 })
+
+it('R2-FE02 remote resolution cannot replace an unseen peer draft', async () => {
+  await open(false, async () => {
+    await db.positions.put({ key, owner, base: {...base,version:2}, index:0, offset:2, dirty:true, writer:'old' })
+  })
+  const button = host!.querySelectorAll<HTMLButtonElement>('.reader-conflict button')[1]!
+  await vi.waitFor(async () => expect((await db.positions.get(key))?.writer).not.toBe('old'))
+  const peer = { key, owner, base, index:0, offset:8, dirty:true, writer:'peer' }
+  await db.positions.put(peer)
+  button.click()
+  await vi.waitFor(() => expect(host!.querySelector('.reader-conflict') === null || host!.textContent?.includes('另一标签页')).toBe(true))
+  expect(await db.positions.get(key)).toEqual(peer)
+  expect(host!.querySelector('.reader-conflict')).toBeTruthy()
+})
