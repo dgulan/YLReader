@@ -49,6 +49,11 @@ func relocationSeed(t *testing.T, n int) relocationFixture {
 	if _, err := pool.Exec(ctx, `INSERT INTO book_source_mappings(book_id,source_id,book_url,sync_status) VALUES($1,$2,'https://example.com/book','active'),($1,$3,'https://example.com/target','pending')`, f.book, f.a, f.b); err != nil {
 		t.Fatal(err)
 	}
+	if n > 0 {
+		if _, err := pool.Exec(ctx, `UPDATE book_source_mappings SET last_synced_at=now() WHERE book_id=$1 AND source_id=$2 AND book_url='https://example.com/target'`, f.book, f.b); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := pool.Exec(ctx, `INSERT INTO reading_progress(user_id,book_id,chapter_index,char_offset,chapter_title,normalized_title,chapter_ratio,version) VALUES($1,$2,40,50,'oldtitle','uniquetitleabcdef',0.5,2)`, f.user, f.book); err != nil {
 		t.Fatal(err)
 	}

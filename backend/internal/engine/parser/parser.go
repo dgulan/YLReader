@@ -241,7 +241,7 @@ func (e *Engine) initRule(sr *sourceRule) error {
 		if variable != nil && (expansion == nil || variable[0] < expansion[0]) {
 			expansion = variable
 		}
-		explicitSelector := explicitCSS || strings.HasPrefix(strings.ToLower(main), "@xpath:") || strings.HasPrefix(strings.ToLower(main), "@json:") || strings.HasPrefix(main, "//")
+		explicitSelector := explicitCSS || strings.HasPrefix(strings.ToLower(main), "@xpath:") || strings.HasPrefix(strings.ToLower(main), "@json:") || strings.HasPrefix(main, "//") || strings.HasPrefix(main, "$.") || strings.HasPrefix(main, "$[")
 		if expansion != nil && !explicitSelector && (!strings.Contains(sr.rule, "##") || literalExpansionPrefix(main, body[:expansion[0]])) {
 			sr.mode = ModeRegex
 			sr.literal = true

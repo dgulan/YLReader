@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -48,13 +49,15 @@ type Keyring struct {
 	keys    map[string][]byte
 }
 
+var validKID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
 // NewKeyring 校验并构造密钥环。
 func NewKeyring(current string, keys map[string][]byte) (*Keyring, error) {
 	if len(keys) == 0 {
 		return nil, ErrNoKey
 	}
 	for kid, key := range keys {
-		if kid == "" || strings.ContainsAny(kid, ":") {
+		if !validKID.MatchString(kid) {
 			return nil, fmt.Errorf("crypto: invalid kid %q", kid)
 		}
 		if len(key) != KeySize {

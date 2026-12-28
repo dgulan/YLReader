@@ -84,8 +84,16 @@ func TestFixAuditP2_8ParenthesizedIdentifier(t *testing.T) {
 			t.Errorf("%s = %q %v", k, got, ok)
 		}
 	}
-	got, ok := fastPath("(id)+1", map[string]any{"id": "00123"})
-	if !ok || got != "124" {
-		t.Errorf("numeric %q %v", got, ok)
+	if got, ok := fastPath("(id)+1", map[string]any{"id": "00123"}); ok {
+		t.Errorf("string addition must use JS: %q", got)
+	}
+	e := newTestEngine()
+	e.SetVariable("id", "00123")
+	if got, err := e.Eval(t.Context(), "{{(id)+1}}", ""); err != nil || got != "001231" {
+		t.Errorf("concatenation %q %v", got, err)
+	}
+	e.SetVariableAny("id", 123)
+	if got, err := e.Eval(t.Context(), "{{(id)+1}}", ""); err != nil || got != "124" {
+		t.Errorf("numeric %q %v", got, err)
 	}
 }

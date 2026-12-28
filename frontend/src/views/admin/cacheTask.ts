@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, ref, shallowRef, toRaw, watch, type Ref } from 'vue'
 import { api } from '@/api/reader'
 import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
-import { db, bookKey, type CachedJob } from '@/db/chapters'
+import { db, bookKey, jobClearSnapshot, type CachedJob } from '@/db/chapters'
 
 export const jobLabels: Record<Model<'Job'>['status'], string> = { queued: '排队中', running: '正在缓存', succeeded: '已完成', failed: '失败', canceled: '已取消' }
 export const isActiveJob = (job?: Model<'Job'>) => job?.status === 'queued' || job?.status === 'running'
@@ -12,8 +12,13 @@ export function cacheRequest(first: number, last: number, total: number, source:
   return { source_id: source, from_chapter: first - 1, to_chapter: last - 1 }
 }
 
-export function rememberCacheJob(owner: string, bookId: string, job: Model<'Job'>) {
-  return db.jobs.put({ key: bookKey(owner, bookId), owner, bookId, job: toRaw(job) })
+export function rememberCacheJob(owner: string, bookId: string, job: Model<'Job'>, clearSnapshot?: string) {
+  const row = { key: bookKey(owner, bookId), owner, bookId, job: toRaw(job) }
+  if (clearSnapshot === undefined) return db.jobs.put(row)
+  return db.transaction('rw', db.jobs, db.jobClears, async () => {
+    if (await jobClearSnapshot(owner,bookId) !== clearSnapshot) throw new Error('本机任务登记已清理')
+    return db.jobs.put(row)
+  })
 }
 
 type JobRegistration = { id: string; kind: 'persisted' | 'accepted-unpersisted' }
@@ -152,8 +157,11 @@ export function useCacheTask(bookId: Ref<string>, selection?: Ref<string | undef
   async function submit(data: Model<'CacheBookRequest'>) {
     const at = context()
     if (!valid(at) || at.selected !== undefined || busy.value || blocksSubmit.value) return
+    const expected = registration.value?.id
     stop(); busy.value = true; error.value = ''; operationNotice.value = ''
     try {
+      const clearSnapshot = await jobClearSnapshot(at.owner,at.book)
+      if (!valid(at)) return
       const result = await api.cacheBook(at.book, data)
       const sameOwner=()=>at.session===getSessionGeneration()&&at.owner===getSession()?.user.id&&(disposed||(at.book===bookId.value&&at.selected===selection?.value))
       if(!sameOwner())return
@@ -161,8 +169,12 @@ export function useCacheTask(bookId: Ref<string>, selection?: Ref<string | undef
       const id = result.id
       if(valid(at)){job.value = result; missing.value = false; confirmed.value = true}
       try {
-        await db.transaction('rw', db.jobs, async () => {
+        await db.transaction('rw', db.jobs, db.jobClears, async () => {
           if (!sameOwner()) return
+          if (await jobClearSnapshot(at.owner,at.book) !== clearSnapshot) throw new Error('本机任务登记已清理')
+          const prior = await db.jobs.get(at.key)
+          if (prior ? !expected || !matches(prior, at, expected) : expected !== undefined)
+            throw new Error('本机任务登记已更新')
           await rememberCacheJob(at.owner, at.book, result)
           if (!sameOwner()) throw new DOMException('任务上下文已失效', 'AbortError')
         })

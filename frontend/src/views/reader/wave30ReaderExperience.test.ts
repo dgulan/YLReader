@@ -232,8 +232,7 @@ describe('AUD-W27-01 quick-cache lifecycle on canceled navigation', () => {
     buttonByText('设置')!.click()
     await nextTick()
     buttonByText('15 章')!.click()
-    await nextTick()
-    expect(submit).toHaveBeenCalledTimes(1)
+    await vi.waitFor(()=>expect(submit).toHaveBeenCalledTimes(1))
     expect(buttonByText('15 章')?.disabled).toBe(true)
 
     // Fail persistLocal during leave() -> leave() returns false and cancels navigation
@@ -263,8 +262,7 @@ describe('AUD-W27-01 quick-cache lifecycle on canceled navigation', () => {
     buttonByText('设置')!.click()
     await nextTick()
     buttonByText('15 章')!.click()
-    await nextTick()
-    expect(submit).toHaveBeenCalledTimes(1)
+    await vi.waitFor(()=>expect(submit).toHaveBeenCalledTimes(1))
 
     // Canceled by subsequent router.beforeEach guard
     await router.push('/bookshelf')
@@ -282,8 +280,7 @@ describe('AUD-W27-01 quick-cache lifecycle on canceled navigation', () => {
     buttonByText('设置')!.click()
     await nextTick()
     buttonByText('50 章')!.click()
-    await nextTick()
-    expect(submit).toHaveBeenCalledTimes(2)
+    await vi.waitFor(()=>expect(submit).toHaveBeenCalledTimes(2))
     blocked = false
     await router.push('/bookshelf')
     expect(router.currentRoute.value.path).toBe('/bookshelf')
@@ -645,7 +642,7 @@ describe('UX-REQ03-04 & UX-REQ03-05 SourceSwitcher progressive NDJSON streaming 
     const rowC = [...host.querySelectorAll<HTMLButtonElement>('button[data-row]')].find(r => r.textContent?.includes('重试源丙'))!
     rowC.click()
     await vi.waitFor(() => expect(buttonByText('确认切换并清除单章覆盖')).toBeDefined())
-    expect(addMapping).toHaveBeenCalledExactlyOnceWith('book-s', { source_id: 'src-c', book_url: 'https://c.fixture.invalid/1' })
+    expect(addMapping).toHaveBeenCalledExactlyOnceWith('book-s', { source_id: 'src-c', book_url: 'https://c.fixture.invalid/1' }, expect.any(AbortSignal))
     expect(switchSpy).toHaveBeenCalledTimes(1)
     expect(switchSpy.mock.calls[0]![1]).toEqual({ source_id: 'src-c', book_url: 'https://c.fixture.invalid/1', dry_run: true })
 

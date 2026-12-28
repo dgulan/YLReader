@@ -312,7 +312,14 @@ func (f *Fetcher) do(req *http.Request, header http.Header) (*http.Response, err
 			req.Header.Add(k, v)
 		}
 	}
-	return f.client.Do(req)
+	resp, err := f.client.Do(req)
+	if err == nil || errors.Is(req.Context().Err(), context.Canceled) ||
+		errors.Is(err, ErrSSRFBlocked) || errors.Is(err, ErrUnsafeURL) || errors.Is(err, ErrRedirectTooMany) ||
+		errors.Is(err, ErrBodyTooLarge) || errors.Is(err, ErrResponseBudget) || errors.Is(err, ErrChallengeRequired) ||
+		errors.Is(err, ErrRateLimit) || errors.Is(err, ErrUpstreamError) {
+		return resp, err
+	}
+	return resp, fmt.Errorf("%w: %w", ErrUpstreamError, err)
 }
 
 // validateTarget 校验目标 URL 的形态安全：scheme 仅 http/https、禁止

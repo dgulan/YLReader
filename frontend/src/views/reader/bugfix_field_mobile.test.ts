@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
 import { createApp, h, type App } from 'vue'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
@@ -95,5 +96,45 @@ it('A05 main.ts pagehide ordering checkpoints undebounced position before same-t
   expect(await db.positions.get(key)).toEqual(saved)
   expect(await db.positions.get(peerKey)).toMatchObject({ offset: 2, dirty: true })
   expect(put).toHaveBeenCalledTimes(1)
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('R2-FE03 finishes the captured pagehide write across synchronous reader teardown', async () => {
+  await reset()
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(account), { status:200 })))
+  await startSessionLifecycle()
+  await mount(4)
+  vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -100, 1, 1))
+  host!.querySelector('.reader-viewport')!.dispatchEvent(new Event('scroll'))
+  window.dispatchEvent(new Event('pagehide'))
+  expect(sessionSnapshot().state).toBe('unknown')
+  app!.unmount()
+  app = undefined
+  await vi.waitFor(async () => {
+    const saved = await db.positions.get(bookKey(owner,id))
+    expect(saved?.dirty).toBe(true)
+    expect(saved?.offset).toBeGreaterThan(0)
+  })
+})
+
+it('R2-FE03 completes the in-flight debounce write if the extra pagehide transaction fails', async () => {
+  await reset()
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(account), { status:200 })))
+  await startSessionLifecycle()
+  const { save } = await mount(4)
+  const key = bookKey(owner,id)
+  const get = db.positions.get.bind(db.positions)
+  const read = vi.spyOn(db.positions,'get')
+  read.mockImplementationOnce(() => {
+    const pending = get(key)
+    Dexie.ignoreTransaction(() => window.dispatchEvent(new Event('pagehide')))
+    return pending
+  }).mockRejectedValueOnce(new Error('second transaction unavailable'))
+  vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -100, 1, 1))
+  host!.querySelector('.reader-viewport')!.dispatchEvent(new Event('scroll'))
+  await vi.waitFor(async () => {
+    expect(read).toHaveBeenCalledTimes(2)
+    expect((await get(key))?.dirty).toBe(true)
+  }, { timeout: 2000 })
   expect(save).not.toHaveBeenCalled()
 })

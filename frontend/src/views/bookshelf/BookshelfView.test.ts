@@ -1,4 +1,5 @@
-import { createApp, h, nextTick, type App, type VNode } from 'vue'
+import 'fake-indexeddb/auto'
+import { createApp, h, nextTick, effectScope, ref, type App, type VNode } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import { api } from '@/api/reader'
@@ -7,6 +8,7 @@ import { setSession, type Model } from '@/api/client'
 import BookshelfView from './BookshelfView.vue'
 import { invalidateBookCover } from './coverCache'
 import * as chapterCache from '@/db/chapters'
+import { useCacheTask } from '@/views/admin/cacheTask'
 
 vi.mock('element-plus', async () => {
   const { h } = await import('vue')
@@ -609,4 +611,105 @@ it.each([false,true])('TOAST-06 deletion cacheFailed=%s chooses transient or per
     await vi.advanceTimersByTimeAsync(5000)
     expect(Boolean(host.querySelector('[title="'+title+'"]'))).toBe(cacheFailed)
   }finally{vi.useRealTimers()}
+})
+
+it('R2-FE08 replays the filter typed before an unsuccessful import',async()=>{
+  importOwner()
+  const list=vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20})
+  let fail!:(e:Error)=>void
+  vi.spyOn(api,'importBook').mockReturnValue(new Promise((_r,j)=>{fail=j}))
+  await mount()
+  vi.useFakeTimers()
+  try {
+    typeShelf('之前')
+    chooseFiles([new File(['x'],'failed.txt')])
+    await vi.advanceTimersByTimeAsync(310)
+    fail(new Error('failure'))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(list.mock.calls.map(c=>c[1])).toEqual(['','之前'])
+    expect(host.textContent).toContain('failed.txt')
+  } finally {vi.useRealTimers()}
+})
+
+it.each([false, true])('R2-FE09 editor deletion clears the discovered book marker with pending cleanup=%s', async pending => {
+  await toastSearchFixture()
+  const book={id:'added-甲书',name:'甲书',author:'合成作者',book_type:'online',status:'unknown',active_source_id:'fixture-source',active_book_url:'https://fixture.invalid/0',intro:'已知简介'} as Model<'Book'>
+  vi.mocked(api.books).mockResolvedValueOnce({items:[book],total:1,page:1,page_size:20})
+  vi.spyOn(api,'book').mockResolvedValue(book)
+  vi.spyOn(api,'mappings').mockResolvedValue([])
+  vi.spyOn(api,'sources').mockResolvedValue({items:[],page:1,page_size:100,total:0})
+  vi.spyOn(api,'source').mockRejectedValue(new Error('offline'))
+  vi.mocked(ElMessageBox.confirm).mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+  // The dialog can close as soon as the server confirms, before Dexie finishes.
+  let finish!: () => void
+  const cleanup = new Promise<void>(resolve => { finish = resolve })
+  if (!pending) finish()
+  vi.spyOn(chapterCache,'clearBookCache').mockReturnValue(cleanup)
+  const remove=vi.spyOn(api,'deleteBook').mockResolvedValue(undefined)
+  const add=()=>host.querySelector<HTMLElement>('.discovery-add')!
+  add().click()
+  await vi.waitFor(()=>expect(add().textContent).toContain('已放入书架'))
+  host.querySelector<HTMLElement>('.book-menu-items button')!.click()
+  const del=()=>[...host.querySelectorAll<HTMLElement>('[role=dialog] div')].find(el=>el.textContent==='删除书籍')
+  await vi.waitFor(()=>expect(del()).toBeTruthy())
+  del()!.click()
+  await vi.waitFor(()=>expect(remove).toHaveBeenCalledOnce())
+  try { await vi.waitFor(()=>expect(add().textContent).toContain('加入书架')) }
+  finally { finish(); await cleanup }
+})
+
+it('R1-FE FE09 delayed old shelf GET must not resurrect deleted book',async()=>{
+ await toastSearchFixture()
+ const book={id:'added-甲书',name:'甲书',author:'合成作者',book_type:'online',status:'unknown',active_source_id:'fixture-source',active_book_url:'https://fixture.invalid/0',intro:'已知简介'} as Model<'Book'>
+ vi.mocked(api.books).mockResolvedValueOnce({items:[book],total:1,page:1,page_size:20})
+ vi.spyOn(api,'book').mockResolvedValue(book);vi.spyOn(api,'mappings').mockResolvedValue([]);vi.spyOn(api,'sources').mockResolvedValue({items:[],page:1,page_size:100,total:0});vi.spyOn(api,'source').mockRejectedValue(new Error('offline'))
+ vi.mocked(ElMessageBox.confirm).mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+ vi.spyOn(chapterCache,'clearBookCache').mockResolvedValue(undefined);const remove=vi.spyOn(api,'deleteBook').mockResolvedValue(undefined)
+ const add=()=>host.querySelector<HTMLElement>('.discovery-add')!;add().click();await vi.waitFor(()=>expect(add().textContent).toContain('已放入书架'))
+ let staleResolve!:(v:Model<'BookPage'>)=>void
+ vi.mocked(api.books).mockImplementationOnce(()=>new Promise(r=>{staleResolve=r}))
+ host.querySelector('form.shelf-filter-row')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await vi.waitFor(()=>expect(staleResolve).toBeTypeOf('function'))
+ host.querySelector<HTMLElement>('.book-menu-items button')!.click()
+ const del=()=>[...host.querySelectorAll<HTMLElement>('[role=dialog] div')].find(el=>el.textContent==='删除书籍')
+ await vi.waitFor(()=>expect(del()).toBeTruthy());del()!.click();await vi.waitFor(()=>expect(remove).toHaveBeenCalledOnce())
+ await vi.waitFor(()=>expect(add().textContent).toContain('加入书架'))
+ staleResolve({items:[book],total:1,page:1,page_size:20});await new Promise(r=>setTimeout(r,50))
+ console.log({result:add().textContent,cards:host.querySelectorAll('.book-card').length})
+ expect(add().textContent).toContain('加入书架')
+})
+
+it('R1-FE F4 actual shelf deletion while old cache task page left prevents recovery registration',async()=>{
+ importOwner('purge-owner')
+ const book={id:'purge-book',name:'合成删除',book_type:'local',status:'unknown',total_chapters:1} as Model<'Book'>
+ const key=chapterCache.bookKey('purge-owner',book.id)
+ await chapterCache.db.jobs.delete(key)
+ const list=vi.spyOn(api,'books').mockResolvedValue({items:[book],total:1,page:1,page_size:20})
+ let finish!:(v:Model<'Job'>)=>void;const post=vi.spyOn(api,'cacheBook').mockImplementation(()=>new Promise(r=>finish=r))
+ const scope=effectScope(),state=scope.run(()=>useCacheTask(ref(book.id)))!
+ const pending=state.submit({});await vi.waitFor(()=>expect(post).toHaveBeenCalledOnce());scope.stop()
+ await mount();await vi.waitFor(()=>expect(host.querySelector('.book-menu')).not.toBeNull())
+ vi.mocked(ElMessageBox.confirm).mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+ vi.spyOn(api,'deleteBook').mockImplementation(async()=>{list.mockResolvedValue({items:[],total:0,page:1,page_size:20})})
+ const button=[...host.querySelectorAll<HTMLButtonElement>('.book-menu button')].find(b=>b.textContent==='删除书籍')!
+ button.click();await vi.waitFor(()=>expect(host.textContent).toContain('书籍已删除'))
+ finish({id:'late-task',type:'full_cache',status:'queued',progress:0,created_at:''});await pending
+ expect(await chapterCache.db.jobs.get(key)).toBeUndefined()
+ host.querySelector<HTMLElement>('[aria-controls="local-cache-tasks"]')!.click();await vi.waitFor(()=>expect(host.querySelector('#local-cache-tasks')?.textContent).not.toContain('late-task'))
+ expect(host.querySelector('.book-card')).toBeNull()
+})
+it('R1-FE F5 card delete immediately removes matching row, stale list ignored even when cleanup and refresh fail',async()=>{
+ await toastSearchFixture()
+ const book={id:'added-甲书',name:'甲书',author:'合成作者',book_type:'online',status:'unknown',active_source_id:'fixture-source',active_book_url:'https://fixture.invalid/0'} as Model<'Book'>
+ vi.mocked(api.books).mockResolvedValueOnce({items:[book],total:1,page:1,page_size:20})
+ const add=()=>host.querySelector<HTMLElement>('.discovery-add')!;add().click();await vi.waitFor(()=>expect(add().textContent).toContain('已放入书架'))
+ let stale!:(v:Model<'BookPage'>)=>void;vi.mocked(api.books).mockImplementationOnce(()=>new Promise(r=>stale=r)).mockRejectedValueOnce(new Error('刷新失败'))
+ host.querySelector('form.shelf-filter-row')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await vi.waitFor(()=>expect(stale).toBeTypeOf('function'))
+ vi.mocked(ElMessageBox.confirm).mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+ vi.spyOn(api,'deleteBook').mockResolvedValue(undefined);let reject!:(e:Error)=>void
+ vi.spyOn(chapterCache,'clearBookCache').mockImplementation(()=>new Promise((_r,j)=>reject=j))
+ ;[...host.querySelectorAll<HTMLButtonElement>('.book-menu button')].find(b=>b.textContent==='删除书籍')!.click()
+ await vi.waitFor(()=>expect(reject).toBeTypeOf('function'));expect(add().textContent).toContain('加入书架')
+ stale({items:[book],total:1,page:1,page_size:20});await nextTick();reject(new Error('缓存清理失败'))
+ await vi.waitFor(()=>expect(host.textContent).toContain('本机缓存清理失败'))
+ expect(add().textContent).toContain('加入书架');expect(host.querySelector('.book-card')).toBeNull()
 })

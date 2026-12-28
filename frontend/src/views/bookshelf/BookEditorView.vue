@@ -6,6 +6,7 @@ import { ElAlert, ElButton, ElForm, ElFormItem, ElInput, ElSelect, ElOption, ElM
 import { getSession, getSessionGeneration } from '@/api/client'
 import { useBookEditor } from './bookEditor'
 import BookCover from './BookCover.vue'
+const emit = defineEmits<{ deleted: [id: string] }>()
 const props = defineProps<{ bookId?: string }>()
 const route = useRoute(), bookId = computed(() => props.bookId ?? String(route.params.bookId))
 const { book, draft, dirty, busy, writing,cancelRead,error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice, load, save, remove, addBackupMapping, removeBackupMapping } = useBookEditor(bookId)
@@ -45,6 +46,8 @@ async function confirmDelete() {
   try { await ElMessageBox.confirm(`删除《${book.value.name}》及其阅读进度、书签和关联记录？${book.value.book_type === 'local' ? '本地书还将清理服务端文件。' : ''}删除后无法撤销。`, '删除书籍', { confirmButtonText: '确认删除书籍', cancelButtonText: '取消', type: 'warning' }) } catch { return }
   if (gen === getSessionGeneration() && id === bookId.value) await remove()
 }
+// The editor can close while offline cache cleanup is still pending.
+watch(deleted, value => { if (value) emit('deleted', bookId.value) }, { flush: 'sync' })
 watch(bookId, () => {
   introExpanded.value = false
   if (props.bookId) activeTab.value = 'overview'

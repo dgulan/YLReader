@@ -50,7 +50,7 @@ class UpgradeTest(unittest.TestCase):
         self.values.update({KEY[r]:v for r,v in OLD.items()})
         self.write(self.cfg,self.values)
         self.initial=self.cfg.read_bytes()
-        self.actual=OLD.copy(); self.installed=self.old
+        self.actual=OLD.copy(); self.installed=self.old; self.service_refs={}; self.service_dirs={}; self.runtime_ids={}; self.post_bad={}; self.post_health={}; self.post_rebuild=False
         self.calls=[]; self.hash_inputs=[]; self.ready={"pg","valkey","worker"}; self.schema=SCHEMA_OK; self.fail_app=False
         self.args=SimpleNamespace(project_name="fixture",config_dir=self.cfgdir,archive=self.base/"archive.zip",
                                   sha256="a"*64,checksums=None,rollback=None)
@@ -62,9 +62,9 @@ class UpgradeTest(unittest.TestCase):
         patch.object(u.preflight,"verify_archive").start()
         patch.object(u,"verify_rollback_package").start()
         patch.object(u.preflight,"check_daemon_api",return_value=(1,57)).start(); patch.object(u.preflight,"check_compose_version").start()
-        patch.object(u.preflight,"inspect_loaded_roles",side_effect=lambda *_:list(self.ready)).start()
+        patch.object(u.preflight,"inspect_loaded_roles",side_effect=ORIGINAL_INSPECT).start()
         patch.object(u.preflight,"inspect_image",side_effect=lambda docker,env,ref,version:
-                     json.loads(self.command(u.preflight.image_inspect_args(docker,env,ref,version)))[0]).start()
+                     (json.loads(self.command(u.preflight.image_inspect_args(docker,env,ref,version)))[0] if self.available(ref) else None)).start()
         patch.object(u.preflight,"check_healthcheck_render").start()
         patch.object(u.preflight,"check_tls").start()
         patch.object(u.setup,"confirm").start()
@@ -72,6 +72,16 @@ class UpgradeTest(unittest.TestCase):
     def write(self,path,values):
         path.write_text("".join(f"{k}={v}\n" for k,v in values.items()))
         path.chmod(0o600)
+
+    def role(self,ref):
+        return next(r for r in IMAGES if ref.split("@")[0]==NEW[r].split("@")[0])
+
+    def available(self,ref):
+        return ref!=NEW[self.role(ref)] or self.role(ref) in self.ready
+
+    def image_id(self,ref):
+        role=self.role(ref)
+        return IMAGES[role]["config_digest"] if ref==NEW[role] else ref.split("@")[1]
 
     def command(self,args,stream=False):
         self.calls.append((args,stream))
@@ -93,6 +103,10 @@ class UpgradeTest(unittest.TestCase):
                 return self.schema
             if tail[:2]==["up","-d"]:
                 if self.fail_app and tail[-1]=="app": raise u.SetupError("synthetic app failure")
+                for svc in tail[tail.index("worker1"):] if "worker1" in tail else [tail[-1]]:
+                    self.service_refs[svc]=vals[KEY[SERVICES[svc]]]; self.service_dirs[svc]=self.root
+                    if self.missing==svc:self.missing=None
+                self.post_rebuild=True
                 return ""
         if args[0]=="bash": return ""
         if "inspect" in args and ("volume" in args or "network" in args):
@@ -102,22 +116,23 @@ class UpgradeTest(unittest.TestCase):
                 "com.docker.compose."+kind:name.removeprefix("fixture_")}}])
         if "container" in args and "inspect" in args:
             service=next(s for s,id in self.ids.items() if id==args[-1])
-            files=[str(self.installed/p) for p in self.plan]
+            files=[str(self.service_dirs.get(service,self.installed)/p) for p in self.plan]
             if not self.chain_ok: files=files[:1]
-            return json.dumps([{"Config":{"Image":self.actual[SERVICES[service]],"Labels":{
+            ref=self.service_refs.get(service,self.actual[SERVICES[service]])
+            return json.dumps([{"Id":self.ids[service],"Image":self.post_bad.get(service,self.runtime_ids.get(service,self.image_id(ref))) if self.post_rebuild else self.runtime_ids.get(service,self.image_id(ref)),"Config":{"Image":ref,"Labels":{
                 "com.docker.compose.project":"fixture","com.docker.compose.service":service,
                 "com.docker.compose.project.config_files":",".join(files),"com.docker.compose.config-hash":"a"*64}},
-                "State":{"Status":"running","Health":{"Status":"healthy" if self.healthy else "unhealthy"}}}])
+                "State":{"Status":"running","Health":{"Status":self.post_health.get(service,"healthy" if self.healthy else "unhealthy") if self.post_rebuild else ("healthy" if self.healthy else "unhealthy")}}}])
         if "pull" in args:
-            self.ready.add(next(r for r,v in NEW.items() if v==args[-1]))
+            self.ready.add(self.role(args[-1]))
             return ""
         if "image" in args and "inspect" in args:
             if tuple(map(int,self.api_version.split(".")))<(1,49) and "--platform" in args:
                 raise u.SetupError("fake daemon rejects unsupported option")
             self.assertEqual("--platform" in args,tuple(map(int,self.api_version.split(".")))>=(1,49))
-            role=next(r for r in IMAGES if args[-1].split("@")[0]==NEW[r].split("@")[0])
+            role=self.role(args[-1])
             im=IMAGES[role]
-            entry={"Os":"linux","Architecture":"arm64" if self.bad_image==role else "amd64","RepoDigests":["wrong"] if self.bad_digest==role else [args[-1]],"RootFS":{"Layers":im["diff_ids"]},"Id":im["config_digest"]}
+            entry={"Os":"linux","Architecture":"arm64" if self.bad_image==role else "amd64","RepoDigests":["wrong"] if self.bad_digest==role else [args[-1]],"RootFS":{"Layers":im["diff_ids"]},"Id":self.image_id(args[-1])}
             return json.dumps([entry])
         raise AssertionError(("unexpected",args))
 
@@ -148,7 +163,9 @@ class UpgradeTest(unittest.TestCase):
         original_run=subprocess.run
         def fake_run(args,**kw):
             if "image" in args and "inspect" in args:
-                try: out=self.command(args)
+                try:
+                    if not self.available(args[-1]): return SimpleNamespace(returncode=1,stdout=b"[]",stderr=("Error: No such image: "+args[-1]).encode())
+                    out=self.command(args)
                 except u.SetupError: return SimpleNamespace(returncode=1,stdout=b"")
                 return SimpleNamespace(returncode=0,stdout=out.encode())
             return original_run(args,**kw)
@@ -176,6 +193,87 @@ class UpgradeTest(unittest.TestCase):
     def test_batch7_y016_upgrade_refuses_bad_digest(self): self.batch7_matrix("1.48",bad="digest")
     def test_batch7_y016_rollback_refuses_bad_digest(self): self.batch7_matrix("1.48",True,bad="digest")
     def test_batch7_y016_upgrade_refuses_low_api(self): self.batch7_matrix("1.47")
+    def test_r2_ops01_interrupted_journal_never_publishes_before_sync(self):
+        state=self.cfgdir/".upgrade-state.json"
+        target=self.values | {KEY[r]:v for r,v in NEW.items()}
+        raw=u.changed_bytes(self.initial,target)
+        args=(state,"fixture",self.cfg,self.initial,raw,target)
+        with patch.object(u.os,"fsync",side_effect=OSError("interrupted")), self.assertRaises(OSError):
+            u.write_transition(*args)
+        self.assertFalse(state.exists())
+        self.assertEqual(list(self.cfgdir.iterdir()),[self.cfg])
+        with patch.object(u.os,"replace",wraps=u.os.replace) as publish:
+            u.write_transition(*args)
+        src,dest=publish.call_args.args
+        self.assertEqual(Path(src).parent,state.parent)
+        self.assertEqual(dest,state)
+        self.assertEqual(state.stat().st_mode & 0o777,0o600)
+        self.assertEqual(json.loads(state.read_bytes())["phase"],"prepared")
+
+    def test_journal_replace_failure_leaves_old_config_and_allows_retry(self):
+        with patch.object(u.os,"replace",side_effect=OSError("rename failed")), self.assertRaises(OSError):
+            self.execute()
+        self.assertEqual(self.cfg.read_bytes(),self.initial)
+        self.assertFalse(list(self.cfgdir.glob(".upgrade-state*")))
+        self.assertFalse(any("up" in args for args,_ in self.calls))
+        self.assertIn("升级完成",self.execute())
+
+    def test_journal_directory_sync_failure_can_resume_before_config_switch(self):
+        state=self.cfgdir/".upgrade-state.json"
+        with patch.object(u,"sync_directory",side_effect=OSError("directory sync failed")), self.assertRaises(OSError):
+            self.execute()
+        self.assertEqual(self.cfg.read_bytes(),self.initial)
+        backup=self.cfgdir/json.loads(state.read_bytes())["backup"]
+        self.assertEqual(backup.read_bytes(),self.initial)
+        self.assertIn(str(backup),self.execute())
+        self.assertEqual(list(self.cfgdir.glob("*.bak")),[backup])
+        self.assertFalse(state.exists())
+
+    def test_journal_existing_destination_is_never_replaced(self):
+        state=self.cfgdir/".upgrade-state.json"
+        state.write_bytes(b"preserve")
+        target=self.values | {KEY[r]:v for r,v in NEW.items()}
+        with self.assertRaises(u.SetupError):
+            u.write_transition(state,"fixture",self.cfg,self.initial,u.changed_bytes(self.initial,target),target)
+        self.assertEqual(state.read_bytes(),b"preserve")
+        self.assertEqual(list(self.cfgdir.glob(".upgrade-state*")),[state])
+
+    def interrupted_app(self):
+        self.fail_app=True
+        with self.assertRaises(u.SetupError): self.execute()
+        self.initial=self.cfg.read_bytes()
+        self.fail_app=False
+        self.post_rebuild=False
+        self.installed=self.root
+        self.calls.clear()
+        self.assertTrue((self.cfgdir/".upgrade-state.json").is_file())
+
+    def test_r2_ops02_old_healthy_app_in_target_directory_is_recreated(self):
+        self.interrupted_app()
+        out=self.execute()
+        self.assertEqual([a[-1] for a,_ in self.calls if "up" in a],["app"],out)
+        self.assertFalse((self.cfgdir/".upgrade-state.json").exists())
+
+    def test_r2_ops03_forward_resume_after_container_removal(self):
+        self.interrupted_app()
+        backup=list(self.cfgdir.glob("*.bak"))
+        for service in ("pg","valkey"):
+            self.missing=service
+            with self.assertRaises((ValueError,SystemExit)): self.execute()
+        for service in ("worker1","worker2","app"):
+            with self.subTest(service=service):
+                self.calls.clear()
+                self.missing=service
+                self.fail_app=service!="app"
+                if self.fail_app:
+                    with self.assertRaisesRegex(u.SetupError,"synthetic app failure"): self.execute()
+                    self.assertTrue(any("up" in a and "worker1" in a and "worker2" in a for a,_ in self.calls))
+                else:
+                    self.assertIn("升级完成",self.execute())
+                self.assertTrue(any("up" in a and a[-1]=="app" for a,_ in self.calls))
+                self.assertEqual(list(self.cfgdir.glob("*.bak")),backup)
+        self.assertFalse((self.cfgdir/".upgrade-state.json").exists())
+
     def test_audit_p1_1_rollback_resume(self):
         old=self.prepare_rollback()
         self.fail_app=True

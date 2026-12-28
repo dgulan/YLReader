@@ -12,7 +12,7 @@ export function singleFlight<T>(run: () => Promise<T>) {
   return Object.assign(invoke, { afterPending: (next: () => Promise<T>) => pending ? pending.then(next, next) : next() })
 }
 
-export function watchPageCheckpoint(checkpoint: () => void, doc: Document = document, win: Window = window) {
+export function watchPageCheckpoint(checkpoint: (pageHide?: boolean) => void, doc: Document = document, win: Window = window) {
   const visibility = () => { if (doc.visibilityState === 'hidden') checkpoint() }
   // Production lifecycle is registered first in main.ts. Use its synchronous
   // pre-invalidation hook, but retain the ordinary listener for standalone
@@ -21,7 +21,7 @@ export function watchPageCheckpoint(checkpoint: () => void, doc: Document = docu
   const pagehide = (event: Event) => {
     if (seen.has(event)) return
     seen.add(event)
-    checkpoint()
+    checkpoint(true)
   }
   const unregister = win === window ? onBeforeSessionInvalidate(pagehide) : () => {}
   doc.addEventListener('visibilitychange', visibility)

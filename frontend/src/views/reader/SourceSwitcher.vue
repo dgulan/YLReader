@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { api } from '@/api/reader'
-import { withDeadline } from '@/api/deadline'
+import { RequestDeadlineError, withDeadline } from '@/api/deadline'
 import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import VirtualList from '@/components/VirtualList.vue'
+import { createMutationFence, definiteMutationRejection } from './mutationFence'
+const fence=createMutationFence(), blocked=ref(false)
+const unresolved='操作结果未确认，请关闭后重新核对'
 
 const props = defineProps<{
   bookId: string
@@ -168,7 +171,7 @@ const sourceRows = computed(() => {
       current,
       ambiguous,
       missingUrl,
-      disabled: current || ambiguous || missingUrl || busy.value || version.value === undefined,
+      disabled: current || ambiguous || missingUrl || busy.value || blocked.value || version.value === undefined,
     })
   }
   if (props.activeSource) addBoundRow(props.activeSource, activeMapping.value, props.activeBookUrl)
@@ -199,7 +202,7 @@ const sourceRows = computed(() => {
       current,
       ambiguous,
       missingUrl,
-      disabled: current || ambiguous || missingUrl || busy.value || version.value === undefined,
+      disabled: current || ambiguous || missingUrl || busy.value || blocked.value || version.value === undefined,
     })
   }
   return [...rows.values()]
@@ -265,7 +268,7 @@ function reset() {
   preview.value = undefined
   error.value = ''
   notice.value = ''
-  busy.value = false; initialLoading.value=false
+  busy.value = false; initialLoading.value=false; blocked.value=false
   scanState.value = 'idle'
   searched.value = 0
   sort.value = 'default'
@@ -283,6 +286,7 @@ function snapshot() {
   const book = props.bookId, owner = openedOwner, signal = controller.signal, gen = openedSessionGen
   return {
     book,
+    key:fence.key(owner,book,'source'),
     signal,
     valid: () => Boolean(owner) && gen === sessionGen && owner === getSession()?.user.id && book === props.bookId && !signal.aborted,
   }
@@ -295,7 +299,7 @@ async function open() {
   const at = snapshot()
   if (!at.valid()) { dialog.value?.close(); return }
   if (!dialog.value?.open) dialog.value?.showModal()
-  busy.value = true; initialLoading.value=true
+  blocked.value=Boolean(fence.get(at.key)); busy.value = true; initialLoading.value=true
   try {
     const readController=new AbortController(), readSignal=AbortSignal.any([at.signal,readController.signal])
     const pending=Promise.all([api.mappings(at.book,readSignal),api.progress(at.book,readSignal)])
@@ -303,13 +307,27 @@ async function open() {
     if (!at.valid()) return
     mappings.value = list
     version.value = progress.version
+    const uncertain = fence.get(at.key)
+    if (uncertain) {
+      blocked.value = true
+      if (uncertain.kind === 'mapping' && list.some(m=>m.source_id===uncertain.source && m.book_url?.trim()===uncertain.url)) {
+        fence.complete(at.key,uncertain); blocked.value=false
+      } else if (uncertain.kind === 'switch') {
+        const actual=await withDeadline(signal=>api.book(at.book,AbortSignal.any([at.signal,signal])))
+        if (!at.valid()) return
+        if (actual.active_source_id===uncertain.source && actual.active_book_url?.trim()===uncertain.url) {
+          fence.complete(at.key,uncertain);close();emit('switched');return
+        }
+      }
+      if (blocked.value) error.value=unresolved
+    }
     const sourceId = props.activeSource
     if (sourceId && !activeMapping.value?.source_name) {
       const source = await withDeadline(signal=>api.source(sourceId,AbortSignal.any([at.signal,signal]))).catch(()=>undefined)
       if (at.valid() && sourceId === props.activeSource) activeDetails.value = source
     }
   } catch (e) {
-    if (at.valid()) error.value = errorText(e)
+    if (at.valid()) error.value = blocked.value ? unresolved + '：' + errorText(e) : errorText(e)
   } finally {
     if (at.valid()) {busy.value=false;initialLoading.value=false}
   }
@@ -346,7 +364,7 @@ function collectMatches(group: Model<'SearchGroup'>, keyword: string, author?: s
 
 async function refreshSources() {
   const at = snapshot(), keyword = props.bookName?.trim(), author = props.bookAuthor?.trim()
-  if (!at.valid() || !keyword || busy.value || refreshing.value) return
+  if (!at.valid() || !keyword || busy.value || blocked.value || refreshing.value) return
   const request = new AbortController()
   scan = request
   refreshing.value = true
@@ -408,7 +426,7 @@ async function refreshSources() {
 async function prepare(id: string | number) {
   const at = snapshot(), rowKey = String(id)
   const row = sourceRows.value.find(item => item.id === rowKey)
-  if (!at.valid() || !row || row.current || busy.value || version.value === undefined) return
+  if (!at.valid() || !row || row.current || busy.value || blocked.value || fence.get(at.key) || version.value === undefined) return
   if (row.ambiguous) {
     error.value = '同一书源存在多个书址候选；现行目录接口仅按书源编号预热，暂不支持同源异址预览与切换。'
     return
@@ -425,6 +443,7 @@ async function prepare(id: string | number) {
   error.value = ''
   notice.value = ''
   preview.value = undefined
+  let creating: ReturnType<typeof fence.begin> | undefined
   try {
     const bound = mappings.value.some(mapping =>
       mapping.source_id === target.sourceId && mapping.book_url?.trim() === target.bookUrl,
@@ -434,18 +453,22 @@ async function prepare(id: string | number) {
       if (!found || found.bookUrl.trim() !== target.bookUrl) return
       const body: Model<'MappingCreate'> = { source_id: target.sourceId, book_url: target.bookUrl }
       if (found.tocUrl && found.tocUrl !== target.bookUrl) body.toc_url = found.tocUrl
-      const created = await api.addMapping(at.book, body)
+      creating = fence.begin(at.key,{kind:'mapping',source:target.sourceId,url:target.bookUrl});blocked.value=true
+      const created = await withDeadline(signal => api.addMapping(at.book, body, AbortSignal.any([at.signal, signal])))
+      fence.complete(at.key,creating); creating = undefined
       if (!at.valid()) return
+      blocked.value=false
       mappings.value = [...mappings.value, created]
     }
-    await api.chapters(at.book, false, target.sourceId, at.signal)
+    await withDeadline(signal => api.chapters(at.book, false, target.sourceId, AbortSignal.any([at.signal, signal])))
     if (!at.valid()) return
-    const result = await api.switchSource(at.book, { source_id: target.sourceId, book_url: target.bookUrl, dry_run: true }, at.signal)
+    const result = await withDeadline(signal => api.switchSource(at.book, { source_id: target.sourceId, book_url: target.bookUrl, dry_run: true }, AbortSignal.any([at.signal, signal])))
     if (at.valid() && selected.value === target.rowId && result.source_id === target.sourceId) {
       preview.value = { ...target, result }
     }
   } catch (e) {
-    if (at.valid()) error.value = errorText(e)
+    if (creating && definiteMutationRejection(e)) fence.complete(at.key,creating)
+    if (at.valid()) {blocked.value=Boolean(fence.get(at.key));error.value=blocked.value?unresolved:e instanceof RequestDeadlineError?'预览超时，请重试':errorText(e)}
   } finally {
     if (at.valid()) busy.value = false
   }
@@ -457,7 +480,7 @@ async function commit() {
   const at = snapshot(), prepared = preview.value
   const selectedRow = sourceRows.value.find(row => row.id === selected.value)
   if (
-    !at.valid() || busy.value || !prepared || !selectedRow ||
+    !at.valid() || busy.value || blocked.value || fence.get(at.key) || !prepared || !selectedRow ||
     selectedRow.current || selectedRow.ambiguous || selectedRow.missingUrl ||
     prepared.rowId !== selectedRow.id ||
     prepared.sourceId !== selectedRow.sourceId ||
@@ -466,16 +489,20 @@ async function commit() {
   ) return
   busy.value = true
   error.value = ''
+  let switching: ReturnType<typeof fence.begin> | undefined
   try {
-    const progress = await api.progress(at.book, at.signal)
+    const progress = await withDeadline(signal => api.progress(at.book, AbortSignal.any([at.signal, signal])))
     if (!at.valid()) return
     if (progress.version !== version.value) { preview.value = undefined; error.value = '阅读进度已更新，请关闭后重新预览'; return }
     // Consume the preview before the mutation: an uncertain response cannot authorize replay.
     preview.value = undefined
-    await api.switchSource(at.book, { source_id: prepared.sourceId, book_url: prepared.bookUrl, dry_run: false }, at.signal)
+    switching=fence.begin(at.key,{kind:'switch',source:prepared.sourceId,url:prepared.bookUrl});blocked.value=true
+    await withDeadline(signal => api.switchSource(at.book, { source_id: prepared.sourceId, book_url: prepared.bookUrl, dry_run: false }, AbortSignal.any([at.signal, signal])))
+    fence.complete(at.key,switching)
     if (at.valid()) { close(); emit('switched') }
   } catch (e) {
-    if (at.valid()) error.value = errorText(e)
+    if (switching && definiteMutationRejection(e)) fence.complete(at.key,switching)
+    if (at.valid()) {blocked.value=Boolean(fence.get(at.key));error.value=blocked.value?unresolved:e instanceof RequestDeadlineError?'读取进度超时，请重试':errorText(e)}
   } finally {
     if (at.valid()) busy.value = false
   }
@@ -537,7 +564,7 @@ defineExpose({ open })
       <p v-if="preview.result.confidence === 0" role="alert">服务端尚未完成可靠重定位，切换后请打开目录核对章节。</p>
       <p v-else-if="preview.result.strategy === 'ratio'" role="alert">按整书位置比例回退，章节可能不精确，请核对目录。</p>
       <p v-else-if="preview.result.strategy">定位策略：{{ preview.result.strategy }}</p>
-      <button ref="confirmButton" type="button" :disabled="busy" @click="commit">确认切换并清除单章覆盖</button>
+      <button ref="confirmButton" type="button" :disabled="busy || blocked" @click="commit">确认切换并清除单章覆盖</button>
     </section>
   </dialog>
 </template>

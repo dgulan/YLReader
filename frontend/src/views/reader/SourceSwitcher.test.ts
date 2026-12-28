@@ -9,6 +9,7 @@ if (!HTMLDialogElement.prototype.showModal) Object.defineProperty(HTMLDialogElem
 if (!HTMLDialogElement.prototype.close) Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, writable: true, value() {} })
 function held<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { promise, resolve } }
 beforeEach(() => {
+  for(const k of Object.keys(sessionStorage))if(k.startsWith("ylreader:unconfirmed-reader:"))sessionStorage.removeItem(k)
   book.value = 'first'
   setSession({ access_token: 'a', refresh_token: 'r', token_type: 'Bearer', expires_in: 900, user: { id: 'a', username: 'a', role: 'user', token_version: 1, created_at: '' } })
   vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) { this.open = true })
@@ -81,7 +82,7 @@ it('discovers standby sources via search refresh and binds mapping before previe
   await vi.waitFor(() => expect(host.textContent).toContain('发现源A'))
   host.querySelector<HTMLElement>('[data-row="0"]')!.click()
   await nextTick()
-  await vi.waitFor(() => expect(addMapping).toHaveBeenCalledWith('first', { source_id: 'src-new', book_url: 'https://a.example/1' }))
+  await vi.waitFor(() => expect(addMapping).toHaveBeenCalledWith('first', { source_id: 'src-new', book_url: 'https://a.example/1' }, expect.any(AbortSignal)))
 })
 
 it('shows the current source name and configured host without the candidate book URL', async () => {
@@ -160,7 +161,7 @@ it('renders partial groups, sorts by latency and latest chapter, and cancels on 
   host.querySelector<HTMLButtonElement>('button[data-row]')!.click()
   expect(secondSignal?.aborted).toBe(true)
   await vi.waitFor(() => expect(button('确认切换并清除单章覆盖')).toBeDefined())
-  expect(addMapping).toHaveBeenCalledWith('first', { source_id: 'fast', book_url: 'https://fast.example/book', toc_url: 'https://fast.example/toc' })
+  expect(addMapping).toHaveBeenCalledWith('first', { source_id: 'fast', book_url: 'https://fast.example/book', toc_url: 'https://fast.example/toc' }, expect.any(AbortSignal))
   for (const pending of searches) pending.resolve({ keyword: '测试小说', total: 0, groups: [], failures: [] })
 })
 
@@ -172,4 +173,68 @@ it('P2-9 closes and aborts stalled read-only source loading',async()=>{
  try {await nextTick();const closeBtn=[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='关闭')!
  expect(closeBtn.disabled).toBe(false);closeBtn.click();expect(mappings.mock.calls[0]![1]!.aborted).toBe(true);expect(host.querySelector('dialog')!.open).toBe(false)}
  finally{pending.resolve([]);await opened}
+})
+
+it('R2-FE06 releases preview on stalled directory fetch', async () => {
+  vi.spyOn(api,'mappings').mockResolvedValue([{source_id:'source',source_name:'available',book_url:'url'} as Model<'BookSourceMapping'>])
+  vi.spyOn(api,'progress').mockResolvedValue({version:1} as Model<'Progress'>)
+  const request = vi.spyOn(api,'chapters').mockReturnValue(new Promise(() => {}))
+  await child.value!.open()
+  await nextTick()
+  vi.useFakeTimers()
+  try {
+    host.querySelector<HTMLElement>('[data-row="0"]')!.click()
+    await vi.advanceTimersByTimeAsync(15001)
+    expect(request.mock.calls[0]![3]?.aborted).toBe(true)
+    expect(host.querySelector<HTMLButtonElement>('button[autofocus]')!.disabled).toBe(false)
+    expect(host.textContent).toContain('超时')
+  } finally { vi.useRealTimers() }
+})
+
+it('R1-FE FE06 uncertain mapping addition is not repeated before recheck',async()=>{
+ app.unmount();app=createApp({render:()=>h(SourceSwitcher,{bookId:book.value,bookName:'测试小说',ref:child})});app.mount(host)
+ vi.spyOn(api,'mappings').mockResolvedValue([]);vi.spyOn(api,'progress').mockResolvedValue({version:1} as Model<'Progress'>)
+ vi.spyOn(api,'search').mockResolvedValue({keyword:'测试小说',total:1,failures:[],groups:[{source_id:'src-new',source_name:'发现源A',items:[{source_id:'src-new',book_url:'https://fixture.invalid/1',name:'测试小说'}]}]})
+ const post=vi.spyOn(api,'addMapping').mockReturnValue(new Promise(()=>{}))
+ await child.value!.open();await nextTick();[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('刷新书源'))!.click();await vi.waitFor(()=>expect(host.textContent).toContain('发现源A'))
+ vi.useFakeTimers()
+ try{const row=()=>host.querySelector<HTMLElement>('[data-row="0"]')!;row().click();await vi.advanceTimersByTimeAsync(15001);expect(host.textContent).toContain('未确认');row().click();await nextTick();console.log({postCalls:post.mock.calls.length});expect(post).toHaveBeenCalledTimes(1)
+  host.querySelector<HTMLButtonElement>('button[autofocus]')!.click();await child.value!.open();await nextTick()
+  expect(host.textContent).toContain('未确认');expect(post).toHaveBeenCalledTimes(1)
+  host.querySelector<HTMLButtonElement>('button[autofocus]')!.click()
+  vi.mocked(api.mappings).mockResolvedValue([{source_id:'src-new',source_name:'发现源A',book_url:'https://fixture.invalid/1'} as Model<'BookSourceMapping'>])
+  await child.value!.open();await nextTick();expect(host.textContent).not.toContain('未确认');expect(post).toHaveBeenCalledTimes(1)}
+ finally{vi.useRealTimers()}
+})
+it('R1-FE FE06 uncertain switch may not be repeated by previewing again',async()=>{
+ vi.spyOn(api,'mappings').mockResolvedValue([{source_id:'source',source_name:'available',book_url:'https://fixture.invalid/1'} as Model<'BookSourceMapping'>]);vi.spyOn(api,'progress').mockResolvedValue({version:1} as Model<'Progress'>);vi.spyOn(api,'chapters').mockResolvedValue({} as Model<'ChapterList'>)
+ const sw=vi.spyOn(api,'switchSource').mockImplementation(async(_id,data)=>data.dry_run?({source_id:'source',chapter_index:0,confidence:1} as Model<'SwitchSourceResult'>):new Promise(()=>{}))
+ await child.value!.open();await nextTick();const row=()=>host.querySelector<HTMLElement>('[data-row="0"]')!;const btn=()=>[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('确认切换'))
+ row().click();await vi.waitFor(()=>expect(btn()).toBeDefined());vi.useFakeTimers()
+ try{btn()!.click();await vi.advanceTimersByTimeAsync(15001);expect(host.textContent).toContain('未确认');row().click();await vi.advanceTimersByTimeAsync(0);await nextTick();btn()?.click();await vi.advanceTimersByTimeAsync(0);console.log({commits:sw.mock.calls.filter(c=>!c[1].dry_run).length});expect(sw.mock.calls.filter(c=>!c[1].dry_run)).toHaveLength(1)
+  host.querySelector<HTMLButtonElement>('button[autofocus]')!.click()
+  const actual=vi.spyOn(api,'book').mockResolvedValue({active_source_id:'old',active_book_url:'https://fixture.invalid/old'} as Model<'Book'>)
+  await child.value!.open();await nextTick();expect(host.textContent).toContain('未确认');expect(row().getAttribute('disabled')).not.toBeNull()
+  host.querySelector<HTMLButtonElement>('button[autofocus]')!.click();actual.mockResolvedValue({active_source_id:'source',active_book_url:'https://fixture.invalid/1'} as Model<'Book'>)
+  await child.value!.open();await nextTick();expect(host.querySelector('dialog')!.open).toBe(false);expect(sw.mock.calls.filter(c=>!c[1].dry_run)).toHaveLength(1)}
+ finally{vi.useRealTimers()}
+})
+
+it('R2-R1-02 trial-specific error does not release unknown mapping mutation',async()=>{
+ const {ApiError}=await import('@/api/client')
+ app.unmount();app=createApp({render:()=>h(SourceSwitcher,{bookId:book.value,bookName:'测试小说',ref:child})});app.mount(host)
+ vi.spyOn(api,'mappings').mockResolvedValue([]);vi.spyOn(api,'progress').mockResolvedValue({version:1} as Model<'Progress'>)
+ vi.spyOn(api,'search').mockResolvedValue({keyword:'测试小说',total:1,failures:[],groups:[{source_id:'src-new',source_name:'发现源A',items:[{source_id:'src-new',book_url:'https://fixture.invalid/1',name:'测试小说'}]}]})
+ const post=vi.spyOn(api,'addMapping').mockRejectedValue(new ApiError(502,'source_request_failed',{error:{code:'source_request_failed'}}))
+ await child.value!.open();await nextTick();[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('刷新书源'))!.click();await vi.waitFor(()=>expect(host.textContent).toContain('发现源A'))
+ const row=()=>host.querySelector<HTMLElement>('[data-row="0"]')!;row().click();await vi.waitFor(()=>expect(host.textContent).toContain('未确认'));row().click()
+ expect(post).toHaveBeenCalledTimes(1)
+})
+it('R2-R1-02 trial-specific error does not release unknown formal source switch',async()=>{
+ const {ApiError}=await import('@/api/client')
+ vi.spyOn(api,'mappings').mockResolvedValue([{source_id:'source',source_name:'available',book_url:'https://fixture.invalid/1'} as Model<'BookSourceMapping'>]);vi.spyOn(api,'progress').mockResolvedValue({version:1} as Model<'Progress'>);vi.spyOn(api,'chapters').mockResolvedValue({} as Model<'ChapterList'>)
+ const sw=vi.spyOn(api,'switchSource').mockImplementation(async(_id,data)=>data.dry_run?({source_id:'source',chapter_index:0,confidence:1} as Model<'SwitchSourceResult'>):Promise.reject(new ApiError(504,'source_timeout',{error:{code:'source_timeout'}})))
+ await child.value!.open();await nextTick();const row=()=>host.querySelector<HTMLElement>('[data-row="0"]')!;const btn=()=>[...host.querySelectorAll('button')].find(b=>b.textContent?.includes('确认切换'))
+ row().click();await vi.waitFor(()=>expect(btn()).toBeDefined());btn()!.click();await vi.waitFor(()=>expect(host.textContent).toContain('未确认'));row().click();await nextTick();btn()?.click()
+ expect(sw.mock.calls.filter(c=>!c[1].dry_run)).toHaveLength(1)
 })

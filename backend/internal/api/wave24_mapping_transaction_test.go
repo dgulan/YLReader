@@ -320,7 +320,8 @@ func TestWave24CF0009DeleteFirst(t *testing.T) {
 					switchLock <- q
 				}
 			}}
-			s := newWave24Server(t, newTOCMock(nil), tr)
+			mock := newTOCMock(nil)
+			s := newWave24Server(t, mock, tr)
 			book, mapping, url := wave24SeedSwitch(t, s)
 			bookID, mappingID = book.BookID, mapping
 			switchURL := ""
@@ -329,6 +330,9 @@ func TestWave24CF0009DeleteFirst(t *testing.T) {
 				switchURL = url
 			}
 			oldURL := dbString(t, s.db, "SELECT active_book_url FROM books WHERE id=$1", bookID)
+			oldMapping := uuid.MustParse(dbString(t, s.db, "SELECT id::text FROM book_source_mappings WHERE book_id=$1 AND sync_status='active'", bookID))
+			oldProgress := dbString(t, s.db, "SELECT to_jsonb(p)::text FROM reading_progress p WHERE book_id=$1 AND user_id=$2", bookID, s.user)
+
 			deleting := wave24Start(ctx, s, http.MethodDelete, wave24MapPath(bookID, mapping), nil)
 			holder := wave24Receive(t, ctx, reached, "Delete mapping write")
 			if holder.tx != 'T' {
@@ -344,8 +348,14 @@ func TestWave24CF0009DeleteFirst(t *testing.T) {
 			t.Logf("Delete first HTTP=%d followed by Switch HTTP=%d explicit=%t", d.status, r.status, explicit)
 			wave24AssertHTTP(t, d, 204, "")
 			if explicit {
-				wave24AssertHTTP(t, r, 200, "")
-				wave24Active(t, s, bookID, book.OtherSource, url, uuid.Nil)
+				wave24AssertHTTP(t, r, 422, "relocation_failed")
+				wave24Active(t, s, bookID, book.ActiveSource, oldURL, oldMapping)
+				if got := dbString(t, s.db, "SELECT to_jsonb(p)::text FROM reading_progress p WHERE book_id=$1 AND user_id=$2", bookID, s.user); got != oldProgress {
+					t.Error("rejected switch changed progress")
+				}
+				if mock.Count() != 0 {
+					t.Errorf("unexpected fetches %d", mock.Count())
+				}
 			} else {
 				wave24AssertHTTP(t, r, 400, "validation_error")
 				wave24Active(t, s, bookID, book.ActiveSource, oldURL, uuid.Nil)
@@ -505,10 +515,10 @@ func TestWave24CF0225DirectoryLifecycle(t *testing.T) {
 	}
 	sibling := s.add(t, book, b, "https://wave24-b.invalid/another-url")
 	wave24AssertHTTP(t, s.request(t.Context(), http.MethodDelete, wave24MapPath(book, mapping), nil), 204, "")
-	unchanged := initial == wave24Chapters(t, s.db, book, b)
-	t.Logf("same source other URL after first delete chapters_unchanged=%t", unchanged)
-	if !unchanged || dbInt(t, s.db, "SELECT count(*) FROM book_source_mappings WHERE id=$1 AND book_id=$2 AND source_id=$3 AND book_url='https://wave24-b.invalid/another-url'", sibling, book, b) != 1 {
-		t.Error("first deletion changed the retained directory or other URL mapping")
+	cleared := wave24Chapters(t, s.db, book, b) == "[]"
+	t.Logf("same source other URL after owner delete chapters_cleared=%t", cleared)
+	if !cleared || dbInt(t, s.db, "SELECT count(*) FROM book_source_mappings WHERE id=$1 AND book_id=$2 AND source_id=$3 AND book_url='https://wave24-b.invalid/another-url'", sibling, book, b) != 1 {
+		t.Error("owner deletion retained wrong directory or removed other URL mapping")
 	}
 	wave24AssertHTTP(t, s.request(t.Context(), http.MethodDelete, wave24MapPath(book, sibling), nil), 204, "")
 	remaining := dbInt(t, s.db, "SELECT count(*) FROM chapters WHERE book_id=$1 AND source_id=$2", book, b)

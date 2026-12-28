@@ -154,6 +154,10 @@ func (s *BookService) Create(ctx context.Context, userID uuid.UUID, in CreateBoo
 		return nil, 0, fmt.Errorf("%w: source disabled", repository.ErrInvalidArgument)
 	}
 
+	if src.BookSourceType == 3 {
+		return nil, 0, fmt.Errorf("%w: local source cannot be used for online books", repository.ErrInvalidArgument)
+	}
+
 	// 入参未带封面时回源到书源详情页抓取真实封面；抓取失败不阻断加书，
 	// 前端会回退显示文字书封。抓取放在事务之前，避免网络请求长时间占用连接。
 	in.Name = name
@@ -197,6 +201,9 @@ func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in Cr
 	existing, err := s.books.FindByNormalized(ctx, tx, userID, normName, normAuthor)
 	switch {
 	case err == nil:
+		if existing.BookType != repository.BookTypeOnline {
+			return nil, 0, fmt.Errorf("%w: local book with same title and author already exists", repository.ErrDuplicate)
+		}
 		if existingCoverOnly && existing.CoverURL == nil {
 			return nil, 0, errAddNeedsCoverLookup
 		}

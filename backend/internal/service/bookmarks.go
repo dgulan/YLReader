@@ -91,6 +91,9 @@ func (s *BookmarkService) Create(ctx context.Context, userID, bookID uuid.UUID, 
 		}
 		return nil, fmt.Errorf("%w: book not found", repository.ErrInvalidArgument)
 	}
+	if err := validateProgressChapter(ctx, tx, s.books, userID, bookID, in.ChapterIndex); err != nil {
+		return nil, err
+	}
 	if err := s.bookmarks.Create(ctx, tx, b); err != nil {
 		if errors.Is(err, repository.ErrDuplicate) {
 			return nil, err

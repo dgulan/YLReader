@@ -291,6 +291,9 @@ func TestWave33FirstSwitchTimestamp(t *testing.T) {
 	for _, src := range []uuid.UUID{a, b} {
 		w33Exec(t, db, "INSERT INTO chapters(book_id,source_id,chapter_index,sort_order,title,normalized_title,url,url_hash) VALUES($1,$2,0,0,'First','first','https://fixture.invalid/chapter',repeat('a',64))", book, src)
 	}
+	w33Exec(t, db, "UPDATE book_source_mappings SET last_synced_at=now() WHERE id=$1", mapping)
+	// The original source also has a completed catalogue and is the later return target.
+	w33Exec(t, db, "UPDATE book_source_mappings SET last_synced_at=now() WHERE book_id=$1 AND source_id=$2 AND book_url=$3", book, a, "https://old.invalid/book")
 	s := &Server{Mapping: service.NewMappingService(db)}
 	switchTo := func(t *testing.T, uid, src uuid.UUID, dry bool) *httptest.ResponseRecorder {
 		body := w33JSON(t, map[string]any{"source_id": src, "dry_run": dry})

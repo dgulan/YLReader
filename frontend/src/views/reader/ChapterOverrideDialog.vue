@@ -3,7 +3,11 @@ import { ref, watch, onScopeDispose } from 'vue'
 import { api } from '@/api/reader'
 import { withDeadline } from '@/api/deadline'
 import { loadSourceChoices } from '@/api/sourceChoices'
-import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
+import { errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
+
+import { createMutationFence, definiteMutationRejection, definiteOverrideTrialRejection } from './mutationFence'
+const fence = createMutationFence(), blocked = ref(false)
+const unresolved = '操作结果未确认，请关闭后重新核对'
 
 const props = defineProps<{
   bookId: string
@@ -24,13 +28,14 @@ const busy = ref(false), initialLoading = ref(false)
 
 let generation = 0
 let openedOwner = ''
+let openedSession = -1
 let controller = new AbortController()
 
 function reset() {
   generation++
   controller.abort()
   controller = new AbortController()
-  openedOwner = ''
+  openedOwner = ''; openedSession = -1; blocked.value = false
   sources.value = []
   chapterUrl.value = ''
   sourceId.value = ''
@@ -45,7 +50,7 @@ function close() {
 }
 
 watch([() => props.bookId, () => props.chapterIndex], close, { flush: 'sync' })
-function sessionChanged() { if (openedOwner && openedOwner !== getSession()?.user.id) close() }
+function sessionChanged() { if (openedOwner && (openedOwner !== getSession()?.user.id || openedSession !== getSessionGeneration())) close() }
 sessionEvents.addEventListener('change', sessionChanged)
 onScopeDispose(() => { sessionEvents.removeEventListener('change', sessionChanged); close() })
 
@@ -53,15 +58,16 @@ function snapshot() {
   const token = generation
   const book = props.bookId
   const index = props.chapterIndex
-  const owner = openedOwner
+  const owner = openedOwner, session = openedSession
   const signal = controller.signal
   return {
     book,
     index,
+    key: fence.key(owner, book, 'override:'+index),
     signal,
     valid: () =>
       Boolean(owner) &&
-      owner === getSession()?.user.id &&
+      owner === getSession()?.user.id && session === getSessionGeneration() &&
       token === generation &&
       book === props.bookId &&
       index === props.chapterIndex &&
@@ -71,21 +77,32 @@ function snapshot() {
 
 async function open() {
   reset()
-  openedOwner = getSession()?.user.id ?? ''
+  openedOwner = getSession()?.user.id ?? ''; openedSession = getSessionGeneration()
   const at = snapshot()
   if (!at.valid()) {
     dialog.value?.close()
     return
   }
   dialog.value?.showModal()
-  busy.value = true; initialLoading.value=true
+  blocked.value=Boolean(fence.get(at.key)); busy.value = true; initialLoading.value=true
   try {
     const readController=new AbortController(), readSignal=AbortSignal.any([at.signal,readController.signal])
     const pending=loadSourceChoices(()=>at.valid()&&!readSignal.aborted,readSignal)
     const choices=await withDeadline(signal=>{signal.addEventListener('abort',()=>readController.abort(signal.reason),{once:true});return pending})
     if (at.valid()) sources.value = choices
+    const uncertain = fence.get(at.key)
+    if (at.valid() && uncertain) {
+      blocked.value = true
+      const toc = await withDeadline(signal => api.chapters(at.book, false, undefined, AbortSignal.any([at.signal,signal])))
+      if (!at.valid()) return
+      const row = toc.items.find(row => row.chapter_index === at.index && !row.is_volume)
+      if (row && (uncertain.kind === 'clear' ? !row.is_overridden :
+          row.is_overridden && row.override_url === uncertain.url && (!uncertain.source || row.override_source_id === uncertain.source))) {
+        fence.complete(at.key,uncertain); const index=at.index; close(); emit('updated',index)
+      } else error.value = unresolved
+    }
   } catch (e) {
-    if (at.valid()) error.value = errorText(e)
+    if (at.valid()) error.value = blocked.value ? unresolved + '：' + errorText(e) : errorText(e)
   } finally {
     if (at.valid()) {busy.value=false;initialLoading.value=false}
   }
@@ -94,23 +111,27 @@ async function open() {
 async function submitOverride() {
   const at = snapshot()
   const url = chapterUrl.value.trim()
-  if (!at.valid() || busy.value) return
+  if (!at.valid() || busy.value || fence.get(at.key)) return
   if (!/^https?:\/\//i.test(url)) {
     error.value = '请输入以 http:// 或 https:// 开头的章节网页地址'
     return
   }
   busy.value = true
   error.value = ''
+  const intent = fence.begin(at.key,{kind:'override',url,source:sourceId.value||undefined}); blocked.value=true
   try {
     const payload: Model<'ChapterOverrideCreate'> = sourceId.value
       ? { chapter_url: url, source_id: sourceId.value }
       : { chapter_url: url }
-    const result = await api.setChapterOverride(at.book, at.index, payload, at.signal)
+    const result = await withDeadline(signal => api.setChapterOverride(at.book, at.index, payload, AbortSignal.any([at.signal, signal])))
+    fence.complete(at.key,intent)
     if (!at.valid()) return
+    blocked.value=false
     preview.value = result
     emit('updated', at.index)
   } catch (e) {
-    if (at.valid()) error.value = errorText(e)
+    if (definiteMutationRejection(e) || (at.valid() && definiteOverrideTrialRejection(e))) fence.complete(at.key,intent)
+    if (at.valid()) { blocked.value=Boolean(fence.get(at.key)); error.value = blocked.value ? unresolved : errorText(e) }
   } finally {
     if (at.valid()) busy.value = false
   }
@@ -118,17 +139,21 @@ async function submitOverride() {
 
 async function clearOverride() {
   const at = snapshot()
-  if (!at.valid() || busy.value) return
+  if (!at.valid() || busy.value || fence.get(at.key)) return
   busy.value = true
   error.value = ''
+  const intent = fence.begin(at.key,{kind:'clear'}); blocked.value=true
   try {
-    await api.deleteChapterOverride(at.book, at.index, at.signal)
+    await withDeadline(signal => api.deleteChapterOverride(at.book, at.index, AbortSignal.any([at.signal, signal])))
+    fence.complete(at.key,intent)
     if (!at.valid()) return
+    blocked.value=false
     const target = at.index
     close()
     emit('updated', target)
   } catch (e) {
-    if (at.valid()) error.value = errorText(e)
+    if (definiteMutationRejection(e)) fence.complete(at.key,intent)
+    if (at.valid()) { blocked.value=Boolean(fence.get(at.key)); error.value = blocked.value ? unresolved : errorText(e) }
   } finally {
     if (at.valid()) busy.value = false
   }
@@ -172,8 +197,8 @@ defineExpose({ open })
         </select>
       </label>
       <div class="override-actions">
-        <button type="submit" :disabled="busy">{{ busy ? '正在试抓…' : '试抓并应用覆盖' }}</button>
-        <button v-if="isOverridden" type="button" :disabled="busy" @click="clearOverride">清除本章覆盖</button>
+        <button type="submit" :disabled="busy || blocked">{{ busy ? '正在试抓…' : '试抓并应用覆盖' }}</button>
+        <button v-if="isOverridden" type="button" :disabled="busy || blocked" @click="clearOverride">清除本章覆盖</button>
       </div>
     </form>
 

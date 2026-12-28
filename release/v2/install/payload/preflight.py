@@ -93,7 +93,9 @@ def inspect_image(docker,env,ref,api_version):
   if v.returncode:
    # Only the daemon's explicit missing-image response permits a pull.
    error=v.stderr.decode('utf-8','replace').strip()
-   if v.stdout.strip() in (b'',b'[]') and re.fullmatch(r'(?:Error: No such image: .+|Error response from daemon: (?:No such image: .+|image .+ not found))',error):
+   image=re.escape(ref)
+   missing=rf'(?:Error: No such image: {image}|Error response from daemon: (?:No such image: {image}|image {image} not found))'
+   if v.returncode==1 and v.stdout.strip() in (b'',b'[]') and re.fullmatch(missing,error):
     return None
    check(False,'Docker image inspection unavailable')
   entries=json.loads(v.stdout)
@@ -156,6 +158,12 @@ def direct_routing_guard():
     custom=pathlib.Path(arg.partition('=')[2] if '=' in arg else args[i+1])
     check(custom.is_absolute() and not json.loads(custom.read_text()).get('allow-direct-routing',False),'alternate Docker configuration does not qualify')
  check(seen==1,'cannot uniquely observe local Docker daemon')
+
+def canonical_lan_name(name):
+ labels=name.split('.')
+ return (len(name)<=253 and len(labels)>1 and
+         all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',label) for label in labels) and
+         not labels[-1].isdigit() and not labels[-1].startswith('0x'))
 
 def resolve_lan(name,lan):
  answers={x[4][0] for x in socket.getaddrinfo(name,None,type=socket.SOCK_STREAM)}
@@ -255,7 +263,7 @@ def config():
  lan_name,lan_port=exact_origin(values['YLREADER_V2_ORIGIN'])
  check(lan_port==port,'LAN Origin port does not match LAN binding')
  if lan_name!=str(lan):
-  check(len(lan_name)<=253 and '.' in lan_name and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',x) for x in lan_name.split('.')) and not lan_name.split('.')[-1].isdigit() and not lan_name.split('.')[-1].startswith('0x'),'LAN Origin must use the selected IPv4 or a canonical DNS name')
+  check(canonical_lan_name(lan_name),'LAN Origin must use the selected IPv4 or a canonical DNS name')
  check(values['YLREADER_V2_LAN_BOUNDARY']=='confirmed','operator must verify LAN routing/firewall boundary')
  public_port=public_host=None
  if dual:

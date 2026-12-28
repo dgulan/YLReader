@@ -4,7 +4,7 @@ import { computed, ref, watch, nextTick, toRaw, onMounted, onBeforeUnmount } fro
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { api } from '@/api/reader'
 import { getSession, getSessionGeneration, sessionSnapshot, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
-import { db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache, readingCacheValidity, type LocalPosition } from '@/db/chapters'
+import { jobClearSnapshot, db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache, readingCacheValidity, type LocalPosition } from '@/db/chapters'
 import { useReaderDeviceAppearance } from '@/stores/readerDeviceAppearance'
 import ReaderFontPicker from './ReaderFontPicker.vue'
 import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
@@ -90,11 +90,13 @@ async function cacheChapters(count: number | 'all') {
     getSession()?.user.id === owner && book.value?.active_source_id === metadata.active_source_id
   if (!cacheAccepted) cacheNotice.value = '正在提交缓存任务…'
   try {
+    const clearSnapshot = await jobClearSnapshot(owner,id)
+    if (!current()) return
     const accepted = await api.cacheBook(id, range)
     if (!current() || attempt < cacheAccepted) return
     cacheAccepted = attempt
     let stored = true
-    try { await rememberCacheJob(owner, id, accepted) }
+    try { await rememberCacheJob(owner, id, accepted, clearSnapshot) }
     catch { stored = false }
     if (!current() || attempt !== cacheAccepted) return
     cacheNotice.value = `已提交缓存任务：第 ${range.from_chapter + 1}–${range.to_chapter + 1} 章`
@@ -280,6 +282,7 @@ let localBeforeRemote: { index: number; offset: number } | undefined
 let remotePositionWrite: Promise<void> | undefined
 let checkpointSnapshot: LocalPosition | undefined
 let checkpointRevision = 0
+let hidingEpoch: number | undefined
 function samePosition(a?: LocalPosition, b?: LocalPosition) {
   if (!a || !b) return a === b
   return a.writer === b.writer && a.owner === b.owner && a.base.version === b.base.version &&
@@ -496,7 +499,7 @@ async function saveCheckpoint(requestedBook: string, session: number, version: n
   })
 }
 
-async function persistLocal(selectedRemote?: Model<'Progress'>, acknowledgement = false, checkpointAtInvalidation=false) {
+async function persistLocal(selectedRemote?: Model<'Progress'>, acknowledgement = false) {
   const base = selectedRemote ?? baseProgress.value
   if ((!selectedRemote && recovery.value) || !base || !sameSession(ownerSession) || disposed) return
   // A checkpoint must not queue the old position behind an in-flight remote selection.
@@ -510,16 +513,16 @@ async function persistLocal(selectedRemote?: Model<'Progress'>, acknowledgement 
     const writingRevision = revision
     await db.transaction('rw', db.positions, async () => {
       const stored = await db.positions.get(row.key)
-      // The pagehide hook starts this owner-scoped transaction before the
-      // synchronous session invalidation. Permit its captured read/write only
-      // across that one unknown-state transition, never after account recovery.
-      const hiding=checkpointAtInvalidation&&row.dirty&&!disposed&&epoch===saveEpoch&&book===bookId.value&&
-        sessionSnapshot().state==='unknown'&&getSessionGeneration()===session+1
+      // Include dirty writes queued before pagehide, across only the captured
+      // session's invalidation and immediate teardown.
+      const hiding = row.dirty && !acknowledgement && hidingEpoch === epoch &&
+        (disposed ? saveEpoch === epoch + 1 : epoch === saveEpoch && book === bookId.value) &&
+        sessionSnapshot().state === 'unknown' && getSessionGeneration() === session + 1
       if (!current()&&!hiding) return
       if (acknowledgement && stored?.writer !== positionWriter) throw new NewerReadingCheckpoint()
       // Only this view's explicitly changed location may supersede a newer
       // other-tab checkpoint. A bootstrap/retry/idle write uses its snapshot.
-      if (!selectedRemote && !acknowledgement && writingRevision === checkpointRevision &&
+      if (!acknowledgement && (selectedRemote || writingRevision === checkpointRevision) &&
           !samePosition(stored, checkpointSnapshot)) throw new NewerReadingCheckpoint()
       if (!selectedRemote && !acknowledgement && !row.dirty && stored?.dirty && stored.writer !== positionWriter) throw new NewerReadingCheckpoint()
       await db.positions.put(row)
@@ -711,7 +714,7 @@ function fetchChapter(request: ChapterRequest) {
     if (Boolean(cached.is_overridden) !== Boolean(row.is_overridden)) return false
     return !row.is_overridden || (
       (!row.override_source_id || cached.source_id === row.override_source_id) &&
-      (!row.override_url || !cached.chapter?.override_url || cached.chapter.override_url === row.override_url)
+      (!row.override_url || cached.chapter?.override_url === row.override_url)
     )
   }
   const check = readingCacheValidity(request.owner, request.bookId, request.signal)
@@ -937,8 +940,10 @@ async function useRemote() {
     conflict.value = undefined; localBeforeRemote = undefined; recovery.value = undefined
     recoveryDraft.value = undefined; recoveryTrusted.value = false; cancelRecoveryTasks()
     if (saveError.value === previousError) saveError.value = ''
-  } catch {
-    if (current()) saveError.value = '本机记录更新失败，请保持页面打开并重试选择'
+  } catch (e) {
+    if (current()) saveError.value = e instanceof NewerReadingCheckpoint
+      ? '另一标签页已更新本机阅读记录，请重新打开核对。'
+      : '本机记录更新失败，请保持页面打开并重试选择'
   } finally {
     if (sameReader()) { reviewing.value = false; remotePositionWrite = undefined }
   }
@@ -1010,12 +1015,13 @@ function online() {
     return flush()
   })
 }
-function checkpoint() {
+function checkpoint(pageHide = false) {
   if (!sameSession(ownerSession) || disposed) return
   clearTimeout(timer); capture()
   const epoch = saveEpoch
+  if (pageHide) hidingEpoch = epoch
   // A slow in-flight PUT must not delay the newest local checkpoint.
-  void persistLocal(undefined,false,true).catch(() => { if (!disposed && epoch === saveEpoch) saveError.value = '本机记录未保存，请保持页面打开并重试保存' })
+  void persistLocal().catch(() => { if (!disposed && epoch === saveEpoch) saveError.value = '本机记录未保存，请保持页面打开并重试保存' })
   void flush()
 }
 const stopCheckpoint = watchPageCheckpoint(checkpoint)

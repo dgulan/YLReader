@@ -66,6 +66,10 @@ func seedMultiSourceBook(t *testing.T, pool *pgxpool.Pool, base, token string, u
 		t.Fatalf("add mapping = %d (%s)", status, raw)
 	}
 	insertChapters(t, pool, created.ID, s2, s2Chapters, "http://mock-ms2.example/book/1/ch%d")
+	if s2Chapters > 0 {
+		execWave14(t, pool, "UPDATE book_source_mappings SET last_synced_at=now() WHERE book_id=$1 AND source_id=$2 AND book_url=$3", created.ID, s2, "http://mock-ms2.example/book/1")
+	}
+
 	return msBook{BookID: created.ID, ActiveSource: s1, OtherSource: s2}
 }
 
