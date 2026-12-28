@@ -114,8 +114,23 @@ def write_transition(state, project, backup, before, target, target_values):
     record={"version":1,"project":project,"backup":backup.name,
             "before":{k:original[k] for k in keys},"target":{k:target_values[k] for k in keys},
             "original_sha256":preflight.h(before),"target_sha256":preflight.h(target),"phase":"prepared"}
-    backup_env(state,json.dumps(record,sort_keys=True).encode("utf-8"))
-    sync_directory(state.parent)
+    # The project lock serializes writers. Do not publish the journal until
+    # its complete contents are durable, or replace an existing journal.
+    tmp=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=state.parent,prefix=".upgrade-state-",delete=False) as f:
+            tmp=Path(f.name)
+            os.fchmod(f.fileno(),0o600)
+            f.write(json.dumps(record,sort_keys=True).encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        require(not os.path.lexists(state),"升级状态记录已存在，拒绝覆盖")
+        os.replace(tmp,state)
+        tmp=None
+        sync_directory(state.parent)
+    finally:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def matching_config(directory, tls_source, image, project):
@@ -336,75 +351,99 @@ def upgrade_locked(a,cfg):
                 transition_tmp=Path(f.name)
                 f.write(alternate_raw)
             alternate=read_config(ROOT,transition_tmp)[0]
-        active={}
-        for service in ("pg","valkey","worker1","worker2","app"):
-            sid=command(c+["ps","--all","--quiet",service]).strip()
-            if not sid and a.rollback and service in ("app","worker1","worker2"):
-                active[service]=(None,None,{})
-                continue
-            require(re.fullmatch(r"[a-f0-9]{12,64}",sid),"无法唯一识别项目服务")
-            rows=json.loads(command(DOCKER+["container","inspect",sid]))
-            require(len(rows)==1,"容器身份不唯一")
-            row=rows[0]; labels=row["Config"]["Labels"]
-            require(labels.get("com.docker.compose.project")==a.project_name and
-                    labels.get("com.docker.compose.service")==service,"容器项目或服务不匹配")
-            installed=[Path(p) for p in labels["com.docker.compose.project.config_files"].split(",")]
-            parent=installed[0].parent
-            require(installed==[parent/f for f in files] and parent.is_absolute() and
-                    all(p.is_file() and not p.is_symlink() and p.read_bytes()==(ROOT/p.name).read_bytes()
-                        for p in installed+[parent/"bootstrap-postgres.sh"]),
-                    "现有 Compose 链或内容变化；请使用独立备份恢复流程")
-            role=ROLES[service]; ref=row["Config"]["Image"]
-            require(ref==old[KEYS[role]] or (a.rollback and ref==new[KEYS[role]]) or
-                    (alternate is not None and ref==alternate[KEYS[role]]),
-                    "实际容器镜像与配置不一致；拒绝覆盖")
-            # Verify actual service config using its own installed chain and appropriate
-            # image values, including the mixed old/new state after a failed upgrade.
-            effective=cfg if ref==old[KEYS[role]] else tmp if ref==new[KEYS[role]] else transition_tmp
-            expected=command(compose(parent,effective,a.project_name,files)+["config","--hash",service]).strip()
-            require(re.fullmatch(service+r" [a-f0-9]{64}",expected) and
-                    expected==service+" "+labels.get("com.docker.compose.config-hash",""),"现有容器配置已漂移")
-            if service in ("pg","valkey"):
-                require(row["State"]["Status"]=="running" and row["State"]["Health"]["Status"]=="healthy",
-                        "PG/Valkey 必须运行且健康")
-            active[service]=(ref,parent,row["State"])
+        def observed(final=False):
+            active={}
+            for service in ("pg","valkey","worker1","worker2","app"):
+                sid=command(c+["ps","--all","--quiet",service]).strip()
+                if not final and not sid and (a.rollback or saved_backup is not None) and service in ("app","worker1","worker2"):
+                    active[service]=(None,None,{},None)
+                    continue
+                require(re.fullmatch(r"[a-f0-9]{12,64}",sid),"无法唯一识别项目服务")
+                rows=json.loads(command(DOCKER+["container","inspect",sid]))
+                require(len(rows)==1,"容器身份不唯一")
+                row=rows[0]; labels=row["Config"]["Labels"]
+                require(labels.get("com.docker.compose.project")==a.project_name and
+                        labels.get("com.docker.compose.service")==service,"容器项目或服务不匹配")
+                installed=[Path(p) for p in labels["com.docker.compose.project.config_files"].split(",")]
+                parent=installed[0].parent
+                require(installed==[parent/f for f in files] and parent.is_absolute() and
+                        all(p.is_file() and not p.is_symlink() and p.read_bytes()==(ROOT/p.name).read_bytes()
+                            for p in installed+[parent/"bootstrap-postgres.sh"]),
+                        "现有 Compose 链或内容变化；请使用独立备份恢复流程")
+                role=ROLES[service]; ref=row["Config"]["Image"]
+                require((ref==new[KEYS[role]]) if final else (ref==old[KEYS[role]] or (a.rollback and ref==new[KEYS[role]]) or
+                        (alternate is not None and ref==alternate[KEYS[role]])),
+                        "实际容器镜像与配置不一致；拒绝覆盖")
+                # Verify actual service config using its own installed chain and appropriate
+                # image values, including the mixed old/new state after a failed upgrade.
+                effective=cfg if final or ref==old[KEYS[role]] else tmp if ref==new[KEYS[role]] else transition_tmp
+                expected=command(compose(parent,effective,a.project_name,files)+["config","--hash",service]).strip()
+                require(re.fullmatch(service+r" [a-f0-9]{64}",expected) and
+                        expected==service+" "+labels.get("com.docker.compose.config-hash",""),"现有容器配置已漂移")
+                if service in ("pg","valkey"):
+                    require(row["State"]["Status"]=="running" and row["State"]["Health"]["Status"]=="healthy",
+                            "PG/Valkey 必须运行且健康")
+                active[service]=(ref,parent,row["State"],row.get("Image"))
+            return active
+        active=observed()
         worker_changed=any(active[w][0]!=new[KEYS["worker"]] or
                            active[w][2].get("Status")!="running" for w in ("worker1","worker2"))
-        if not a.rollback and raw==desired and active["app"][1]==ROOT and not worker_changed and all(
-                active[s][2]["Status"]=="running" for s in active) and active["app"][2].get("Health",{}).get("Status")=="healthy":
-            print("当前实例已运行该版本固定镜像，无需重复升级")
-            if saved_backup is not None:
-                state.unlink()
-                sync_directory(cfg.parent)
-            return
-        # Rollback has no new image metadata; it can only restore immutable digests
-        # from the exact private backup. Validate digest and platform on each inspect.
+        # Validate exact target references and retain the Engine identity associated
+        # with each verified inspect response. Classic IDs are config digests;
+        # containerd may report an index/manifest ID. Do not substitute one for
+        # another: the running container must report the same verified Engine ID.
         def loaded():
-            if images is not None:
-                return set(preflight.inspect_loaded_roles(DOCKER,env(),images,api_version))
-            ready=set()
+            ready={}
             for r,k in KEYS.items():
                 entry=preflight.inspect_image(DOCKER,env(),new[k],api_version)
                 if entry is None:
                     continue
-                refs=entry.get("RepoDigests")
-                require(entry.get("Os")=="linux" and entry.get("Architecture")=="amd64" and
-                        isinstance(refs,list) and (new[k] in refs or
-                        (r in ("pg","valkey") and new[k].removeprefix("docker.io/").removeprefix("library/") in refs)),
-                        "回退镜像平台或固定摘要不一致")
-                ready.add(r)
+                if images is not None:
+                    try:
+                        preflight.verify_loaded(entry,images[r],r)
+                    except (ValueError,TypeError,AttributeError,KeyError):
+                        raise SystemExit("REFUSE: loaded image identity invalid: "+r) from None
+                else:
+                    # Rollback only has the exact private backup's immutable ref,
+                    # not an old package's independent config/DiffID manifest.
+                    refs=entry.get("RepoDigests")
+                    require(entry.get("Os")=="linux" and entry.get("Architecture")=="amd64" and
+                            isinstance(refs,list) and (new[k] in refs or
+                            (r in ("pg","valkey") and new[k].removeprefix("docker.io/").removeprefix("library/") in refs)),
+                            "回退镜像平台或固定摘要不一致")
+                identity=entry.get("Id")
+                require(isinstance(identity,str) and re.fullmatch(r"sha256:[0-9a-f]{64}",identity),
+                        "无法确认目标镜像身份："+r)
+                ready[r]=identity
             return ready
+        def completed(actual,ready):
+            require(set(ready)==set(REPOS),"四固定镜像身份核验失败")
+            for service,(ref,parent,status,identity) in actual.items():
+                role=ROLES[service]
+                require(ref==new[KEYS[role]] and isinstance(identity,str) and identity==ready[role],
+                        "运行镜像身份与目标不一致："+service)
+                require(status.get("Status")=="running" and
+                        (service not in ("pg","valkey","app") or status.get("Health",{}).get("Status")=="healthy"),
+                        "运行服务尚未就绪："+service)
         ready=loaded()
-        missing=set(REPOS)-ready
+        missing=set(REPOS)-set(ready)
         require(missing <= {r for r in ("app","worker") if a.rollback or old[KEYS[r]]!=new[KEYS[r]]},
                 "固定数据镜像或未更换镜像缺失/身份不符；拒绝升级")
+        if not a.rollback and raw==desired and active["app"][0]==new[KEYS["app"]] and active["app"][1]==ROOT and not worker_changed and all(
+                active[s][2]["Status"]=="running" for s in active) and active["app"][2].get("Health",{}).get("Status")=="healthy":
+            completed(active,ready)
+            if saved_backup is not None:
+                state.unlink()
+                sync_directory(cfg.parent)
+            print("当前实例已运行该版本固定镜像，无需重复升级")
+            return
         print(f"项目：{a.project_name}\n配置：{cfg}\nApp：{old[KEYS['app']]} → {new[KEYS['app']]}\nWorker：{old[KEYS['worker']]} → {new[KEYS['worker']]}")
         print("PG / Valkey / 6 个数据卷 / 密码 / 证书保持不变；待拉取："+(", ".join(sorted(missing)) or "无"))
         setup.confirm("确认回退到备份配置中的旧版 App/Worker 镜像？" if a.rollback else "确认执行轻量原地升级？")
         for r in sorted(missing):
             print("拉取 "+r+"（失败请检查 Docker 代理及网络）",flush=True)
             command(DOCKER+["pull","--platform","linux/amd64",new[KEYS[r]]],stream=True)
-        require(loaded()==set(REPOS),"四固定镜像身份核验失败")
+        require(set(loaded())==set(REPOS),"四固定镜像身份核验失败")
         try:
             result=command(nc+["run","--rm","--no-deps","-T","migrate","schema-v2","check"])
             require(re.fullmatch(SCHEMA,result),"数据库 schema-v2 check 未通过")
@@ -434,6 +473,7 @@ def upgrade_locked(a,cfg):
             command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","worker1","worker2"])
         command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","--wait","--wait-timeout","90","app"])
         command(["bash",str(ROOT/"maintain.sh"),a.project_name,str(cfg),"status"])
+        completed(observed(final=True),loaded())
         if saved_backup is not None:
             state.unlink()
             sync_directory(cfg.parent)

@@ -420,6 +420,8 @@ def main():
         if lan_port!=int(port):
             raise SetupError("Origin 端口必须与局域网端口一致")
         if lan_name!=lan:
+            if not preflight.canonical_lan_name(lan_name):
+                raise SetupError("局域网 Origin 必须使用选定 IPv4 或规范的完整域名")
             doctor("局域网域名解析核验",lambda: preflight.resolve_lan(lan_name,lan),
                    "局域网域名必须仅解析至选定局域网 IPv4")
         doctor("已有局域网 TLS 目录及证书核验",

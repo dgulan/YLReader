@@ -44,6 +44,23 @@ def image_reply(test,cmd,ids,version,bad=None):
     return SimpleNamespace(returncode=0,stdout=json.dumps([entry]).encode())
 
 class SetupTest(unittest.TestCase):
+    def test_r2_ops04_missing_requires_exact_ref_and_exit_one(self):
+        ref="fixture.invalid/app@sha256:"+"a"*64
+        for template in ("Error: No such image: {}", "Error response from daemon: No such image: {}",
+                         "Error response from daemon: image {} not found"):
+            for status,reported in ((1,ref.replace(".","x")), (1,ref+"-extra"), (2,ref), (125,ref), (-9,ref)):
+                reply=SimpleNamespace(returncode=status,stdout=b"[]",stderr=template.format(reported).encode())
+                with self.subTest(status=status,stderr=reply.stderr), patch.object(setup.preflight.subprocess,"run",return_value=reply):
+                    with self.assertRaises(SystemExit): setup.preflight.inspect_image(["docker"],{},ref,(1,57))
+
+    def test_r2_ops05_short_lan_name_rejected_before_resolving_or_writing(self):
+        with patch.object(setup.preflight,"resolve_lan") as resolve:
+            code,_,values,out=self.run_eu3_fixture("advanced",["lan-only","","n","existing","/tmp/lan-tls","https://myserver:18443","y"],
+                                                   tls_check=lambda *_:None,unused_answers=("y",))
+        self.assertEqual(code,1,out)
+        self.assertIsNone(values)
+        resolve.assert_not_called()
+
     def test_batch7_y016_inspect_matrix(self):
         ids=json.loads((ROOT.parent/"locks/image-identities.json").read_text())["images"]
         for version in ("1.44","1.48","1.49","1.57"):
@@ -81,7 +98,9 @@ class SetupTest(unittest.TestCase):
             (b"[]\n",b"Error: No such image: fixture\n"),
             (b"[]\n",b"Error response from daemon: image fixture not found\n"),
         ):
-            with self.subTest(stdout=stdout,stderr=stderr),patch.object(setup.preflight.subprocess,"run",return_value=SimpleNamespace(returncode=1,stdout=stdout,stderr=stderr)):
+            def missing(cmd,**kwargs):
+                return SimpleNamespace(returncode=1,stdout=stdout,stderr=stderr.replace(b"fixture",cmd[-1].encode()))
+            with self.subTest(stdout=stdout,stderr=stderr),patch.object(setup.preflight.subprocess,"run",side_effect=missing):
                 self.assertEqual(setup.preflight.inspect_loaded_roles(["docker"],{},ids,(1,57)),[])
         for stdout,stderr in (
             (b"unexpected",b"Error: No such image: fixture\n"),
