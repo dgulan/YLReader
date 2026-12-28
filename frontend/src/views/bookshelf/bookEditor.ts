@@ -11,6 +11,8 @@ const mappingFence=createMutationFence()
 const mappingScope='editor:'
 const mappingUnresolved='书源绑定操作结果待确认，请先核对服务器状态。'
 const mappingRefreshNotice='服务器已确认书源绑定操作，正在核对最新列表'
+const mappingRefreshFailed='服务器已确认书源绑定操作，但列表未能刷新；请重新加载书籍'
+const mappingRefreshComplete='已核对服务器书源绑定状态'
 const mappingCleanup='操作结果已明确，但本机保护记录暂未清理，请核对后重试。'
 const mappingStorageUnavailable='无法在本机记录待确认的绑定操作，未发送请求，请重试。'
 const addScope=(sourceId:string,url:string)=>mappingScope+JSON.stringify(['add',sourceId,url.trim()])
@@ -61,14 +63,26 @@ export function useBookEditor(bookId: Ref<string>) {
   const baseline = ref(JSON.stringify(draft)), dirty = computed(() => JSON.stringify(draft) !== baseline.value)
   const writing=ref(false)
   let readController:AbortController|undefined
+  function ownsRefreshNotice(){return mappingNotice.value===mappingRefreshNotice||mappingNotice.value===mappingRefreshFailed}
+  function finishRefreshNotice(success:boolean){
+    if(ownsRefreshNotice())mappingNotice.value=success?mappingRefreshComplete:mappingRefreshFailed
+  }
   function cancelRead(){
     if(writing.value)return
+    // A cancelled view must never retain a loading notice without an owner.
+    finishRefreshNotice(false)
     readController?.abort();readController=undefined;generation++;mappingSequence++;mappingRefreshNeeded=false;busy.value=false;mappingBusy.value=false
   }
   let generation = 0, mappingSequence = 0
   let mappingRefreshNeeded=false
   const mappingValid = (token:number, sequence:number) => valid(token) && sequence===mappingSequence
   const valid = (token: number) => Boolean(owner) && token === generation && sessionGen === getSessionGeneration() && getSession()?.user.id === owner
+  // Shared eligibility: ordinary mapping reads do not bar book writes/reload.
+  const canReload=()=>valid(generation)&&!busy.value&&!writing.value&&!deleted.value
+  const canWriteBook=()=>canReload()&&Boolean(book.value)
+  const canWriteMapping=()=>canWriteBook()&&!mappingBusy.value&&book.value?.book_type==='online'
+  const canAddMapping=(sourceId:string,url:string)=>canWriteMapping()&&!isAddBlocked(sourceId,url)
+  const canRemoveMapping=(mapping:Model<'BookSourceMapping'>)=>canWriteMapping()&&mapping.source_id!==book.value?.active_source_id&&!isRemoveBlocked(mapping.id)
   function reset() {
     readController?.abort();readController=undefined;writing.value=false;generation++;mappingSequence++;mappingRefreshNeeded=false; book.value = undefined; Object.assign(draft, empty()); baseline.value = JSON.stringify(draft)
     busy.value = false; error.value = ''; notice.value = ''; deleted.value = false
@@ -90,10 +104,11 @@ export function useBookEditor(bookId: Ref<string>) {
     const bounded=<T>(op:(signal:AbortSignal)=>Promise<T>)=>withDeadline(signal=>op(AbortSignal.any([controller.signal,signal])))
     mappingBusy.value = true; mappingError.value = ''; sources.value = [];refreshPending()
     const atStart=[...pendingMappings.value]
+    let listLoaded=false
     const results = await Promise.allSettled([
       bounded(signal=>api.mappings(id,signal)).then(async list => {
         if (!mappingValid(token,sequence)) return
-        applyMappingRead(list,atStart)
+        applyMappingRead(list,atStart);listLoaded=true
         const active = list.find(mapping => mapping.source_id === activeSource)
         const source = activeSource && !active?.source_name ? await bounded(signal=>api.source(activeSource,signal)).catch(() => undefined) : undefined
         if (mappingValid(token,sequence)) activeSourceName.value = active?.source_name || source?.book_source_name || ''
@@ -104,9 +119,14 @@ export function useBookEditor(bookId: Ref<string>) {
     ])
     const failure = results.find(result => result.status === 'rejected')
     if (mappingValid(token,sequence) && failure) mappingError.value = errorText(failure.reason)
+    return listLoaded
   }
   async function load(refreshIntro = false) {
-    if (!valid(generation) || busy.value || writing.value) return
+    if (!canReload()) return
+    // A newer reload adopts the confirmed write's refresh notice; only this
+    // reload's authoritative list outcome may finish it.
+    const adoptsRefresh=ownsRefreshNotice()
+    let mappingLoaded=false
     recoveryOwner = owner
     // Reload owns the mapping projection before the book GET, not after it.
     const sequence=++mappingSequence;mappingBusy.value=true
@@ -123,14 +143,17 @@ export function useBookEditor(bookId: Ref<string>) {
             try{const refreshed = await api.updateBook(id, { version: value.version, refresh_intro: true });if(mappingValid(token,sequence))apply(refreshed)}finally{if(mappingValid(token,sequence))writing.value=false}
           }
         } finally {
-          await loadBindings
+          mappingLoaded=await loadBindings
         }
       }
     }
     catch (e) { if (mappingValid(token,sequence)) error.value = errorText(e) }
     finally {
       if(valid(token))busy.value=false
-      if(mappingValid(token,sequence)){mappingBusy.value=false;drainMappingRefresh()}
+      if(mappingValid(token,sequence)){
+        if(adoptsRefresh)finishRefreshNotice(mappingLoaded)
+        mappingBusy.value=false;drainMappingRefresh()
+      }
     }
   }
   // A late success may commit after a newer GET captured its state. Coalesce
@@ -142,22 +165,23 @@ export function useBookEditor(bookId: Ref<string>) {
     void readMappings(true)
   }
   async function readMappings(automatic=false) {
-    if (!valid(generation) || mappingBusy.value || busy.value || writing.value || !book.value || deleted.value) return
+    if (!canWriteMapping()) return
+    const adoptsRefresh=ownsRefreshNotice()
     const token=generation,id=bookId.value,sequence=++mappingSequence
     refreshPending()
     const atStart=[...pendingMappings.value]
     mappingBusy.value=true
-    if(!automatic){mappingError.value='';mappingNotice.value=''}
+    if(!automatic){mappingError.value='';if(!adoptsRefresh)mappingNotice.value=''}
     try {
       const list=await withDeadline(signal=>api.mappings(id,signal))
       if(mappingValid(token,sequence)){
         applyMappingRead(list,atStart)
-        if(automatic&&mappingNotice.value===mappingRefreshNotice)mappingNotice.value='已核对服务器书源绑定状态'
+        if(adoptsRefresh)finishRefreshNotice(true)
       }
     } catch(e) {
       if(mappingValid(token,sequence)){
         mappingError.value=errorText(e)
-        if(automatic&&mappingNotice.value===mappingRefreshNotice)mappingNotice.value='服务器已确认书源绑定操作，但列表未能刷新；请重新加载书籍'
+        if(adoptsRefresh)finishRefreshNotice(false)
       }
     }
     finally { if(mappingValid(token,sequence)){mappingBusy.value=false;drainMappingRefresh()} }
@@ -196,7 +220,7 @@ export function useBookEditor(bookId: Ref<string>) {
     })
   }
   async function addBackupMapping(sourceId: string, bookUrl: string) {
-    if (!valid(generation) || mappingBusy.value || busy.value || writing.value || !book.value || deleted.value || book.value.book_type !== 'online') return false
+    if (!canWriteMapping()) return false
     const token = generation, id = bookId.value, trimmedUrl = bookUrl.trim()
     mappingError.value = ''; mappingNotice.value = ''
     if (!sourceId) { mappingError.value = '请选择书源'; return false }
@@ -238,7 +262,7 @@ export function useBookEditor(bookId: Ref<string>) {
     finally { if (mappingValid(token,sequence)) {mappingBusy.value=false;writing.value=false;drainMappingRefresh()} }
   }
   async function removeBackupMapping(mapping: Model<'BookSourceMapping'>) {
-    if (!valid(generation) || mappingBusy.value || busy.value || writing.value || !book.value || deleted.value) return false
+    if (!canWriteMapping() || !book.value) return false
     if (mapping.source_id === book.value.active_source_id) {
       mappingError.value = '当前激活书源不可移除，请先在阅读器中换源'
       return false
@@ -269,7 +293,7 @@ export function useBookEditor(bookId: Ref<string>) {
     finally { if (mappingValid(token,sequence)) {mappingBusy.value=false;writing.value=false;drainMappingRefresh()} }
   }
   async function save() {
-    if (!valid(generation) || busy.value || writing.value || !book.value || deleted.value) return false
+    if (!canWriteBook() || !book.value) return false
     const token = generation, id = bookId.value, operationOwner = owner; error.value = ''; notice.value = ''
     try {
       const patch = bookPatch(draft, book.value.version); writing.value=true;busy.value = true
@@ -284,7 +308,7 @@ export function useBookEditor(bookId: Ref<string>) {
     finally { if (valid(token)) {busy.value=false;writing.value=false;drainMappingRefresh()} }
   }
   async function remove() {
-    if (!valid(generation) || busy.value || writing.value || !book.value || deleted.value) return false
+    if (!canWriteBook() || !book.value) return false
     const token = generation, id = bookId.value, operationOwner = owner; writing.value=true;busy.value = true; error.value = ''; notice.value = ''
     try {
       try { await api.deleteBook(id) } catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e }
@@ -298,5 +322,5 @@ export function useBookEditor(bookId: Ref<string>) {
     } catch (e) { if (valid(token)) error.value = errorText(e); return false }
     finally { if (valid(token)) {busy.value=false;writing.value=false;drainMappingRefresh()} }
   }
-  return { book, draft, dirty, busy, writing,cancelRead, error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice,mappingUncertain,mappingCleanupPending,isAddBlocked,isRemoveBlocked,recheckMappings, load, save, remove, addBackupMapping, removeBackupMapping }
+  return { book, draft, dirty, busy, writing,cancelRead, error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice,mappingUncertain,mappingCleanupPending,isAddBlocked,isRemoveBlocked,canReload,canWriteBook,canWriteMapping,canAddMapping,canRemoveMapping,recheckMappings, load, save, remove, addBackupMapping, removeBackupMapping }
 }

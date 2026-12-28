@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import 'element-plus/dist/index.css'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onScopeDispose } from 'vue'
 import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ElAlert, ElButton, ElForm, ElFormItem, ElInput, ElSelect, ElOption, ElMessageBox, ElTag, ElTabs, ElTabPane } from 'element-plus'
 import { getSession, getSessionGeneration } from '@/api/client'
@@ -9,7 +9,7 @@ import BookCover from './BookCover.vue'
 const emit = defineEmits<{ deleted: [id: string] }>()
 const props = defineProps<{ bookId?: string }>()
 const route = useRoute(), bookId = computed(() => props.bookId ?? String(route.params.bookId))
-const { book, draft, dirty, busy, writing,cancelRead,error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice, mappingUncertain, mappingCleanupPending, isAddBlocked, isRemoveBlocked, recheckMappings, load, save, remove, addBackupMapping, removeBackupMapping } = useBookEditor(bookId)
+const { book, draft, dirty, busy, writing,cancelRead,error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice, mappingUncertain, mappingCleanupPending, canReload, canWriteBook, canWriteMapping, canAddMapping, canRemoveMapping, recheckMappings, load, save, remove, addBackupMapping, removeBackupMapping } = useBookEditor(bookId)
 const activeTab = ref(props.bookId ? 'overview' : 'edit')
 const introExpanded = ref(false)
 const statusLabels = { unknown: '状态未知', serializing: '连载中', completed: '已完结', paused: '暂停' }
@@ -35,16 +35,31 @@ const activeMapping = computed(() => {
 const latestChapter = computed(() => book.value?.latest_chapter_title || activeMapping.value?.latest_chapter_title)
 const newMappingSourceId = ref(''), newMappingBookUrl = ref('')
 watch(book, value => { if (!value) { newMappingSourceId.value = ''; newMappingBookUrl.value = '' } }, { flush: 'sync' })
-async function submitMapping() { if (await addBackupMapping(newMappingSourceId.value, newMappingBookUrl.value)) newMappingBookUrl.value = '' }
+async function submitBook() {
+  if(!canWriteBook()){if(book.value&&!deleted.value)error.value='当前操作尚未结束，未保存书籍信息，请稍后重试。';return}
+  await save()
+}
+async function submitMapping() {
+  if(!canWriteMapping()){if(book.value&&!deleted.value)mappingError.value='当前操作尚未结束，未提交书源绑定，请稍后重试。';return}
+  if (await addBackupMapping(newMappingSourceId.value, newMappingBookUrl.value)) newMappingBookUrl.value = '' }
 async function discard() { if (!dirty.value) return true; try { await ElMessageBox.confirm('放弃尚未保存的书籍修改？', '书籍信息', { confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', type: 'warning' }); return true } catch { return false } }
 async function canClose() { if(!getSession()||deleted.value){cancelRead();return true};if(writing.value||!await discard())return false;cancelRead();return true }
-async function reload() { if (await discard()) await load(true) }
-async function retryLoad() { await load(false) }
+async function reload() { if (canReload() && await discard() && canReload()) await load(true) }
+async function retryLoad() { if(canReload())await load(false) }
+const confirmingDelete=ref(false)
+let confirmationEpoch=0, mounted=true
+watch(bookId,()=>{confirmationEpoch++}, {flush:'sync'})
+onScopeDispose(()=>{mounted=false;confirmationEpoch++})
 async function confirmDelete() {
-  if (!book.value) return
-  const gen = getSessionGeneration(), id = bookId.value
-  try { await ElMessageBox.confirm(`删除《${book.value.name}》及其阅读进度、书签和关联记录？${book.value.book_type === 'local' ? '本地书还将清理服务端文件。' : ''}删除后无法撤销。`, '删除书籍', { confirmButtonText: '确认删除书籍', cancelButtonText: '取消', type: 'warning' }) } catch { return }
-  if (gen === getSessionGeneration() && id === bookId.value) await remove()
+  if (!canWriteBook() || !book.value || confirmingDelete.value) return
+  const gen = getSessionGeneration(), id = bookId.value, owner=getSession()?.user.id, epoch=confirmationEpoch, confirmedBook=book.value
+  confirmingDelete.value=true
+  try {
+    try { await ElMessageBox.confirm(`删除《${confirmedBook.name}》及其阅读进度、书签和关联记录？${confirmedBook.book_type === 'local' ? '本地书还将清理服务端文件。' : ''}删除后无法撤销。`, '删除书籍', { confirmButtonText: '确认删除书籍', cancelButtonText: '取消', type: 'warning' }) } catch { return }
+    if(!mounted||epoch!==confirmationEpoch||gen!==getSessionGeneration()||owner!==getSession()?.user.id||id!==bookId.value)return
+    if(!canWriteBook()||book.value!==confirmedBook){error.value='当前操作状态已变化，未删除书籍，请核对后重试。';return}
+    await remove()
+  } finally { if(mounted)confirmingDelete.value=false }
 }
 // The editor can close while offline cache cleanup is still pending.
 watch(deleted, value => { if (value) emit('deleted', bookId.value) }, { flush: 'sync' })
@@ -94,7 +109,7 @@ defineExpose({ canClose })
           <section class="overview-intro" aria-labelledby="overview-intro-title">
             <div class="overview-intro-heading">
               <h3 id="overview-intro-title">作品简介</h3>
-              <ElButton :loading="busy" @click="reload">重新加载书籍</ElButton>
+              <ElButton :loading="busy" :disabled="!canReload()" @click="reload">重新加载书籍</ElButton>
             </div>
             <p class="overview-intro-text" :class="{ 'is-collapsed': introLong && !introExpanded, 'is-empty': !introText }">{{ introText || '暂无作品简介' }}</p>
             <ElButton v-if="introLong" text type="primary" class="intro-toggle" @click="introExpanded = !introExpanded">{{ introExpanded ? '收起简介' : '展开全部' }}</ElButton>
@@ -103,18 +118,18 @@ defineExpose({ canClose })
         <p v-else-if="busy" role="status">正在加载书籍…</p>
         <div v-else class="overview-retry">
           <p class="muted">未能加载书籍详情，请稍后重试。</p>
-          <ElButton @click="retryLoad">重试加载</ElButton>
+          <ElButton :disabled="!canReload()" @click="retryLoad">重试加载</ElButton>
         </div>
       </ElTabPane>
       <ElTabPane label="编辑与绑定" name="edit" lazy>
-        <section class="surface"><div class="section-heading"><h2>书籍信息</h2><div class="button-row edit-head-actions"><ElButton @click="activeTab = 'overview'">返回详情</ElButton><ElButton :disabled="busy" @click="reload">重新加载书籍</ElButton></div></div><ElForm label-position="top" :disabled="busy || !book" @submit.prevent="save"><ElFormItem label="书名"><ElInput v-model="draft.name" aria-label="编辑书名" /></ElFormItem><ElFormItem label="作者"><ElInput v-model="draft.author" aria-label="编辑作者" /></ElFormItem><ElFormItem label="连载状态"><ElSelect v-model="draft.status" aria-label="连载状态"><ElOption label="未知" value="unknown" /><ElOption label="连载中" value="serializing" /><ElOption label="已完结" value="completed" /><ElOption label="暂停" value="paused" /></ElSelect></ElFormItem><ElFormItem label="简介"><ElInput v-model="draft.intro" aria-label="编辑简介" type="textarea" :rows="5" /></ElFormItem><div class="button-row"><ElButton type="primary" native-type="submit" :loading="busy" :disabled="!book">保存书籍信息</ElButton><ElButton type="danger" plain :disabled="busy || !book" @click="confirmDelete">删除书籍</ElButton><span v-if="dirty" class="muted">有未保存修改</span></div></ElForm></section>
+        <section class="surface"><div class="section-heading"><h2>书籍信息</h2><div class="button-row edit-head-actions"><ElButton @click="activeTab = 'overview'">返回详情</ElButton><ElButton :disabled="!canReload()" @click="reload">重新加载书籍</ElButton></div></div><ElForm label-position="top" :disabled="busy || !book" @submit.prevent="submitBook"><ElFormItem label="书名"><ElInput v-model="draft.name" aria-label="编辑书名" /></ElFormItem><ElFormItem label="作者"><ElInput v-model="draft.author" aria-label="编辑作者" /></ElFormItem><ElFormItem label="连载状态"><ElSelect v-model="draft.status" aria-label="连载状态"><ElOption label="未知" value="unknown" /><ElOption label="连载中" value="serializing" /><ElOption label="已完结" value="completed" /><ElOption label="暂停" value="paused" /></ElSelect></ElFormItem><ElFormItem label="简介"><ElInput v-model="draft.intro" aria-label="编辑简介" type="textarea" :rows="5" /></ElFormItem><div class="button-row"><ElButton type="primary" native-type="submit" :loading="busy" :disabled="!canWriteBook()">保存书籍信息</ElButton><ElButton type="danger" plain :disabled="!canWriteBook() || confirmingDelete" @click="confirmDelete">删除书籍</ElButton><span v-if="dirty" class="muted">有未保存修改</span></div></ElForm></section>
     <section v-if="book?.book_type === 'online'" class="surface">
       <div class="section-heading"><h2>备用书源绑定</h2></div>
       <ElAlert v-if="mappingError" :title="mappingError" type="error" :closable="false" />
       <div v-if="mappingUncertain || mappingCleanupPending" role="status" class="mapping-review">
         <p v-if="mappingUncertain">书源绑定操作结果待确认。核对前不可重复提交同一绑定操作，其他绑定仍可编辑。</p>
         <p v-if="mappingCleanupPending">操作结果已明确，但本机保护记录暂未清理，请核对后重试。</p>
-        <ElButton :loading="mappingBusy" :disabled="mappingBusy" @click="recheckMappings">核对书源绑定状态</ElButton>
+        <ElButton :loading="mappingBusy" :disabled="!canWriteMapping()" @click="recheckMappings">核对书源绑定状态</ElButton>
       </div>
       <ElAlert v-if="mappingNotice" :title="mappingNotice" type="success" closable @close="mappingNotice = ''" />
       <div v-if="mappings.length" class="mapping-list">
@@ -124,14 +139,14 @@ defineExpose({ canClose })
             <ElTag v-if="m.id === activeMapping?.id" size="small">当前激活</ElTag>
             <p class="muted">{{ m.book_url }} · 状态：{{ m.sync_status }}</p>
           </div>
-          <ElButton type="danger" plain size="small" :disabled="mappingBusy || m.source_id === book.active_source_id || isRemoveBlocked(m.id)" @click="removeBackupMapping(m)">移除</ElButton>
+          <ElButton type="danger" plain size="small" :disabled="!canRemoveMapping(m)" @click="removeBackupMapping(m)">移除</ElButton>
         </div>
       </div>
       <p v-else class="muted">暂无备用书源绑定。</p>
       <ElForm label-position="top" :disabled="mappingBusy" @submit.prevent="submitMapping">
         <ElFormItem label="选择备用书源"><ElSelect v-model="newMappingSourceId" aria-label="选择备用书源" placeholder="请选择启用的在线书源"><ElOption v-for="s in sources" :key="s.id" :value="s.id" :label="s.book_source_name" /></ElSelect></ElFormItem>
         <ElFormItem label="书籍详情 URL"><ElInput v-model="newMappingBookUrl" aria-label="备用书源书籍地址" placeholder="https://example.com/book/1" /></ElFormItem>
-        <ElButton type="primary" native-type="submit" :loading="mappingBusy" :disabled="isAddBlocked(newMappingSourceId,newMappingBookUrl)">追加备用源</ElButton>
+        <ElButton type="primary" native-type="submit" :loading="mappingBusy" :disabled="!canAddMapping(newMappingSourceId,newMappingBookUrl)">追加备用源</ElButton>
       </ElForm>
     </section>
       </ElTabPane>
