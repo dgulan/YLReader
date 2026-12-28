@@ -9,7 +9,7 @@ import { useReaderConfig } from './readerConfig'
 import { parsePreferences } from './readerPreferences'
 const session = (id: string): Model<'TokensResponse'> => ({ access_token: id, refresh_token: `${id}-refresh`, token_type: 'Bearer', expires_in: 900, user: { id, username: id, role: 'user', token_version: 1, created_at: '2026-11-12T00:00:00Z' } })
 let store: ReturnType<typeof useReaderConfig>
-beforeEach(async () => { await db.preferences.clear(); setActivePinia(createPinia()); setSession(session('a')); store = useReaderConfig() })
+beforeEach(async () => { await db.preferences.clear();await db.preferenceProtections.clear(); setActivePinia(createPinia()); setSession(session('a')); store = useReaderConfig() })
 afterEach(() => { store.$dispose(); setSession(null); vi.useRealTimers(); vi.restoreAllMocks() })
 it('uses safe defaults for missing, malformed or out-of-range server values', () => {
   expect(parsePreferences({ 'reader.theme': '<script>', 'reader.font_size': 99 })).toEqual({ theme: 'paper', fontSize: 20 })
@@ -291,7 +291,7 @@ it('R1-FE F4 upgrades v4 preserving every existing table and accepted task',asyn
  for(const [table,row] of Object.entries(rows))await legacy.table(table).put(row)
  legacy.close();await db.open()
  for(const [table,row] of Object.entries(rows))expect(await db.table(table).get(table==='preferences'?'a':('key' in row?row.key!:''))).toEqual(row)
- expect(db.verno).toBe(5); expect(await db.jobClears.count()).toBe(0)
+ expect(db.verno).toBe(6); expect(await db.jobClears.count()).toBe(0); expect(await db.preferenceProtections.count()).toBe(0)
  await db.delete();await db.open()
 })
 

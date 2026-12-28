@@ -4,7 +4,7 @@ import { createPinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '@/api/reader'
 import { getSession, setSession, type Model } from '@/api/client'
-import { db, type CachedPreferences } from '@/db/chapters'
+import { db, readPreferences, type CachedPreferences } from '@/db/chapters'
 import { useReaderConfig } from './readerConfig'
 import type { PreferencePatch } from './readerPreferences'
 const font='reader.font_size' as const, theme='reader.theme' as const
@@ -13,7 +13,7 @@ type Store=ReturnType<typeof useReaderConfig>
 const stores:Store[]=[]
 const session=(id:string,token=id):Model<'TokensResponse'>=>({access_token:token,refresh_token:id+'-refresh',token_type:'Bearer',expires_in:900,user:{id,username:id,role:'user',token_version:1,created_at:''}})
 const newStore=()=>{const s=useReaderConfig(createPinia());stores.push(s);return s}
-beforeEach(async()=>{await db.preferences.clear();setSession(session('a'));vi.stubGlobal('navigator',{})})
+beforeEach(async()=>{await db.preferences.clear();await db.preferenceProtections.clear();setSession(session('a'));vi.stubGlobal('navigator',{})})
 afterEach(()=>{stores.splice(0).forEach(s=>s.$dispose());setSession(null);vi.unstubAllGlobals();vi.useRealTimers();vi.restoreAllMocks()})
 type Config={key?:Key;old?:number|string|null;selected?:number|string|null;initial?:Model<'Settings'>;withOtherPending?:boolean;failProtection?:boolean;locked?:boolean;legacy?:boolean}
 const has=(o:object,k:string)=>Object.hasOwn(o,k)
@@ -55,18 +55,19 @@ async function createConflict(cfg:Config={}){
  firstCommit();await vi.waitFor(()=>expect(firstAck).toBeTypeOf('function'))
  failRead=false;failPut=Boolean(cfg.failProtection)
  firstAck();await a.sync()
- const intermediate=await get('a')
+ const intermediate=await readPreferences('a')
  if(cfg.withOtherPending&&selected!==null)expect(requests.slice(1).every(r=>!has(r.patch,key)&&r.patch[theme]==='green')).toBe(true);else expect(requests).toHaveLength(1);expect(serverByOwner.a[key]).toBe(selected);expect(a.error).toContain('未确认');expect(intermediate?.pending[key]).toBe(old)
+ if(!cfg.failProtection){expect(has((await get('a'))?.pending??{},key)).toBe(false);expect((await db.preferenceProtections.get('a'))?.fields[key]?.value).toBe(old)}
  console.log('R4 CONFLICT',JSON.stringify({initial,seed,selected,key,failedReads,failedPuts,requests,server:serverByOwner.a,intermediate,status:a.saveStatus,error:a.error}))
  const clearFault=()=>{failRead=false;failPut=false}
  const report=async(label:string,s:Store=a)=>{
-  const row=await get('a')
+  const row=await readPreferences('a')
   console.log('R4 RESULT',JSON.stringify({label,key,initial,seed,selected,failedReads,failedPuts,requests,reads,server:serverByOwner,row,display:{font:s.fontSize,theme:s.theme,status:s.saveStatus,error:s.error}}))
   return row
  }
  const assertNoOld=()=>{expect(requests.slice(1).filter(r=>r.owner==='a'&&has(r.patch,key)&&r.patch[key]===old)).toEqual([]);expect(serverByOwner.a[key]).toBe(selected)}
  const assertProtected=async(s:Store=a)=>{
-  assertNoOld();expect(s.saveStatus).not.toBe('阅读设置已同步');expect(s.error).toContain('未确认');const row=await get('a');expect(row?.pending[key]).toBe(old);if(cfg.legacy)expect(row?.pendingWriters?.[key]).toEqual(expect.any(String));else expect(row?.pendingWriters?.[key]).toBe('unobserved-writer');expect(row?.unresolved?.[key]).toBe(row?.pendingWriters?.[key])
+  assertNoOld();expect(s.saveStatus).not.toBe('阅读设置已同步');expect(s.error).toContain('未确认');const row=await readPreferences('a');expect(row?.pending[key]).toBe(old);if(cfg.legacy)expect(row?.pendingWriters?.[key]).toEqual(expect.any(String));else expect(row?.pendingWriters?.[key]).toBe('unobserved-writer');expect(row?.unresolved?.[key]).toBe(row?.pendingWriters?.[key]);expect(has((await get('a'))?.pending??{},key)).toBe(false);expect((await db.preferenceProtections.get('a'))?.fields[key]).toMatchObject({value:old,writer:row?.pendingWriters?.[key],status:'unresolved'})
  }
  return {a,key,old,selected,serverByOwner,requests,reads,patchSpy,readSpy,report,assertNoOld,assertProtected,clearFault,setPutFail:(b:boolean)=>{failPut=b},failRead:()=>{failRead=true},setGetFail:(b:boolean)=>{failGet=b},holdGet:()=>{holdRead=true},releaseGet:()=>{holdRead=false;releaseRead?.()}}
 }

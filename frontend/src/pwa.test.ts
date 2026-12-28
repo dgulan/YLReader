@@ -48,3 +48,64 @@ describe('PWA app shell', () => {
 it('pins the 180px Apple icon in the public static shell', () => {
   expect(swSource).toContain("'/apple-touch-icon.png'")
 })
+
+it('notices an already-installing waiting worker without initiating another update', async () => {
+  const worker = new EventTarget() as EventTarget & { state: string }
+  worker.state = 'installing'
+  const update = vi.fn(async () => {})
+  const registration = Object.assign(new EventTarget(), {
+    active: {}, installing: worker, waiting: undefined as typeof worker | undefined, update,
+  })
+  const notice = vi.fn()
+  Object.defineProperty(navigator, 'serviceWorker', {
+    configurable: true,
+    value: { controller: {}, register: vi.fn(async () => registration) },
+  })
+  // Capture scoped listeners rather than leaving mocked registration closures
+  // attached to the test document/window after the test.
+  vi.spyOn(window, 'addEventListener').mockImplementation(() => {})
+  vi.spyOn(document, 'addEventListener').mockImplementation(() => {})
+  await registerAppShell(true, notice)
+  expect(update).not.toHaveBeenCalled()
+  worker.state = 'installed'
+  registration.waiting = worker
+  worker.dispatchEvent(new Event('statechange'))
+  expect(notice).toHaveBeenCalledTimes(1)
+})
+
+it('revalidates normally on open, coalesces checks, and retries only on a later user/network event', async () => {
+  let rejectCheck!: () => void
+  const first = new Promise<void>((_resolve, reject) => { rejectCheck = () => reject(new Error('offline')) })
+  const update = vi.fn().mockReturnValueOnce(first).mockResolvedValue(undefined)
+  const registration = Object.assign(new EventTarget(), {
+    active: {}, installing: undefined, waiting: undefined as object | undefined, update,
+  })
+  let online: EventListener | undefined
+  let visible: EventListener | undefined
+  vi.spyOn(window, 'addEventListener').mockImplementation((name, listener) => {
+    if (name === 'online') online = listener as EventListener
+  })
+  vi.spyOn(document, 'addEventListener').mockImplementation((name, listener) => {
+    if (name === 'visibilitychange') visible = listener as EventListener
+  })
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+  Object.defineProperty(navigator, 'serviceWorker', {
+    configurable: true,
+    value: { controller: {}, register: vi.fn(async () => registration) },
+  })
+  await registerAppShell(true)
+  expect(update).toHaveBeenCalledTimes(1)
+  online?.(new Event('online'))
+  visible?.(new Event('visibilitychange'))
+  expect(update).toHaveBeenCalledTimes(1)
+  rejectCheck()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(update).toHaveBeenCalledTimes(1)
+  online?.(new Event('online'))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(update).toHaveBeenCalledTimes(2)
+  registration.waiting = {}
+  visible?.(new Event('visibilitychange'))
+  expect(update).toHaveBeenCalledTimes(2)
+})

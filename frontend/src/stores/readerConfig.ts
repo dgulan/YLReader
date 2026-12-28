@@ -4,7 +4,7 @@ import { computed, onScopeDispose, ref } from 'vue'
 import { api } from '@/api/reader'
 import { errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import { RequestDeadlineError, withDeadline } from '@/api/deadline'
-import { db, type CachedPreferences } from '@/db/chapters'
+import { db, readPreferences, writePreferences, type CachedPreferences } from '@/db/chapters'
 import { defaultPreferences, parsePreferences, type PreferencePatch, type ReaderTheme, type ReaderPreferences } from './readerPreferences'
 export const scrollPalette = { '--reader-bg': '#EAE4DA', '--reader-ink': '#313131', '--reader-muted': '#60594F' }
 const themeKey = (owner: string) => 'ylreader-device-theme:' + owner
@@ -13,10 +13,10 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   const syncError = ref(''), cacheError = ref(''), outstanding = ref(false)
   // Only the exact recovered pending writer is quarantined. This is not
   // ordinary offline pending or an expiring in-flight/overlap marker.
-  const unresolved=ref<Writers>({})
-  let volatileUnresolved:Writers={},volatileLegacy:PreferencePatch={}
+  const unresolved=ref<Writers>({}),invalidProtection=ref<Writers>({})
+  let volatileUnresolved:Writers={},volatileLegacy:PreferencePatch={},volatileBaseline:PreferencePatch={}
   const blocked=(k:Key,writer:string|undefined,markers:Writers=unresolved.value)=>Boolean(writer&&markers[k]===writer)
-  const conflicted=computed(()=>keys.filter(k=>Object.hasOwn(pending.value,k)&&blocked(k,writers[k])))
+  const conflicted=computed(()=>keys.filter(k=>Boolean(invalidProtection.value[k])||Object.hasOwn(pending.value,k)&&blocked(k,writers[k])))
   const actionable=computed(()=>Object.keys(pending.value).some(k=>!blocked(k as Key,writers[k as Key])))
   const conflictMessage=computed(()=>conflicted.value.length?
     (conflicted.value.map(k=>k==='reader.theme'?'主题':'字号').join('、')+'设置冲突未确认，请重新选择该设置或恢复默认'): '')
@@ -82,7 +82,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
     stopObservation()
     const id=owner
     if(!id||!same(token))return
-    observation=liveQuery(()=>db.preferences.get(id)).subscribe({
+    observation=liveQuery(()=>readPreferences(id)).subscribe({
       next(row) {
         // A peer's failed reconciliation leaves shared intent pending; an idle
         // tab must not keep displaying confirmed cloud status. Never trigger
@@ -90,13 +90,13 @@ export const useReaderConfig = defineStore('readerConfig', () => {
         if(!row||!same(token)||loading.value||saving.value||staged.size||uncached.size)return
         const patch={...row.pending}
         values.value=parsePreferences({'reader.theme':row.values.theme,'reader.font_size':row.values.fontSize,...patch})
-        pending.value=patch;writers=effectiveWriters(row);unresolved.value=unresolvedFor(row);confirmed=row.confirmed;outstanding.value=flightFields(row).size>0;remember(row)
+        pending.value=patch;writers=effectiveWriters(row);unresolved.value=unresolvedFor(row);invalidProtection.value=row.invalidProtection??{};confirmed=row.confirmed;outstanding.value=flightFields(row).size>0;remember(row)
       },
       error() { if(same(token))cacheError.value='无法观察其他标签页的本机设置，请手动核对' },
     })
   }
   function reset() {
-    generation++; stopObservation(); outstanding.value=false; localWriteFailed=false; ownerSession=-1; confirmed = undefined; staged.clear();uncached.clear();unresolved.value={};volatileUnresolved={};volatileLegacy={};observed={};writers={};cacheTail=Promise.resolve()
+    generation++; stopObservation(); outstanding.value=false; localWriteFailed=false; ownerSession=-1; confirmed = undefined; staged.clear();uncached.clear();unresolved.value={};invalidProtection.value={};volatileUnresolved={};volatileLegacy={};volatileBaseline={};observed={};writers={};cacheTail=Promise.resolve()
     for (const controller of requests) controller.abort()
     requests.clear()
     for (const controller of lockRequests) controller.abort()
@@ -137,7 +137,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   let confirmed: string | undefined
   function refresh(token: number) {
     return coordinated(token, async () => {
-      const row = await db.preferences.get(owner!).catch(() => undefined)
+      const row = await readPreferences(owner!).catch(() => undefined)
       if (!same(token)) return
       const protectedAtStart=flightFields(row)
       const remote = await ownedRequest(signal => api.settings(signal))
@@ -151,16 +151,24 @@ export const useReaderConfig = defineStore('readerConfig', () => {
       const matches=(a:Ack|undefined,k:Key,p:PreferencePatch,w:Writers)=>Boolean(a&&p[k]===a.sent[k]&&w[k]===a.writers[k]&&Object.hasOwn(a.sent,k))
       const matching=(k:Key,p:PreferencePatch,w:Writers)=>matches(ack,k,p,w)
       const recovering=[...uncached]
-      let attempted:{p:PreferencePatch;w:Writers;v:ReaderPreferences;stale:boolean;unverified:boolean;markers:Writers;quarantined:Set<Key>;legacy:PreferencePatch}|undefined
+      let attempted:{p:PreferencePatch;w:Writers;v:ReaderPreferences;stale:boolean;unverified:boolean;markers:Writers;quarantined:Set<Key>;legacy:PreferencePatch;baseline:PreferencePatch}|undefined
       const project=(base:ReaderPreferences,p:PreferencePatch)=>parsePreferences({'reader.theme':base.theme,'reader.font_size':base.fontSize,...p})
       try{
-        const result=await db.transaction('rw',db.preferences,async()=>{
-          const row=await db.preferences.get(id);if(!same(token))return
+        const result=await db.transaction('rw',[db.preferences,db.preferenceProtections],async()=>{
+          const row=await readPreferences(id);if(!same(token))return
           const inFlight=activeFlights(row)
           const completionMetadata={...inFlight}
+          const quarantineBaseline:PreferencePatch={},explicit=new Set<Key>()
           const p:PreferencePatch={...row?.pending},w=effectiveWriters(row),risk={...row?.overlapRisk},markers=unresolvedFor(row),quarantined=new Set<Key>(),legacy:PreferencePatch={}
           const raw:PreferencePatch={...row?.confirmedIntent},confirmedWriters:Writers={...row?.confirmedWriters},confirmedUserIntent:PreferencePatch={...row?.confirmedUserIntent}
           let base=row?.values??values.value, accepted=false, stale=false,unverified=false
+          // A failed split/projection transaction leaves the acknowledged
+          // cloud snapshot in memory alongside exactly the quarantined writer.
+          // Use it only while that same writer is still identified; a later
+          // authoritative GET may replace the snapshot, not the guarded intent.
+          for(const k of keys)if(markers[k]&&markers[k]===volatileUnresolved[k]&&Object.hasOwn(volatileBaseline,k)){
+            Object.assign(raw,{[k]:volatileBaseline[k]});base=project(base,{[k]:volatileBaseline[k]});Object.assign(quarantineBaseline,{[k]:volatileBaseline[k]});accepted=true
+          }
           const settle=(sent:Ack,success:boolean,requestId?:string)=>{
             const completing=requestId?(inFlight[requestId]??completionMetadata[requestId]):undefined
             if(requestId)delete inFlight[requestId]
@@ -182,11 +190,16 @@ export const useReaderConfig = defineStore('readerConfig', () => {
               // unknowable. Do not automatically undo the accepted cloud edit.
               if(success&&fallback&&!fallback.known&&newer&&!owns&&!resolves){
                 if(!w[k])Object.assign(legacy,{[k]:p[k]})
-                const writer=w[k]??=crypto.randomUUID();markers[k]=writer;quarantined.add(k);stale=true;continue
+                const writer=w[k]??=crypto.randomUUID();markers[k]=writer;quarantined.add(k);Object.assign(quarantineBaseline,{[k]:sent.sent[k]})
+                // This response confirms the value at actual commit time,
+                // not relative user writer order. Do not mark the unknown
+                // shared writer as confirmed or expose its old pending value.
+                Object.assign(raw,{[k]:sent.sent[k]});base=project(base,{[k]:sent.sent[k]});accepted=true;stale=true;continue
               }
               // A successful local-only request was not registered in IndexedDB.
               // An unchanged historical confirmation is not a newer user edit.
               if(success&&(owns||fallback&&!newer||resolves)){
+                explicit.add(k)
                 Object.assign(raw,{[k]:sent.sent[k]});Object.assign(confirmedUserIntent,{[k]:sent.sent[k]});confirmedWriters[k]=sent.writers[k]
                 base=project(base,{[k]:sent.sent[k]});accepted=true
                 // A field risk is produced when a differing older intent
@@ -255,7 +268,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
           for(const [k,x] of processed){
             if(!matching(k,{[k]:x.value},{[k]:x.writer})&&!recovering.some(([,r])=>matches(r.ack,k,{[k]:x.value},{[k]:x.writer}))&&
                 !(x.failed&&changedWriter(row,k,x.basis,x.writer))){
-              Object.assign(p,{[k]:x.value});w[k]=x.writer
+              Object.assign(p,{[k]:x.value});w[k]=x.writer;explicit.add(k)
             }
           }
           for(const k of Object.keys(p) as Key[])w[k]??=crypto.randomUUID()
@@ -264,12 +277,12 @@ export const useReaderConfig = defineStore('readerConfig', () => {
             if(markers[k]&&(!Object.hasOwn(p,k)||markers[k]!==w[k]))delete markers[k]
           }
           const v=project(base,p),version=accepted?crypto.randomUUID():row?.confirmed
-          attempted={p,w,v,stale,unverified,markers,quarantined,legacy}
-          await db.preferences.put({owner:id,values:v,pending:p,pendingWriters:w,confirmed:version,confirmedIntent:raw,confirmedWriters,confirmedUserIntent,overlapRisk:risk,inFlight,unresolved:markers})
-          return {p,w,v,processed,version,stale,unverified,markers,outstanding:Object.keys(inFlight).length>0,row:{owner:id,values:v,pending:p,pendingWriters:w,confirmedWriters,confirmedIntent:raw,confirmedUserIntent,overlapRisk:risk,unresolved:markers}}
+          attempted={p,w,v,stale,unverified,markers,quarantined,legacy,baseline:quarantineBaseline}
+          const persisted=await writePreferences({owner:id,values:v,pending:p,pendingWriters:w,confirmed:version,confirmedIntent:raw,confirmedWriters,confirmedUserIntent,overlapRisk:risk,inFlight,unresolved:markers},row,quarantineBaseline,explicit)
+          return {p,w,v,processed,version,stale,unverified,markers,invalid:persisted.invalidProtection??{},outstanding:Object.keys(inFlight).length>0,row:persisted}
         })
         if(!result||!same(token))return
-        confirmed=result.version;outstanding.value=result.outstanding;localWriteFailed=false;unresolved.value=result.markers;volatileUnresolved={};volatileLegacy={};remember(result.row)
+        confirmed=result.version;outstanding.value=result.outstanding;localWriteFailed=false;unresolved.value=result.markers;invalidProtection.value=result.invalid;volatileUnresolved={};volatileLegacy={};volatileBaseline={};remember(result.row)
         for(const [k,r] of recovering)if(uncached.get(k)===r)uncached.delete(k)
         for(const [k,x] of result.processed)if(staged.get(k)?.writer===x.writer)staged.delete(k)
         for(const [k,x] of staged){Object.assign(result.p,{[k]:x.value});result.w[k]=x.writer}
@@ -287,6 +300,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
             if(attempted.markers[k]){
               volatileUnresolved[k]=attempted.markers[k]
               if(Object.hasOwn(attempted.legacy,k))Object.assign(volatileLegacy,{[k]:attempted.legacy[k]})
+              if(Object.hasOwn(attempted.baseline,k))Object.assign(volatileBaseline,{[k]:attempted.baseline[k]})
             }
             uncached.delete(k)
           }
@@ -337,7 +351,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
     // risk and known older in-flight writers seen immediately before dispatch.
     // This is not a replacement for the original edit's comparison basis.
     let current:CachedPreferences|undefined,readable=true
-    try{current=await db.preferences.get(owner!)}catch{readable=false}
+    try{current=await readPreferences(owner!)}catch{readable=false}
     if(!same(token))return
     const active=activeFlights(current),markers=unresolvedFor(current)
     for(const k of Object.keys(sent) as Key[]){
@@ -359,8 +373,8 @@ export const useReaderConfig = defineStore('readerConfig', () => {
     if(!id||!same(token))return
     if(localWriteFailed&&dirty.value)return localOnlyPatch(token)
     try{
-      return await db.transaction('rw',db.preferences,async()=>{
-        const row=await db.preferences.get(id);if(!row||!same(token))return
+      return await db.transaction('rw',[db.preferences,db.preferenceProtections],async()=>{
+        const row=await readPreferences(id);if(!row||!same(token))return
         const inFlight=activeFlights(row),sent:PreferencePatch={},claimed:Writers={},seenRisk:Writers={},markers=unresolvedFor(row),effective=effectiveWriters(row)
         for(const k of Object.keys(row.pending) as Key[]){
           const writer=effective[k]
@@ -372,7 +386,8 @@ export const useReaderConfig = defineStore('readerConfig', () => {
         }
         if(!Object.keys(sent).length)return
         inFlight[requestId]={fields:sent,writers:claimed,seenRisk,expiresAt:Date.now()+30_000}
-        await db.preferences.put({...row,inFlight})
+        const {protection,invalidProtection:invalid,...logical}=row
+        await writePreferences({...logical,inFlight},row)
         return {sent,writers:claimed,seenRisk}
       })
     }catch{
@@ -418,14 +433,14 @@ export const useReaderConfig = defineStore('readerConfig', () => {
   }
   function initialize(userId: string): Promise<void> {
     if (owner === userId && initial) return initial
-    const carry=owner===userId?volatileUnresolved:{},carryLegacy=owner===userId?volatileLegacy:{}
-    reset(); volatileUnresolved=carry;volatileLegacy=carryLegacy;unresolved.value={...carry};owner = userId; ownerSession=getSessionGeneration(); const token = generation; loading.value = true
+    const carry=owner===userId?volatileUnresolved:{},carryLegacy=owner===userId?volatileLegacy:{},carryBaseline=owner===userId?volatileBaseline:{}
+    reset(); volatileUnresolved=carry;volatileLegacy=carryLegacy;volatileBaseline=carryBaseline;unresolved.value={...carry};owner = userId; ownerSession=getSessionGeneration(); const token = generation; loading.value = true
     if (same(token)) {
       try { useScroll.value = localStorage.getItem(themeKey(userId)) === 'scroll' } catch { /* Existing theme still works. */ }
     }
     initial = (async () => {
       try {
-        const local = await db.preferences.get(userId).catch(() => undefined)
+        const local = await readPreferences(userId).catch(() => undefined)
         if (!same(token)) return
         if (local) {
           const cached = parsePreferences({ 'reader.theme': local.values?.theme, 'reader.font_size': local.values?.fontSize })
@@ -433,7 +448,7 @@ export const useReaderConfig = defineStore('readerConfig', () => {
           const patch: PreferencePatch = {}
           if (local.pending?.['reader.theme'] === null || local.pending?.['reader.theme'] === cached.theme) patch['reader.theme'] = local.pending['reader.theme']
           if (local.pending?.['reader.font_size'] === null || local.pending?.['reader.font_size'] === cached.fontSize) patch['reader.font_size'] = local.pending['reader.font_size']
-          pending.value = patch;writers=effectiveWriters(local);unresolved.value=unresolvedFor(local)
+          pending.value = patch;writers=effectiveWriters(local);unresolved.value=unresolvedFor(local);invalidProtection.value=local.invalidProtection??{}
         }
         await refresh(token)
       } catch (e) { if (same(token)) report(e) }

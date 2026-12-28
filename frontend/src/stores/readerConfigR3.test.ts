@@ -11,7 +11,7 @@ const session=(id:string,token=id):Model<'TokensResponse'>=>({access_token:token
 type Store=ReturnType<typeof useReaderConfig>
 const stores:Store[]=[]
 const newStore=()=>{const s=useReaderConfig(createPinia());stores.push(s);return s}
-beforeEach(async()=>{await db.preferences.clear();setSession(session('a'));vi.stubGlobal('navigator',{})})
+beforeEach(async()=>{await db.preferences.clear();await db.preferenceProtections.clear();setSession(session('a'));vi.stubGlobal('navigator',{})})
 afterEach(()=>{stores.splice(0).forEach(s=>s.$dispose());setSession(null);vi.unstubAllGlobals();vi.useRealTimers();vi.restoreAllMocks()})
 
 type Event={event:string,patch?:PreferencePatch,snapshot?:Model<'Settings'>}
