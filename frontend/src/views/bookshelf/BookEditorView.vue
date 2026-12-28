@@ -9,7 +9,7 @@ import BookCover from './BookCover.vue'
 const emit = defineEmits<{ deleted: [id: string] }>()
 const props = defineProps<{ bookId?: string }>()
 const route = useRoute(), bookId = computed(() => props.bookId ?? String(route.params.bookId))
-const { book, draft, dirty, busy, writing,cancelRead,error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice, load, save, remove, addBackupMapping, removeBackupMapping } = useBookEditor(bookId)
+const { book, draft, dirty, busy, writing,cancelRead,error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice, mappingUncertain, mappingCleanupPending, isAddBlocked, isRemoveBlocked, recheckMappings, load, save, remove, addBackupMapping, removeBackupMapping } = useBookEditor(bookId)
 const activeTab = ref(props.bookId ? 'overview' : 'edit')
 const introExpanded = ref(false)
 const statusLabels = { unknown: '状态未知', serializing: '连载中', completed: '已完结', paused: '暂停' }
@@ -111,6 +111,11 @@ defineExpose({ canClose })
     <section v-if="book?.book_type === 'online'" class="surface">
       <div class="section-heading"><h2>备用书源绑定</h2></div>
       <ElAlert v-if="mappingError" :title="mappingError" type="error" :closable="false" />
+      <div v-if="mappingUncertain || mappingCleanupPending" role="status" class="mapping-review">
+        <p v-if="mappingUncertain">书源绑定操作结果待确认。核对前不可重复提交同一绑定操作，其他绑定仍可编辑。</p>
+        <p v-if="mappingCleanupPending">操作结果已明确，但本机保护记录暂未清理，请核对后重试。</p>
+        <ElButton :loading="mappingBusy" :disabled="mappingBusy" @click="recheckMappings">核对书源绑定状态</ElButton>
+      </div>
       <ElAlert v-if="mappingNotice" :title="mappingNotice" type="success" closable @close="mappingNotice = ''" />
       <div v-if="mappings.length" class="mapping-list">
         <div v-for="m in mappings" :key="m.id" class="mapping-row">
@@ -119,14 +124,14 @@ defineExpose({ canClose })
             <ElTag v-if="m.id === activeMapping?.id" size="small">当前激活</ElTag>
             <p class="muted">{{ m.book_url }} · 状态：{{ m.sync_status }}</p>
           </div>
-          <ElButton type="danger" plain size="small" :disabled="mappingBusy || m.source_id === book.active_source_id" @click="removeBackupMapping(m)">移除</ElButton>
+          <ElButton type="danger" plain size="small" :disabled="mappingBusy || m.source_id === book.active_source_id || isRemoveBlocked(m.id)" @click="removeBackupMapping(m)">移除</ElButton>
         </div>
       </div>
       <p v-else class="muted">暂无备用书源绑定。</p>
       <ElForm label-position="top" :disabled="mappingBusy" @submit.prevent="submitMapping">
         <ElFormItem label="选择备用书源"><ElSelect v-model="newMappingSourceId" aria-label="选择备用书源" placeholder="请选择启用的在线书源"><ElOption v-for="s in sources" :key="s.id" :value="s.id" :label="s.book_source_name" /></ElSelect></ElFormItem>
         <ElFormItem label="书籍详情 URL"><ElInput v-model="newMappingBookUrl" aria-label="备用书源书籍地址" placeholder="https://example.com/book/1" /></ElFormItem>
-        <ElButton type="primary" native-type="submit" :loading="mappingBusy">追加备用源</ElButton>
+        <ElButton type="primary" native-type="submit" :loading="mappingBusy" :disabled="isAddBlocked(newMappingSourceId,newMappingBookUrl)">追加备用源</ElButton>
       </ElForm>
     </section>
       </ElTabPane>

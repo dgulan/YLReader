@@ -7,14 +7,35 @@ export function registerAppShell(prod = import.meta.env.PROD, onWaiting?: () => 
       const notice = () => {
         if (registration.waiting && navigator.serviceWorker.controller) onWaiting()
       }
-      notice()
-      registration.addEventListener('updatefound', () => {
+      const watched = new WeakSet<ServiceWorker>()
+      const observeInstalling = () => {
         const worker = registration.installing
-        worker?.addEventListener('statechange', () => {
+        if (!worker || watched.has(worker)) return
+        watched.add(worker)
+        worker.addEventListener('statechange', () => {
           if (worker.state === 'installed') notice()
         })
-      })
+      }
+      notice()
+      observeInstalling()
+      registration.addEventListener('updatefound', observeInstalling)
     }
+    // Ask the browser to revalidate the script on open and when the user
+    // returns or reconnects. A rollback is a content change, not necessarily
+    // a newer Last-Modified timestamp. Never refresh/replace an active page,
+    // and let a waiting worker activate only after its old clients close.
+    let checking = false
+    const check = () => {
+      if (checking || !registration.active || registration.installing ||
+          registration.waiting || navigator.onLine === false) return
+      checking = true
+      void registration.update().catch(() => undefined).finally(() => { checking = false })
+    }
+    window.addEventListener('online', check)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') check()
+    })
+    check()
     return registration
   }).catch(() => undefined)
 }

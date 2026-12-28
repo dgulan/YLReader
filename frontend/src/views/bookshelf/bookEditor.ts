@@ -5,6 +5,16 @@ import { loadSourceChoices } from '@/api/sourceChoices'
 import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import { bookKey, clearBookCache, db } from '@/db/chapters'
 import { invalidateBookCover } from './coverCache'
+import { createMutationFence, definiteMutationRejection } from '@/views/reader/mutationFence'
+
+const mappingFence=createMutationFence()
+const mappingScope='editor:'
+const mappingUnresolved='书源绑定操作结果待确认，请先核对服务器状态。'
+const mappingCleanup='操作结果已明确，但本机保护记录暂未清理，请核对后重试。'
+const mappingStorageUnavailable='无法在本机记录待确认的绑定操作，未发送请求，请重试。'
+const addScope=(sourceId:string,url:string)=>mappingScope+JSON.stringify(['add',sourceId,url.trim()])
+const deletionScope=(id:string)=>mappingScope+JSON.stringify(['remove',id])
+
 export interface BookDraft { name: string; author: string; status: Model<'Book'>['status']; intro: string }
 const empty = (): BookDraft => ({ name: '', author: '', status: 'unknown', intro: '' })
 export function bookPatch(draft: BookDraft, version: number): Model<'BookUpdate'> {
@@ -18,6 +28,34 @@ export function useBookEditor(bookId: Ref<string>) {
   const mappings = ref<Model<'BookSourceMapping'>[]>([]), sources = ref<Model<'Source'>[]>([])
   const activeSourceName = ref('')
   const mappingBusy = ref(false), mappingError = ref(''), mappingNotice = ref('')
+  const pendingMappings = ref<ReturnType<typeof mappingFence.entries>>([])
+  const mappingUncertain = computed(() => pendingMappings.value.some(row=>!row.cleanupOnly))
+  const mappingCleanupPending = computed(() => pendingMappings.value.some(row=>row.cleanupOnly))
+  function refreshPending() {
+    pendingMappings.value = owner ? mappingFence.entries(owner,bookId.value,mappingScope) : []
+  }
+  const isAddBlocked = (sourceId:string,url:string) =>
+    pendingMappings.value.some(row=>row.key===mappingFence.key(owner,bookId.value,addScope(sourceId,url)))
+  const isRemoveBlocked = (id:string) =>
+    pendingMappings.value.some(row=>row.key===mappingFence.key(owner,bookId.value,deletionScope(id)))
+  function applyMappingRead(list:Model<'BookSourceMapping'>[], atStart:ReturnType<typeof mappingFence.entries>) {
+    mappings.value=list
+    let confirmed=false
+    // Reconcile only intents that existed when this authoritative GET began.
+    // An opposite state may mean a write is still in flight, not that it failed.
+    for (const {key,intent,cleanupOnly} of atStart) {
+      if(cleanupOnly)continue
+      if (intent.kind==='mapping' && list.some(m=>m.source_id===intent.source && m.book_url.trim()===intent.url) ||
+          intent.kind==='mapping-delete' && intent.mappingId && !list.some(m=>m.id===intent.mappingId)) {
+        mappingFence.completeDurable(key,intent);confirmed=true
+      }
+    }
+    refreshPending()
+    if (mappingUncertain.value) mappingError.value=mappingUnresolved
+    else if(mappingCleanupPending.value) mappingError.value=mappingCleanup
+    else if (confirmed) { mappingError.value='';mappingNotice.value='已核对服务器书源绑定状态' }
+  }
+
   const baseline = ref(JSON.stringify(draft)), dirty = computed(() => JSON.stringify(draft) !== baseline.value)
   const writing=ref(false)
   let readController:AbortController|undefined
@@ -30,7 +68,7 @@ export function useBookEditor(bookId: Ref<string>) {
   function reset() {
     readController?.abort();readController=undefined;writing.value=false;generation++; book.value = undefined; Object.assign(draft, empty()); baseline.value = JSON.stringify(draft)
     busy.value = false; error.value = ''; notice.value = ''; deleted.value = false
-    mappings.value = []; sources.value = []; activeSourceName.value = ''; mappingBusy.value = false; mappingError.value = ''; mappingNotice.value = ''
+    mappings.value = []; sources.value = []; activeSourceName.value = ''; mappingBusy.value = false; mappingError.value = ''; mappingNotice.value = '';pendingMappings.value=[]
   }
   function sessionChanged() {
     const next = getSession()?.user.id ?? '', gen = getSessionGeneration()
@@ -46,12 +84,13 @@ export function useBookEditor(bookId: Ref<string>) {
   function apply(value: Model<'Book'>) { book.value = value; Object.assign(draft, { name: value.name, author: value.author || '', status: value.status, intro: value.intro || '' }); baseline.value = JSON.stringify(draft) }
   async function loadMappings(token: number, id: string, controller:AbortController, activeSource?: string | null) {
     const bounded=<T>(op:(signal:AbortSignal)=>Promise<T>)=>withDeadline(signal=>op(AbortSignal.any([controller.signal,signal])))
-    mappingBusy.value = true; mappingError.value = ''; sources.value = []
+    mappingBusy.value = true; mappingError.value = ''; sources.value = [];refreshPending()
+    const atStart=[...pendingMappings.value]
     try {
       const results = await Promise.allSettled([
         bounded(signal=>api.mappings(id,signal)).then(async list => {
           if (!valid(token)) return
-          mappings.value = list
+          applyMappingRead(list,atStart)
           const active = list.find(mapping => mapping.source_id === activeSource)
           const source = activeSource && !active?.source_name ? await bounded(signal=>api.source(activeSource,signal)).catch(() => undefined) : undefined
           if (valid(token)) activeSourceName.value = active?.source_name || source?.book_source_name || ''
@@ -88,20 +127,47 @@ export function useBookEditor(bookId: Ref<string>) {
     catch (e) { if (valid(token)) error.value = errorText(e) }
     finally { if (valid(token)) busy.value = false }
   }
+  async function recheckMappings() {
+    if (!valid(generation) || mappingBusy.value || !book.value) return
+    const token=generation,id=bookId.value
+    refreshPending()
+    const atStart=[...pendingMappings.value]
+    mappingBusy.value=true;mappingError.value='';mappingNotice.value=''
+    try {
+      const list=await withDeadline(signal=>api.mappings(id,signal))
+      if(valid(token))applyMappingRead(list,atStart)
+    } catch(e) { if(valid(token))mappingError.value=errorText(e) }
+    finally { if(valid(token))mappingBusy.value=false }
+  }
   async function addBackupMapping(sourceId: string, bookUrl: string) {
     if (!valid(generation) || mappingBusy.value || !book.value || book.value.book_type !== 'online') return false
     const token = generation, id = bookId.value, trimmedUrl = bookUrl.trim()
     mappingError.value = ''; mappingNotice.value = ''
     if (!sourceId) { mappingError.value = '请选择书源'; return false }
     if (!/^https?:\/\//i.test(trimmedUrl)) { mappingError.value = '书籍详情地址必须以 http:// 或 https:// 开头'; return false }
+    refreshPending()
+    const key=mappingFence.key(owner,id,addScope(sourceId,trimmedUrl))
+    if (mappingFence.get(key)) { mappingError.value=pendingMappings.value.some(row=>row.key===key&&row.cleanupOnly)?mappingCleanup:mappingUnresolved;return false }
+    const intent=mappingFence.beginDurable(key,{kind:'mapping',source:sourceId,url:trimmedUrl})
+    if(!intent){refreshPending();mappingError.value=mappingStorageUnavailable;return false}
+    refreshPending()
     writing.value=true;mappingBusy.value = true
     try {
-      const saved = await api.addMapping(id, { source_id: sourceId, book_url: trimmedUrl })
+      // Bound the editor's waiting time. A request may still commit afterwards;
+      // the durable fence remains until a definite response or matching GET.
+      const saved = await withDeadline(()=>{
+        if(!valid(token))throw new DOMException('Binding context changed','AbortError')
+        return api.addMapping(id,{source_id:sourceId,book_url:trimmedUrl})
+      })
+      mappingFence.completeDurable(key,intent)
       if (!valid(token)) return false
+      refreshPending()
+      // An acknowledged write stays acknowledged even if a follow-up read fails.
+      const atStart=[...pendingMappings.value]
       try {
-        const list = await api.mappings(id)
+        const list = await withDeadline(signal=>api.mappings(id,signal))
         if (!valid(token)) return false
-        mappings.value = list
+        applyMappingRead(list,atStart)
         mappingNotice.value = '已添加备用书源绑定'
       } catch {
         if (!valid(token)) return false
@@ -109,7 +175,11 @@ export function useBookEditor(bookId: Ref<string>) {
         mappingNotice.value = '已添加备用书源绑定，但列表未能刷新；可重新加载书籍查看最新列表'
       }
       return true
-    } catch (e) { if (valid(token)) mappingError.value = errorText(e); return false }
+    } catch (e) {
+      if(definiteMutationRejection(e))mappingFence.completeDurable(key,intent)
+      if(valid(token)){refreshPending();mappingError.value=pendingMappings.value.some(row=>row.key===key&&row.cleanupOnly)?errorText(e)+'；'+mappingCleanup:mappingFence.get(key)?mappingUnresolved:errorText(e)}
+      return false
+    }
     finally { if (valid(token)) {mappingBusy.value=false;writing.value=false} }
   }
   async function removeBackupMapping(mapping: Model<'BookSourceMapping'>) {
@@ -119,14 +189,29 @@ export function useBookEditor(bookId: Ref<string>) {
       return false
     }
     const token = generation, id = bookId.value
+    refreshPending()
+    const key=mappingFence.key(owner,id,deletionScope(mapping.id))
+    if(mappingFence.get(key)){mappingError.value=pendingMappings.value.some(row=>row.key===key&&row.cleanupOnly)?mappingCleanup:mappingUnresolved;return false}
+    const intent=mappingFence.beginDurable(key,{kind:'mapping-delete',mappingId:mapping.id})
+    if(!intent){refreshPending();mappingError.value=mappingStorageUnavailable;return false}
+    refreshPending()
     writing.value=true;mappingBusy.value = true; mappingError.value = ''; mappingNotice.value = ''
     try {
-      await api.deleteMapping(id, mapping.id)
+      await withDeadline(()=>{
+        if(!valid(token))throw new DOMException('Binding context changed','AbortError')
+        return api.deleteMapping(id,mapping.id)
+      })
+      mappingFence.completeDurable(key,intent)
       if (!valid(token)) return false
+      refreshPending()
       mappings.value = mappings.value.filter(m => m.id !== mapping.id)
       mappingNotice.value = '已移除备用书源绑定'
       return true
-    } catch (e) { if (valid(token)) mappingError.value = errorText(e); return false }
+    } catch (e) {
+      if(definiteMutationRejection(e))mappingFence.completeDurable(key,intent)
+      if(valid(token)){refreshPending();mappingError.value=pendingMappings.value.some(row=>row.key===key&&row.cleanupOnly)?errorText(e)+'；'+mappingCleanup:mappingFence.get(key)?mappingUnresolved:errorText(e)}
+      return false
+    }
     finally { if (valid(token)) {mappingBusy.value=false;writing.value=false} }
   }
   async function save() {
@@ -159,5 +244,5 @@ export function useBookEditor(bookId: Ref<string>) {
     } catch (e) { if (valid(token)) error.value = errorText(e); return false }
     finally { if (valid(token)) {busy.value=false;writing.value=false} }
   }
-  return { book, draft, dirty, busy, writing,cancelRead, error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice, load, save, remove, addBackupMapping, removeBackupMapping }
+  return { book, draft, dirty, busy, writing,cancelRead, error, notice, deleted, mappings, sources, activeSourceName, mappingBusy, mappingError, mappingNotice,mappingUncertain,mappingCleanupPending,isAddBlocked,isRemoveBlocked,recheckMappings, load, save, remove, addBackupMapping, removeBackupMapping }
 }

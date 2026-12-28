@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -75,10 +78,28 @@ func v2StaticHandler(root string, apiHandler http.Handler) (http.Handler, error)
 		}
 		if strings.HasPrefix(name, "assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeFileFS(w, r, files, name)
+			return
 		}
-		http.ServeFileFS(w, r, files, name)
+		w.Header().Set("Cache-Control", "no-cache")
+		// A rollback can serve older files (or files with an equal mtime) at
+		// the same URL. Last-Modified alone incorrectly permits a 304 with
+		// different bytes, leaving the browser's SW/script cache on a newer
+		// release. Validate non-fingerprinted shell files by their content.
+		// Preserve ServeFileFS's canonical index.html redirect.
+		if strings.HasSuffix(r.URL.Path, "/index.html") {
+			http.ServeFileFS(w, r, files, name)
+			return
+		}
+		content, err := fs.ReadFile(files, name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(content)))
+		// A zero modtime suppresses Last-Modified/IMS-only 304 responses.
+		// A correct If-None-Match still permits normal 304 revalidation.
+		http.ServeContent(w, r, filepath.Base(name), time.Time{}, bytes.NewReader(content))
 	}), nil
 }
 

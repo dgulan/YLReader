@@ -9,6 +9,32 @@ import { useAccountProfile } from './settingsProfile'
 const config = useReaderConfig()
 const fontAppearance = useReaderDeviceAppearance()
 const account = useAccountProfile({reloadOnSessionChange:true})
+// Element Plus emits update:modelValue for both the native input and its
+// later change/blur. Remember just this interaction, not the last saved value.
+// A fresh native edit (even selecting the same value), or a peer changing the
+// model while the draft is open, must remain an explicit user intent.
+let fontEdit: { submitted?: number } | undefined
+function beginFontInput(event: Event) {
+  if (!(event.target instanceof HTMLInputElement)) return
+  fontEdit = {}
+  const value = event.target.valueAsNumber
+  // Element Plus can omit its model event for an unchanged native value.
+  // A genuine new selection must still resolve an unresolved same-value intent.
+  if (Number.isInteger(value) && value >= 14 && value <= 32 && value === config.fontSize) {
+    fontEdit.submitted = value
+    config.setFont(value)
+  }
+}
+function beginFontControl(event: MouseEvent | KeyboardEvent) {
+  if (event instanceof KeyboardEvent && (event.key === 'ArrowUp' || event.key === 'ArrowDown') ||
+      event.target instanceof Element && event.target.closest('[role="button"]')) fontEdit = {}
+}
+function updateFont(value: number | undefined | null) {
+  if (value == null) return
+  if (fontEdit?.submitted === value && config.fontSize === value) return
+  if (fontEdit) fontEdit.submitted = value
+  config.setFont(value)
+}
 function formatTime(raw?: string | null) {
   if (!raw) return '—'
   const d = new Date(raw)
@@ -43,7 +69,7 @@ async function reset() { try { await ElMessageBox.confirm('恢复默认主题和
     </section>
     <ElAlert v-if="config.error" :title="config.error" type="warning" :closable="false" />
     <section class="surface"><div class="section-heading"><h2>阅读外观</h2><ElButton :disabled="config.loading || config.saving || config.dirty" @click="config.reload">重新读取设置</ElButton></div>
-      <p class="muted">主题和字号按账号同步，书卷主题和导入字体仅保存在本机。</p><ElForm class="appearance-controls" label-position="top" :disabled="config.loading"><ElFormItem label="阅读主题"><ElSelect :model-value="config.theme" aria-label="阅读主题" @update:model-value="config.setTheme"><ElOption label="日间" value="day" /><ElOption label="夜间" value="night" /><ElOption label="羊皮纸" value="paper" /><ElOption label="护眼" value="green" /><ElOption label="书卷" value="scroll" /></ElSelect></ElFormItem><ElFormItem label="正文字号"><ElInputNumber :model-value="config.fontSize" aria-label="正文字号" :min="14" :max="32" :step="1" :precision="0" @update:model-value="value => value != null && config.setFont(value)" /></ElFormItem></ElForm>
+      <p class="muted">主题和字号按账号同步，书卷主题和导入字体仅保存在本机。</p><ElForm class="appearance-controls" label-position="top" :disabled="config.loading"><ElFormItem label="阅读主题"><ElSelect :model-value="config.theme" aria-label="阅读主题" @update:model-value="config.setTheme"><ElOption label="日间" value="day" /><ElOption label="夜间" value="night" /><ElOption label="羊皮纸" value="paper" /><ElOption label="护眼" value="green" /><ElOption label="书卷" value="scroll" /></ElSelect></ElFormItem><ElFormItem label="正文字号"><div @input.capture="beginFontInput" @mousedown.capture="beginFontControl" @keydown.capture="beginFontControl"><ElInputNumber :model-value="config.fontSize" aria-label="正文字号" :min="14" :max="32" :step="1" :precision="0" @update:model-value="updateFont" /></div></ElFormItem></ElForm>
       <ReaderFontPicker :appearance="fontAppearance" />
       <p role="status" class="muted">{{ config.saveStatus }}</p><div class="button-row"><ElButton v-if="config.error || config.dirty" :disabled="config.loading || config.saving" @click="config.retry">重试设置同步</ElButton><ElButton :disabled="config.loading || config.saving" @click="reset">恢复默认阅读设置</ElButton></div>
     </section><section class="surface appearance-preview" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), fontFamily: fontAppearance.family.value }" aria-label="阅读外观预览"><h2>山间来信</h2><p :style="{ fontSize: `${config.fontSize}px` }">翻开书页，让文字按照你喜欢的方式呈现。风穿过山林，故事在下一页继续。</p></section>

@@ -1,9 +1,10 @@
 import { ApiError } from '@/api/client'
 
 export type MutationIntent = {
-  kind: 'mapping' | 'switch' | 'override' | 'clear'
+  kind: 'mapping' | 'mapping-delete' | 'switch' | 'override' | 'clear'
   source?: string
   url?: string
+  mappingId?: string
 }
 type PendingMutation = MutationIntent & { token: string }
 
@@ -12,6 +13,9 @@ type PendingMutation = MutationIntent & { token: string }
 export function createMutationFence() {
   const fallback = new Map<string, PendingMutation>()
   const failedWrites = new Set<string>()
+  // Only durable editor operations use this cleanup journal. A failed local
+  // removal of a known result must not be misreported as an unknown server write.
+  const knownCleanup = new Map<string, PendingMutation>()
   const key = (owner: string, book: string, scope: string) => 'ylreader:unconfirmed-reader:' + JSON.stringify([owner,book,scope])
   function get(k: string): PendingMutation | undefined {
     try {
@@ -32,7 +36,66 @@ export function createMutationFence() {
     fallback.delete(k);failedWrites.delete(k)
     try { sessionStorage.removeItem(k) } catch { /* Storage unavailable. */ }
   }
-  return {key,get,begin,complete}
+  // The editor must persist an intent before sending a write: a page reload
+  // cannot recover an in-memory-only fence. Existing reader callers retain
+  // their original fallback semantics.
+  function clearKnown(k: string) {
+    const value=knownCleanup.get(k)
+    if (!value) return
+    try {
+      const raw=sessionStorage.getItem(k)
+      if (raw && (JSON.parse(raw) as PendingMutation).token===value.token) {
+        sessionStorage.removeItem(k)
+        if (sessionStorage.getItem(k)===raw) return
+      }
+      // Do not erase an unrelated token even if it now occupies the same key.
+      if(fallback.get(k)?.token===value.token)fallback.delete(k)
+      knownCleanup.delete(k);failedWrites.delete(k)
+    } catch { /* Keep conservative protection until storage is accessible. */ }
+  }
+  function beginDurable(k: string, intent: MutationIntent) {
+    const value = {...intent,token:crypto.randomUUID()},raw=JSON.stringify(value)
+    let wrote=false
+    try {
+      if(sessionStorage.getItem(k)!==null)return undefined
+      sessionStorage.setItem(k,raw);wrote=true
+      if(sessionStorage.getItem(k)===raw){
+        fallback.set(k,value);failedWrites.delete(k)
+        return value
+      }
+    } catch { /* A write is not admitted without a successful readback. */ }
+    if(wrote){
+      // No API call was made. The local marker is cleanup-only, not an
+      // unknown network result. Attempt token-matched removal immediately.
+      fallback.set(k,value);knownCleanup.set(k,value);clearKnown(k)
+    }
+    return undefined
+  }
+  function completeDurable(k:string,value:PendingMutation){
+    if(get(k)?.token!==value.token)return
+    knownCleanup.set(k,value);clearKnown(k)
+  }
+  function entries(owner: string, book: string, scopePrefix: string) {
+    const prefix = 'ylreader:unconfirmed-reader:'
+    const keys = new Set(fallback.keys())
+    try {
+      for (let i=0; i<sessionStorage.length; i++) {
+        const k=sessionStorage.key(i)
+        if (k?.startsWith(prefix)) keys.add(k)
+      }
+    } catch { /* Previously retained intents remain discoverable in memory. */ }
+    return [...keys].flatMap(k => {
+      try {
+        const parts: unknown = JSON.parse(k.slice(prefix.length))
+        if (!Array.isArray(parts) || parts.length!==3 || parts[0]!==owner ||
+            parts[1]!==book || typeof parts[2]!=='string' || !parts[2].startsWith(scopePrefix)) return []
+        clearKnown(k)
+        const intent=get(k)
+        return intent ? [{key:k,intent,cleanupOnly:knownCleanup.get(k)?.token===intent.token}] : []
+      } catch { return [] }
+    })
+  }
+  return {key,get,begin,complete,beginDurable,completeDurable,entries}
 }
 export function definiteMutationRejection(error: unknown) {
   return error instanceof ApiError && [400,401,403,404,409,422].includes(error.status) &&
