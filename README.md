@@ -2,9 +2,9 @@
 
 YLReader V2 是自托管的私人书房，支持本地 EPUB/TXT、受控在线书源搜索、多账号隔离、书架、阅读进度、书签和移动端阅读。服务由 Go App、Vue 3/TypeScript/PWA、PostgreSQL、Valkey 和两个无网络 Worker 组成。
 
-## v2.0.0-rc.12 · PWA 与书架体验、书源健康管理预发行
+## v2.0.0-rc.13 · 集中可靠性修复与跨版本阅读体验预发行
 
-[下载 RC.12 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.12)：`YLReader-v2.0.0-rc.12-linux-amd64-install.zip`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`ylreader-install.py`、`SHA256SUMS`。非 latest Pre-release，NOT_GA_READY。App/Worker 验收 OCI 直接晋升，PG 16.16 和 Valkey 8.1.13 固定，latest = v1.1.4，历史 RC.1–RC.11 不变。
+[下载 RC.13 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.13)：`YLReader-v2.0.0-rc.13-linux-amd64-install.zip`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`ylreader-install.py`、`SHA256SUMS`。非 latest Pre-release，NOT_GA_READY。App/Worker 验收 OCI 直接晋升，PG 16.16 和 Valkey 8.1.13 固定，latest = v1.1.4，历史 RC.1–RC.12 不变。
 
 ### 全新安装 · 中文极速向导
 
@@ -19,9 +19,9 @@ python3 -B ylreader-install.py
 
 默认 LAN HTTPS 和 App 专用出网，自动准备配置、私有 CA、无冲突网段；多地址/端口冲突需明确选择。最终输入 y/yes 开始，仅拉缺失固定镜像，取消不创建配置、不拉镜像或启动服务（保留已解包目录）。免 unzip；极速 LAN-only、双入口和高级自定义三个模式支持现有证书、独立公网 IPv4+端口转发及关闭出网，不自动修改路由器。客户端独立核对并手动信任 ca.pem，使用中文信息卡片的地址、admin 和私有终端初始密码查看命令登录。不要分享密码或关闭证书验证。
 
-**RC.8 / RC.9 / RC.10 / RC.11 → RC.12：支持符合全部既有门禁的同代免参原地升级与回退。** Compose 链、固定 PostgreSQL 16.16、Valkey 8.1.13 与数据库 Schema 逐字节一致。先完成并验证配对 Format 2 数据归档、独立书库副本，下载本版五件资产并独立核验摘要，再执行 `python3 -B ylreader-install.py --upgrade`；失败或需退回时使用升级工具显示的精确 `upgrade.py --rollback` 命令和原备份配置。回退只恢复 App/Worker 与配置，不回滚业务数据。公开包在线升级/回退、真实 LXC 原地升级/回退与现场恢复尚未运行；不兼容即拒绝。
+**RC.8 / RC.9 / RC.10 / RC.11 / RC.12 → RC.13：支持符合全部既有门禁的同代免参原地升级与回退。** Compose 链、固定 PostgreSQL 16.16、Valkey 8.1.13 与数据库 Schema 保持一致。先完成并验证配对 Format 2 数据归档、独立书库副本，下载本版五件资产并独立核验摘要，再执行 `python3 -B ylreader-install.py --upgrade`；失败或需退回时使用升级工具显示的精确 `upgrade.py --rollback` 命令和原备份配置。回退只恢复 App/Worker 与配置，不回滚业务数据。实际隔离环境 RC.12 与 RC.13 同卷版本切换通过；公开包在线升级/回退、真实 LXC 原地升级/回退与现场恢复尚未运行；不兼容即拒绝。
 
-**RC.7 / 更早版本 → RC.12：不得原地轻量升级。** RC.8 引入 65s `stop_grace_period`，与 RC.7 及以前不同代 Compose 合同不兼容；请用原版本匹配的备份工具、应用归档、独立书库副本和清单，在独立空目标按 BACKUP-RECOVERY.md 恢复并验证后切换，或全新安装。保留原实例、配置、卷和备份。
+**RC.7 / 更早版本 → RC.13：不得原地轻量升级。** RC.8 引入 65s `stop_grace_period`，与 RC.7 及以前不同代 Compose 合同不兼容；请用原版本匹配的备份工具、应用归档、独立书库副本和清单，在独立空目标按 BACKUP-RECOVERY.md 恢复并验证后切换，或全新安装。保留原实例、配置、卷和备份。
 
 同代兼容补丁仅在按 INSTALL.md 完成配对备份、独立核验新版本五件资产后执行：
 
@@ -31,7 +31,11 @@ python3 -B ylreader-install.py --upgrade
 
 无固定公网 IPv4 时可自行使用 Tailscale/WireGuard 私有组网，沿用既有 LAN HTTPS Origin 与匹配的可信 CA；软件不自动配置组网、防火墙或路由器，真实跨网接入未验证。
 
-RC.12：PR #69（UX-POLISH-SUITE-01）：PWA 夜间状态栏适配与 iOS 主屏图标（5 主题实时同步 theme-color，夜间 #1d2422，离开阅读器恢复 #fcfbf8；180×180 品牌 PNG apple-touch-icon.png 纳入 SW 预缓存）；全站 UI 风格统一（书源管理、设置、账号、会话、书源编辑、书籍管理与登录页统一 10px 圆角及 #f2f5f0 次按钮表面）；书架支持默认/最近阅读/最近更新/书名四种排序、按账号隔离置顶（左上徽章）、并发 2 可中止目录刷新及右上 +N 新章节角标，打开阅读自动消除；批量书源健康体检基于流式探测区分正常/无命中/失效，仅二次确认后按乐观锁禁用失效源，无命中不代表失效。 隔离真实 Chrome 159 及闭网冻结镜像 HTTPS 47/47 静态资源、180×180 图标与 SW 预缓存逐字节核验；真实 TLS API/PG/RFC 5737 合成三源 NDJSON probe/group/done 含命中、无命中、故意 HTTP503 失败，过期版本 PUT409 后仅失败源 PUT200 禁用，另两源保持启用；实际四类封面、810 章目录及冲突/导入回滚、Format 2 独立恢复书籍/封面/进度与书源禁用状态通过。61.30s 混合稳态 209 次 HTTP200（含19次搜索流），零非预期错误/重启/OOM，优雅排空0.33s。真实物理 iPhone/Mobile Safari、主屏 PWA 安装、真实公网书源体检、WAN、公开包在线升级/回退、LXC 新装/升级/回退及现场恢复仍为 NOT_RUN，不是 GA 或现场部署授权。 详见包内 INSTALL.md、RELEASE-NOTES.md。
+RC.13：集中修复书源解析、导入、阅读进度、缓存任务、备份恢复及安装维护的可靠性；改进跨标签页和跨版本阅读设置同步，保护未确认设置，避免旧版本自动覆盖云端；修复 PWA 升级和回退缓存，避免字号重复提交、书籍备用源绑定与异常网络下的重复操作；保留书架菜单、筛选、浮动加入提醒与沉浸阅读体验。 隔离真实 Chrome 与冻结镜像完成核心业务、跨版本设置保护及同卷升级/回退、PWA 正常关闭旧页后激活、真实键盘输入与异常网络下书源操作、阅读和书架体验、Format 2 恢复及恢复后加密 Header 实际业务使用的限定验收。在线公开安装器升级/回退、真实 LXC、现场恢复、真实公网书源/WAN、物理 iPhone/Mobile Safari 及 PWA 安装等仍有未验证边界。不属于 GA 或现场部署保证。 详见包内 INSTALL.md、RELEASE-NOTES.md。
+
+## 历史预发行版：v2.0.0-rc.12
+
+[下载 RC.12 安装资产](https://github.com/dgulan/YLReader/releases/tag/v2.0.0-rc.12)。原件不变，包含 PWA 与书架体验、书源健康管理。
 
 ## 历史预发行版：v2.0.0-rc.11
 
