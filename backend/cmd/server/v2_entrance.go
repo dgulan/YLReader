@@ -201,13 +201,19 @@ func v2HTTPServer(ep v2Endpoint, ctx context.Context, h http.Handler) *http.Serv
 // Bind both listeners before serving either. A failed optional bind never
 // leaves a half-configured service up. Shared dependencies close only once.
 func serveV2(ctx context.Context, main *http.Server, optional *http.Server) error {
+	return serveV2WithDrain(ctx, main, optional, func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), 30*time.Second)
+	})
+}
+
+func serveV2WithDrain(ctx context.Context, main *http.Server, optional *http.Server, drainContext func() (context.Context, context.CancelFunc)) error {
 	first, err := net.Listen("tcp4", main.Addr)
 	if err != nil {
 		return err
 	}
 	defer first.Close()
 	if optional == nil {
-		return serveUntilCanceledWith(ctx, main, func() error { return main.ServeTLS(first, "", "") })
+		return serveUntilCanceledWithDrain(ctx, main, func() error { return main.ServeTLS(first, "", "") }, drainContext)
 	}
 	second, err := net.Listen("tcp4", optional.Addr)
 	if err != nil {
@@ -218,10 +224,10 @@ func serveV2(ctx context.Context, main *http.Server, optional *http.Server) erro
 	defer cancel()
 	done := make(chan error, 2)
 	go func() {
-		done <- serveUntilCanceledWith(both, main, func() error { return main.ServeTLS(first, "", "") })
+		done <- serveUntilCanceledWithDrain(both, main, func() error { return main.ServeTLS(first, "", "") }, drainContext)
 	}()
 	go func() {
-		done <- serveUntilCanceledWith(both, optional, func() error { return optional.ServeTLS(second, "", "") })
+		done <- serveUntilCanceledWithDrain(both, optional, func() error { return optional.ServeTLS(second, "", "") }, drainContext)
 	}()
 	a := <-done
 	cancel()

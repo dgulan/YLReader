@@ -82,13 +82,35 @@ var (
 	makeUpPattern = regexp.MustCompile(dollarPattern.String() + "|" + getPattern.String() + "|" + tmplPattern.String())
 )
 
+func joinLinesBounded(list []string, maxBytes int) (string, error) {
+	if len(list) == 0 {
+		return "", nil
+	}
+	size := 0
+	for i, item := range list {
+		sep := 0
+		if i > 0 {
+			sep = 1
+		}
+		if len(item) > maxBytes-sep || size > maxBytes-len(item)-sep {
+			return "", sandbox.ErrSandboxOutputLimit
+		}
+		size += len(item) + sep
+	}
+	return strings.Join(list, "\n"), nil
+}
+
 // Eval 求值规则，返回字符串结果（列表用 "\n" 连接，对齐 Legado getString）。
 func (e *Engine) Eval(ctx context.Context, rule, source string) (string, error) {
 	list, err := e.EvalList(ctx, rule, source)
 	if err != nil {
 		return "", err
 	}
-	return html.UnescapeString(strings.Join(list, "\n")), nil
+	joined, err := joinLinesBounded(list, maxParsedOutputBytes)
+	if err != nil {
+		return "", err
+	}
+	return html.UnescapeString(joined), nil
 }
 
 // EvalWithTrace 同 Eval，但额外返回逐级 StepTrace。phase 为调试阶段
@@ -99,7 +121,11 @@ func (e *Engine) EvalWithTrace(ctx context.Context, phase, rule, source string, 
 	if err != nil {
 		return "", steps, err
 	}
-	return html.UnescapeString(strings.Join(list, "\n")), steps, nil
+	joined, err := joinLinesBounded(list, maxParsedOutputBytes)
+	if err != nil {
+		return "", steps, err
+	}
+	return html.UnescapeString(joined), steps, nil
 }
 
 // EvalList 求值规则，返回列表结果（对齐 Legado getStringList）。
@@ -168,13 +194,20 @@ func (e *Engine) evalList(ctx context.Context, rule, source string, rec *traceRe
 				modeInput := result
 				// Only a JS step consuming HTML chapter paragraphs gets the joined text.
 				if htmlContent && sr.mode == ModeJS && i > 0 && rules[i-1].mode == ModeDefault && len(result) > 1 {
-					modeInput = []string{joinContent(result)}
+					joined, joinErr := joinContentBounded(result, maxParsedOutputBytes)
+					if joinErr != nil {
+						evalErr = joinErr
+					} else {
+						modeInput = []string{joined}
+					}
 				}
 				var nodeResult *any
 				if i == 0 {
 					nodeResult = initialJSResult
 				}
-				next, evalErr = e.evalMode(ctx, sr.mode, body, modeInput, nodeResult, input)
+				if evalErr == nil {
+					next, evalErr = e.evalMode(ctx, sr.mode, body, modeInput, nodeResult, input)
+				}
 			}
 		} else if sr.mode == ModeRegex && sr.literal {
 			next = []string{""}

@@ -290,6 +290,12 @@ func (r *remoteExecutor) evaluate(parent context.Context, script string, vars ma
 			if err := validateWorkerValue(ctx, value, r.cfg.OutputLimit); err != nil {
 				return nil, err
 			}
+			if ctx.Err() != nil || deadline.Err() != nil {
+				return fail()
+			}
+			if until, timed := deadline.Deadline(); timed && !time.Now().Before(until) {
+				return fail()
+			}
 			return value, nil
 		}
 		text, ok := value.(string)
@@ -298,6 +304,12 @@ func (r *remoteExecutor) evaluate(parent context.Context, script string, vars ma
 		}
 		if len(text) > r.cfg.OutputLimit {
 			return nil, ErrSandboxOutputLimit
+		}
+		if ctx.Err() != nil || deadline.Err() != nil {
+			return fail()
+		}
+		if until, timed := deadline.Deadline(); timed && !time.Now().Before(until) {
+			return fail()
 		}
 		return text, nil
 	}

@@ -8,6 +8,8 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 	"golang.org/x/net/html"
+
+	"yreader/backend/internal/engine/sandbox"
 )
 
 // evalCSS 用 goquery 求值 CSS 规则（默认模式），支持 && / || / %% 组合与
@@ -20,19 +22,31 @@ func evalCSS(rule, content string) ([]string, error) {
 	}
 	rule = strings.TrimSpace(rule)
 	if rule == "" {
-		return []string{doc.Text()}, nil
+		text, err := boundedSelectionText(doc.Selection, maxParsedOutputBytes)
+		if err != nil {
+			return nil, err
+		}
+		return []string{text}, nil
 	}
 	segs, op, err := splitRule(rule, "&&", "||", "%%")
 	if err != nil {
 		return nil, err
 	}
 	var results [][]string
+	remaining := maxParsedOutputBytes
 	for _, seg := range segs {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
 			continue
 		}
-		temp := cssSegment(doc.Selection, seg)
+		budget := remaining
+		if op == "||" {
+			budget = maxParsedOutputBytes
+		}
+		temp, err := cssSegment(doc.Selection, seg, budget)
+		if err != nil {
+			return nil, err
+		}
 		// A text alternative succeeds as a group. Do not drop blank
 		// positions from a group that also has substantive text.
 		if op == "||" {
@@ -48,6 +62,14 @@ func evalCSS(rule, content string) ([]string, error) {
 			}
 		}
 		if len(temp) > 0 {
+			if op != "||" {
+				for _, item := range temp {
+					if len(item) > remaining {
+						return nil, sandbox.ErrSandboxOutputLimit
+					}
+					remaining -= len(item)
+				}
+			}
 			results = append(results, temp)
 			if op == "||" {
 				break
@@ -59,16 +81,16 @@ func evalCSS(rule, content string) ([]string, error) {
 
 // cssSegment 求值单个 CSS 段落：按 @ 链式选择器，末段为 getter。
 // 无 @ 时按 Legado 语义默认取文本。
-func cssSegment(root *goquery.Selection, seg string) []string {
+func cssSegment(root *goquery.Selection, seg string, maxBytes int) ([]string, error) {
 	getterAt := lastTopLevelAt(seg)
 	if getterAt < 0 {
-		return getResultLast(selectElements(root, strings.TrimSpace(seg)), "text")
+		return getResultLastBounded(selectElements(root, strings.TrimSpace(seg)), "text", maxBytes)
 	}
 	sel := root
 	for _, p := range splitSelectorChain(seg[:getterAt]) {
 		sel = selectElements(sel, p)
 	}
-	return getResultLast(sel, strings.TrimSpace(seg[getterAt+1:]))
+	return getResultLastBounded(sel, strings.TrimSpace(seg[getterAt+1:]), maxBytes)
 }
 
 var (
@@ -382,23 +404,110 @@ var (
 
 // getResultLast 按 getter 从选择集中提取文本（对齐 AnalyzeByJSoup.getResultLast）。
 func getResultLast(sel *goquery.Selection, getter string) []string {
+	out, _ := getResultLastBounded(sel, getter, -1)
+	return out
+}
+
+type boundedStringWriter struct {
+	b     strings.Builder
+	limit int
+}
+
+func (w *boundedStringWriter) Write(p []byte) (int, error) {
+	if w.limit >= 0 && len(p) > w.limit-w.b.Len() {
+		return 0, sandbox.ErrSandboxOutputLimit
+	}
+	return w.b.Write(p)
+}
+
+func boundedSelectionText(sel *goquery.Selection, limit int) (string, error) {
+	if sel == nil || len(sel.Nodes) == 0 {
+		return "", nil
+	}
+	var b strings.Builder
+	remaining := limit
+	for _, node := range sel.Nodes {
+		if err := appendBoundedNodeText(&b, node, &remaining); err != nil {
+			return "", err
+		}
+	}
+	return b.String(), nil
+}
+
+func boundedNodeText(node *html.Node, limit int) (string, error) {
+	if child := node.FirstChild; node.Type == html.ElementNode &&
+		child != nil && child.Type == html.TextNode && child.NextSibling == nil && child.FirstChild == nil {
+		if limit >= 0 && len(child.Data) > limit {
+			return "", sandbox.ErrSandboxOutputLimit
+		}
+		return child.Data, nil
+	}
+	var b strings.Builder
+	remaining := limit
+	if err := appendBoundedNodeText(&b, node, &remaining); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func appendBoundedNodeText(b *strings.Builder, root *html.Node, remaining *int) error {
+	if root == nil {
+		return nil
+	}
+	if root.Type == html.TextNode {
+		if *remaining >= 0 {
+			if len(root.Data) > *remaining {
+				return sandbox.ErrSandboxOutputLimit
+			}
+			*remaining -= len(root.Data)
+		}
+		b.WriteString(root.Data)
+		return nil
+	}
+	for child := root.FirstChild; child != nil; child = child.NextSibling {
+		if err := appendBoundedNodeText(b, child, remaining); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func boundedOuterHTML(node *html.Node, limit int) (string, error) {
+	w := boundedStringWriter{limit: limit}
+	if err := html.Render(&w, node); err != nil {
+		return "", err
+	}
+	return w.b.String(), nil
+}
+
+func getResultLastBounded(sel *goquery.Selection, getter string, maxBytes int) ([]string, error) {
+	remaining := maxBytes
+	charge := func(n int) error {
+		if remaining < 0 {
+			return nil
+		}
+		if n > remaining {
+			return sandbox.ErrSandboxOutputLimit
+		}
+		remaining -= n
+		return nil
+	}
 	switch getter {
 	case "text":
 		var out []string
-		for i, node := range sel.Nodes {
-			var text string
-			if child := node.FirstChild; node.Type == html.ElementNode &&
-				child != nil && child.Type == html.TextNode && child.NextSibling == nil && child.FirstChild == nil {
-				text = child.Data
-			} else {
-				one := goquery.Selection{Nodes: sel.Nodes[i : i+1]}
-				text = one.Text()
+		for _, node := range sel.Nodes {
+			text, err := boundedNodeText(node, remaining)
+			if err != nil {
+				return nil, err
 			}
 			if text != "" {
+				if err := charge(len(text)); err != nil {
+					return nil, err
+				}
 				out = append(out, text)
 			}
 		}
-		return out
+		return out, nil
 	case "textNodes":
 		var out []string
 		for _, parent := range sel.Nodes {
@@ -413,59 +522,116 @@ func getResultLast(sel *goquery.Selection, getter string) []string {
 					continue
 				}
 				if first == "" {
+					if remaining >= 0 && len(text) > remaining {
+						return nil, sandbox.ErrSandboxOutputLimit
+					}
 					first = text
 					continue
 				}
 				if b.Len() == 0 {
 					b.WriteString(first)
 				}
+				if remaining >= 0 && b.Len()+1+len(text) > remaining {
+					return nil, sandbox.ErrSandboxOutputLimit
+				}
 				b.WriteByte('\n')
 				b.WriteString(text)
 			}
 			if b.Len() > 0 {
-				out = append(out, b.String())
+				s := b.String()
+				if err := charge(len(s)); err != nil {
+					return nil, err
+				}
+				out = append(out, s)
 			} else if first != "" {
+				if err := charge(len(first)); err != nil {
+					return nil, err
+				}
 				out = append(out, first)
 			}
 		}
-		return out
+		return out, nil
 	case "ownText":
 		var out []string
 		for _, parent := range sel.Nodes {
-			if text := ownText(parent); text != "" {
+			text, err := boundedOwnText(parent, remaining)
+			if err != nil {
+				return nil, err
+			}
+			if text != "" {
+				if err := charge(len(text)); err != nil {
+					return nil, err
+				}
 				out = append(out, text)
 			}
 		}
-		return out
+		return out, nil
 	case "html":
 		sel = sel.Clone()
 		sel.Find("script, style").Remove()
 		var out []string
-		sel.Each(func(_ int, s *goquery.Selection) {
-			if h, err := goquery.OuterHtml(s); err == nil && h != "" {
+		for _, node := range sel.Nodes {
+			h, err := boundedOuterHTML(node, remaining)
+			if err != nil {
+				if err == sandbox.ErrSandboxOutputLimit {
+					return nil, err
+				}
+				continue
+			}
+			if h != "" {
+				if err := charge(len(h)); err != nil {
+					return nil, err
+				}
 				out = append(out, h)
 			}
-		})
-		return out
+		}
+		return out, nil
 	case "all":
 		var out []string
-		sel.Each(func(_ int, s *goquery.Selection) {
-			if h, err := goquery.OuterHtml(s); err == nil && h != "" {
+		for _, node := range sel.Nodes {
+			h, err := boundedOuterHTML(node, remaining)
+			if err != nil {
+				if err == sandbox.ErrSandboxOutputLimit {
+					return nil, err
+				}
+				continue
+			}
+			if h != "" {
+				if err := charge(len(h)); err != nil {
+					return nil, err
+				}
 				out = append(out, h)
 			}
-		})
-		return out
+		}
+		return out, nil
 	default:
 		var out []string
 		seen := map[string]bool{}
-		sel.Each(func(_ int, s *goquery.Selection) {
+		for i := range sel.Nodes {
+			s := &goquery.Selection{Nodes: sel.Nodes[i : i+1]}
 			if v, ok := cssHTMLAttribute(s, getter); ok && v != "" && !seen[v] {
+				if err := charge(len(v)); err != nil {
+					return nil, err
+				}
 				seen[v] = true
 				out = append(out, v)
 			}
-		})
-		return out
+		}
+		return out, nil
 	}
+}
+
+func boundedOwnText(parent *html.Node, limit int) (string, error) {
+	var b strings.Builder
+	for child := parent.FirstChild; child != nil; child = child.NextSibling {
+		if child.Type == html.TextNode {
+			if limit >= 0 && len(child.Data) > limit-b.Len() {
+				return "", sandbox.ErrSandboxOutputLimit
+			}
+			b.WriteString(child.Data)
+		}
+	}
+	return strings.TrimSpace(b.String()), nil
 }
 
 // CSS field getters honor the same HTML case rules as direct node attributes.

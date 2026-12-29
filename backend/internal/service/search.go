@@ -81,9 +81,16 @@ type SearchService struct {
 	sb          *sandbox.Sandbox
 	health      *SourceHealthService
 	logger      *slog.Logger
-	admission   searchAdmission
-	diagnostics bool
-	traceKey    uuid.UUID
+	admission     searchAdmission
+	diagnostics   bool
+	traceKey      uuid.UUID
+	onSearchCover func(userID, sourceID uuid.UUID, coverURL string)
+}
+
+// WithCoverRegistrar 注入搜索结果封面登记回调，用于绑定受信任的快速封面代理目标。
+func (s *SearchService) WithCoverRegistrar(fn func(userID, sourceID uuid.UUID, coverURL string)) *SearchService {
+	s.onSearchCover = fn
+	return s
 }
 
 // NewSearchService 构造搜索服务。
@@ -292,6 +299,13 @@ func (s *SearchService) searchPreparedSources(ctx context.Context, userID uuid.U
 		})
 		if len(items) > pageSize {
 			items = items[:pageSize]
+		}
+		if s.onSearchCover != nil {
+			for _, item := range items {
+				if item.CoverURL != "" {
+					s.onSearchCover(userID, src.ID, item.CoverURL)
+				}
+			}
 		}
 		res.group = GroupResult{SourceID: src.ID, SourceName: src.BookSourceName, SourceURL: src.BookSourceURL, ElapsedMs: int(time.Since(start).Milliseconds()), Items: items}
 		res.weight = src.Weight
@@ -776,7 +790,8 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 	if err != nil {
 		return nil, err
 	}
-	items := make([]BookItem, 0, len(nodes))
+	capHint := min(len(nodes), 256)
+	items := make([]BookItem, 0, capHint)
 	// Identical repeated result cards should not occupy a second page slot.
 	// Keep authors/editions with distinct metadata, even at the same URL.
 	type resultIdentity struct {
@@ -784,7 +799,7 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 		wordCount    int
 		hasWordCount bool
 	}
-	seen := make(map[resultIdentity]struct{}, len(nodes))
+	seen := make(map[resultIdentity]struct{}, capHint)
 	for _, node := range nodes {
 		if err := ctx.Err(); err != nil {
 			return nil, err

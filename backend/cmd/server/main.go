@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -374,10 +375,36 @@ func runVariant(v2 bool) error {
 		})
 	wp.SetExecuteFunc(jobSvc.ExecuteJob)
 	wp.Start(ctx)
+	stopAccepting := context.AfterFunc(shutdownCtx, wp.StopAccepting)
+	defer stopAccepting()
+	var (
+		wpShutdownOnce sync.Once
+		wpShutdownDone = make(chan struct{})
+	)
+	shutdownWorkers := func(drainCtx context.Context) {
+		wpShutdownOnce.Do(func() {
+			defer close(wpShutdownDone)
+			wp.Shutdown(drainCtx)
+		})
+		<-wpShutdownDone
+	}
+	var (
+		drainMu       sync.Mutex
+		drainDeadline time.Time
+	)
+	sharedDrainContext := func() (context.Context, context.CancelFunc) {
+		drainMu.Lock()
+		if drainDeadline.IsZero() {
+			drainDeadline = time.Now().Add(30 * time.Second)
+		}
+		dl := drainDeadline
+		drainMu.Unlock()
+		return context.WithDeadline(context.Background(), dl)
+	}
 	defer func() {
-		shutdownTimeout, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		shutdownTimeout, cancel := sharedDrainContext()
 		defer cancel()
-		wp.Shutdown(shutdownTimeout)
+		shutdownWorkers(shutdownTimeout)
 	}()
 
 	bookSvc := service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb).WithImportedCovers(v2).WithJobNotifier(wp.Notify)
@@ -388,7 +415,7 @@ func runVariant(v2 bool) error {
 		Auth:               authSvc,
 		Sources:            service.NewSourceService(pool).WithFetcher(sourceImportFetcher),
 		Debug:              service.NewDebugService(pool, ft, sb),
-		Search:             service.NewSearchService(pool, ft, sb).WithLogger(log).WithSearchDiagnostics(os.Getenv("YLREADER_SEARCH_DIAGNOSTICS") == "1"),
+		Search:             service.NewSearchService(pool, ft, sb).WithLogger(log).WithSearchDiagnostics(os.Getenv("YLREADER_SEARCH_DIAGNOSTICS") == "1").WithCoverRegistrar(bookSvc.AllowSearchCover),
 		Books:              bookSvc,
 		Progress:           service.NewProgressService(pool),
 		Mapping:            service.NewMappingService(pool),
@@ -459,9 +486,18 @@ func runVariant(v2 bool) error {
 
 	srvCtx, srvCancel := context.WithCancel(shutdownCtx)
 	defer srvCancel()
+	startWorkerDrain := context.AfterFunc(srvCtx, func() {
+		wp.StopAccepting()
+		go func() {
+			drainCtx, cancel := sharedDrainContext()
+			defer cancel()
+			shutdownWorkers(drainCtx)
+		}()
+	})
+	defer startWorkerDrain()
 	opsErrCh := make(chan error, 1)
 	go func() {
-		err := serveUntilCanceled(srvCtx, opsSrv)
+		err := serveUntilCanceledWithDrain(srvCtx, opsSrv, opsSrv.ListenAndServe, sharedDrainContext)
 		if err != nil {
 			srvCancel()
 		}
@@ -475,9 +511,9 @@ func runVariant(v2 bool) error {
 		if endpoints.public != nil {
 			go endpoints.public.cert.watch(srvCtx, log, "public")
 		}
-		mainErr = serveV2(srvCtx, httpSrv, publicHTTP)
+		mainErr = serveV2WithDrain(srvCtx, httpSrv, publicHTTP, sharedDrainContext)
 	} else {
-		mainErr = serveUntilCanceled(srvCtx, httpSrv)
+		mainErr = serveUntilCanceledWithDrain(srvCtx, httpSrv, httpSrv.ListenAndServe, sharedDrainContext)
 	}
 	srvCancel()
 	opsErr := <-opsErrCh
@@ -501,6 +537,12 @@ func serveUntilCanceled(ctx context.Context, srv *http.Server) error {
 }
 
 func serveUntilCanceledWith(ctx context.Context, srv *http.Server, serve func() error) error {
+	return serveUntilCanceledWithDrain(ctx, srv, serve, func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), 30*time.Second)
+	})
+}
+
+func serveUntilCanceledWithDrain(ctx context.Context, srv *http.Server, serve func() error, drainContext func() (context.Context, context.CancelFunc)) error {
 	done := make(chan error, 1)
 	go func() { done <- serve() }()
 	select {
@@ -510,7 +552,7 @@ func serveUntilCanceledWith(ctx context.Context, srv *http.Server, serve func() 
 		}
 		return err
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		shutdownCtx, cancel := drainContext()
 		defer cancel()
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			_ = srv.Close()

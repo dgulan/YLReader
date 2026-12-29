@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,9 +48,75 @@ type BookService struct {
 	log         *slog.Logger
 	ft          Fetcher
 	sb          *sandbox.Sandbox
-	localCovers bool
-	coverCache  *coverCache
-	notifyJobs  func()
+	localCovers       bool
+	coverCache        *coverCache
+	notifyJobs        func()
+	searchCoversMu    sync.Mutex
+	searchCoverAllow  map[searchCoverPermitKey]time.Time
+}
+
+type searchCoverPermitKey struct {
+	userID   uuid.UUID
+	sourceID uuid.UUID
+	target   string
+}
+
+const (
+	searchCoverPermitTTL  = 30 * time.Minute
+	maxSearchCoverPermits = 4096
+)
+
+// AllowSearchCover records a server-observed search result cover target so
+// FetchSearchCover can safely route only verified search covers through the
+// fast cover pacing bucket.
+func (s *BookService) AllowSearchCover(userID, sourceID uuid.UUID, targetURL string) {
+	targetURL = strings.TrimSpace(targetURL)
+	if userID == uuid.Nil || sourceID == uuid.Nil || targetURL == "" {
+		return
+	}
+	now := time.Now()
+	key := searchCoverPermitKey{userID: userID, sourceID: sourceID, target: targetURL}
+	s.searchCoversMu.Lock()
+	defer s.searchCoversMu.Unlock()
+	if s.searchCoverAllow == nil {
+		s.searchCoverAllow = make(map[searchCoverPermitKey]time.Time)
+	}
+	if _, exists := s.searchCoverAllow[key]; !exists && len(s.searchCoverAllow) >= maxSearchCoverPermits {
+		for k, exp := range s.searchCoverAllow {
+			if !exp.After(now) {
+				delete(s.searchCoverAllow, k)
+			}
+		}
+		if len(s.searchCoverAllow) >= maxSearchCoverPermits {
+			var oldestKey searchCoverPermitKey
+			var oldestExp time.Time
+			for k, exp := range s.searchCoverAllow {
+				if oldestExp.IsZero() || exp.Before(oldestExp) {
+					oldestKey, oldestExp = k, exp
+				}
+			}
+			delete(s.searchCoverAllow, oldestKey)
+		}
+	}
+	s.searchCoverAllow[key] = now.Add(searchCoverPermitTTL)
+}
+
+func (s *BookService) isAllowedFastSearchCover(userID, sourceID uuid.UUID, targetURL string) bool {
+	s.searchCoversMu.Lock()
+	defer s.searchCoversMu.Unlock()
+	if len(s.searchCoverAllow) == 0 {
+		return false
+	}
+	key := searchCoverPermitKey{userID: userID, sourceID: sourceID, target: targetURL}
+	exp, ok := s.searchCoverAllow[key]
+	if !ok {
+		return false
+	}
+	if !exp.After(time.Now()) {
+		delete(s.searchCoverAllow, key)
+		return false
+	}
+	return true
 }
 
 // NewBookService 构造书架服务；storage 为 nil 时删除本地书不会清理文件。
@@ -731,8 +798,12 @@ func (s *BookService) FetchSearchCover(ctx context.Context, userID, sourceID uui
 		return nil, "", repository.ErrNotFound
 	}
 	headers := coverProxyHeaders(origin, base, target)
+	fastBucket := s.isAllowedFastSearchCover(userID, sourceID, target)
 	fetch := func(work context.Context) ([]byte, string, error) {
-		return s.fetchRemoteCover(fetcher.WithCoverImageRequest(work), target, headers)
+		if fastBucket {
+			return s.fetchRemoteCover(fetcher.WithCoverImageRequest(work), target, headers)
+		}
+		return s.fetchRemoteCover(sourceFetchContext(work, src), target, headers)
 	}
 	if s.coverCache == nil {
 		work, cancel := context.WithTimeout(ctx, 8*time.Second)
