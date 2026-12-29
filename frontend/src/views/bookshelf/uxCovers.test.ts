@@ -215,11 +215,15 @@ it('preserves the already decoded remounted cover when its visibility callback a
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
 
-it('revokes the old cover on a newer book revision even when the URL stays the same', async () => {
+it('keeps online cover cached across chapter-update revisions and revokes old blob when local cover revision or cover URL changes', async () => {
   vi.stubGlobal('IntersectionObserver',undefined)
   setSession({user:{id:'rev-owner',username:'rev-owner',role:'user',created_at:''}})
-  const page=(version:number):Model<'BookPage'> => ({items:[{id:'rev-book',version,name:'Revision sample',book_type:'online',cover_url:'https://covers.fixture.invalid/same.jpg',total_chapters:1}],total:1,page:1,page_size:20} as Model<'BookPage'>)
-  vi.spyOn(api,'books').mockResolvedValueOnce(page(1)).mockResolvedValueOnce(page(2)).mockResolvedValue(page(2))
+  const page=(version:number, url='https://covers.fixture.invalid/same.jpg'):Model<'BookPage'> => ({items:[{id:'rev-book',version,name:'Revision sample',book_type:'online',cover_url:url,total_chapters:version}],total:1,page:1,page_size:20} as Model<'BookPage'>)
+  vi.spyOn(api,'books')
+    .mockResolvedValueOnce(page(1))
+    .mockResolvedValueOnce(page(2))
+    .mockResolvedValueOnce(page(3, 'https://covers.fixture.invalid/updated.jpg'))
+    .mockResolvedValue(page(3, 'https://covers.fixture.invalid/updated.jpg'))
   const RealURL=URL
   const revoke=vi.fn(); let seq=0
   vi.stubGlobal('URL',class extends RealURL {
@@ -232,6 +236,13 @@ it('revokes the old cover on a newer book revision even when the URL stays the s
   await mount()
   await vi.waitFor(()=>expect(img()).toBe('blob:revision-1'))
   app!.unmount(); app=undefined; host.remove()
+  // Chapter update bumps book.version with the same cover_url: reuse warm Blob with zero refetch/flicker.
+  await mount()
+  await vi.waitFor(()=>expect(img()).toBe('blob:revision-1'))
+  expect(revoke).not.toHaveBeenCalled()
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  app!.unmount(); app=undefined; host.remove()
+  // Cover URL change revokes the prior Blob and fetches the replacement.
   await mount()
   await vi.waitFor(()=>expect(img()).toBe('blob:revision-2'))
   expect(revoke).toHaveBeenCalledWith('blob:revision-1')

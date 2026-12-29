@@ -15,6 +15,7 @@ import {
 } from './coverCache'
 
 const props = defineProps<{ title: string; bookId?: string; sourceId?: string | null; revision?: number; shelfOwner?: string; url?: string | null; base?: string | null; local?: boolean }>()
+const emit = defineEmits<{ failed: [] }>()
 const host = ref<HTMLElement>(), visible = ref(false), src = ref('')
 const imageReady = ref(false)
 watch(src, () => { imageReady.value = false }, { flush: 'sync' })
@@ -79,13 +80,15 @@ function onImageLoad(event: Event) {
 function onImageError(event: Event) {
   if ((event.currentTarget as HTMLImageElement).getAttribute('src') !== src.value) return
   src.value = ''
+  if (!props.bookId && props.sourceId) emit('failed')
 }
 watch(() => [visible.value, props.bookId, props.sourceId, props.url, owner.value, props.base, props.shelfOwner, props.local, generation.value, props.revision] as const, async ([shown, id, sourceId, raw, user, base, shelfOwner, local, startGeneration, revision], _, cleanup) => {
   const coverKey = raw || (local && id ? 'local:imported-cover' : '')
   const context = coverBase(coverKey, base)
   const searchBase = base ?? ''
+  const effectiveRevision = coverKey === 'local:imported-cover' ? revision : undefined
   const identity = id && user && coverKey && (shelfOwner === undefined || shelfOwner === user)
-    ? JSON.stringify([user, startGeneration, id, coverKey, context, revision])
+    ? JSON.stringify([user, startGeneration, id, coverKey, context, effectiveRevision])
     : !id && sourceId && user && raw
       ? JSON.stringify(['search', user, startGeneration, sourceId, raw, searchBase])
       : ''
@@ -95,14 +98,14 @@ watch(() => [visible.value, props.bookId, props.sourceId, props.url, owner.value
     return
   }
   if (id && user) {
-    invalidateBookCover(user, id, coverKey || undefined, context, revision)
-    const cached = coverKey ? cachedBookCover(user, id, coverKey, context, revision) : undefined
+    invalidateBookCover(user, id, coverKey || undefined, context, effectiveRevision)
+    const cached = coverKey ? cachedBookCover(user, id, coverKey, context, effectiveRevision) : undefined
     // A remounted card can already have this decoded Blob when the observer
     // fires. Do not clear and reassign the same src in one Vue render batch:
     // the DOM image survives, but no new load event would restore imageReady.
     if ((cached || shown) && coverKey && !release) {
       retainedKey = identity
-      release = retainBookCover(user, id, coverKey, context, revision)
+      release = retainBookCover(user, id, coverKey, context, effectiveRevision)
     }
     if (cached) { src.value = cached; return }
   } else if (!id && sourceId && user && raw) {
@@ -121,13 +124,16 @@ watch(() => [visible.value, props.bookId, props.sourceId, props.url, owner.value
   cleanup(() => { current = false })
   try {
     const url = id
-      ? await loadBookCover(user, id, coverKey, context, foreground, revision)
+      ? await loadBookCover(user, id, coverKey, context, foreground, effectiveRevision)
       : await loadSearchCover(user, sourceId!, raw!, searchBase, foreground)
     if (!current || getSession()?.user.id !== user || getSessionGeneration()!==startGeneration) return
     src.value = url
   } catch {
     // Proxied covers fail closed to the generated cover placeholder without
     // leaking upstream errors or falling back to blocked mixed-content fetches.
+    if (current && !id && sourceId && getSession()?.user.id === user && getSessionGeneration() === startGeneration) {
+      emit('failed')
+    }
   }
 }, { immediate: true, flush: 'sync' })
 </script>

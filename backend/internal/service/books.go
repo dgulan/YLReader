@@ -656,17 +656,14 @@ func (s *BookService) FetchCover(ctx context.Context, userID, bookID uuid.UUID) 
 	headers := coverProxyHeaders(origin, base, target)
 
 	fetch := func(work context.Context) ([]byte, string, error) {
-		if src != nil {
-			work = sourceFetchContext(work, src)
-		}
-		return s.fetchRemoteCover(work, target, headers)
+		return s.fetchRemoteCover(fetcher.WithCoverImageRequest(work), target, headers)
 	}
 	if s.coverCache == nil || (src != nil && !src.Enabled) {
 		work, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		return fetch(work)
 	}
-	fields := []string{"cover-jpeg-png-v1", strconv.FormatInt(b.Version, 10), target, base, origin,
+	fields := []string{"cover-jpeg-png-v1", target, base, origin,
 		headers.Get("Referer"), headers.Get("User-Agent"), headers.Get("Accept")}
 	if src != nil {
 		fields = append(fields, src.ID.String(), strconv.FormatInt(src.Version, 10), string(src.Header), derefString(src.ConcurrentRate))
@@ -674,7 +671,7 @@ func (s *BookService) FetchCover(ctx context.Context, userID, bookID uuid.UUID) 
 	key := coverCacheKey(userID, bookID, fields)
 	stillCurrent := func(work context.Context) bool {
 		current, e := s.books.Get(work, s.pool, userID, bookID)
-		if e != nil || current.Version != b.Version {
+		if e != nil {
 			return false
 		}
 		u, o, ba, cs, e := s.coverTarget(work, userID, current)
@@ -735,10 +732,10 @@ func (s *BookService) FetchSearchCover(ctx context.Context, userID, sourceID uui
 	}
 	headers := coverProxyHeaders(origin, base, target)
 	fetch := func(work context.Context) ([]byte, string, error) {
-		return s.fetchRemoteCover(sourceFetchContext(work, src), target, headers)
+		return s.fetchRemoteCover(fetcher.WithCoverImageRequest(work), target, headers)
 	}
 	if s.coverCache == nil {
-		work, cancel := context.WithTimeout(ctx, 10*time.Second)
+		work, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		return fetch(work)
 	}
