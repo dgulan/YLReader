@@ -539,6 +539,8 @@ async function importFiles(files: File[], initialFailures: string[] = []) {
   }
 }
 let searchController: AbortController | undefined
+const searchOwner = ref<string | undefined>(undefined)
+const searchGeneration = ref<number | undefined>(undefined)
 function cancelSearch() {
   searchController?.abort()
   searchController = undefined
@@ -550,6 +552,7 @@ function stopSearch() {
 }
 function resetSearchResults() {
   cancelSearch()
+  searchOwner.value = undefined; searchGeneration.value = undefined
   searchState.value = 'idle'; search.value = undefined; partialGroups.value = []
   searched.value = undefined; searchProblem.value = ''
   selectedVariants.value = {}; failedSearchCovers.value = new Set(); resultSource.value = ''; resultSort.value = 'relevance'; onlyMulti.value = false; activeSearchKeyword.value = ''; activeSearchScopeLabel.value = ''
@@ -577,6 +580,8 @@ async function findBooks() {
   syncHistoryOwner()
   if (historyOwner.value) searchHistory.value = history.remember(historyOwner.value, term)
   const session = getSessionGeneration()
+  searchOwner.value = getSession()?.user.id
+  searchGeneration.value = session
   const controller = new AbortController()
   searchController = controller
   searching.value = true; searchState.value = 'running'; error.value = ''; dismissNotice()
@@ -793,7 +798,7 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
       <p v-if="allResults.length && !results.length && (onlyMulti || resultSource)" role="status">当前筛选条件下没有匹配结果，可放宽来源或取消仅看多源。</p>
       <section v-if="results.length" class="search-group" aria-label="搜书结果">
         <article v-for="result in results" :key="result.key" class="search-result">
-          <BookCover class="search-cover" :title="result.current.book.name" :source-id="result.cover.sourceId" :base="result.cover.base" :url="result.cover.url" @failed="markSearchCoverFailed(result.cover)" />
+          <BookCover class="search-cover" :title="result.current.book.name" :source-id="result.cover.sourceId" :shelf-owner="searchOwner" :search-generation="searchGeneration" :base="result.cover.base" :url="result.cover.url" @failed="markSearchCoverFailed(result.cover)" />
           <div class="search-copy">
             <div class="search-title-row">
               <h3>{{ result.current.book.name }}</h3>

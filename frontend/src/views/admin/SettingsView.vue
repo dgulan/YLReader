@@ -2,6 +2,7 @@
 import 'element-plus/dist/index.css'
 import { computed, onMounted } from 'vue'
 import { ElAlert, ElButton, ElForm, ElFormItem, ElInputNumber, ElMessageBox } from 'element-plus'
+import { getSession, getSessionGeneration } from '@/api/client'
 import { useReaderDeviceAppearance } from '@/stores/readerDeviceAppearance'
 import ReaderFontPicker from '@/views/reader/ReaderFontPicker.vue'
 import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
@@ -57,12 +58,16 @@ function formatTime(raw?: string | null) {
 }
 onMounted(() => { void account.load() })
 async function reset() {
+  const startOwner = getSession()?.user.id
+  const startGen = getSessionGeneration()
+  if (!startOwner) return
   try {
     await ElMessageBox.confirm('恢复默认主题和字号？其他设置保持原样。', '恢复阅读默认设置', {
       confirmButtonText: '恢复默认',
       cancelButtonText: '取消',
       type: 'warning',
     })
+    if (getSession()?.user.id !== startOwner || getSessionGeneration() !== startGen) return
     config.restoreDefaults()
   } catch { /* Canceled. */ }
 }

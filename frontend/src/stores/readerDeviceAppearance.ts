@@ -1,7 +1,7 @@
 import Dexie, { type Table } from 'dexie'
 import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import { getSession, getSessionGeneration, sessionEvents } from '@/api/client'
-import { withDeadline } from '@/api/deadline'
+import { throwIfAborted, withDeadline } from '@/api/deadline'
 
 export const DEVICE_FONT_LIMIT = 50 * 1024 * 1024
 const LEGACY_LIMIT = 2 * 1024 * 1024
@@ -53,7 +53,7 @@ function clearLegacy(owner: string) {
 
 async function writeSlot(slot: Slot, signal: AbortSignal) {
   await fonts.transaction('rw', slots, async tx => {
-    signal.throwIfAborted()
+    throwIfAborted(signal)
     const abort = () => { try { tx.abort() } catch { /* Transaction already ended. */ } }
     signal.addEventListener('abort', abort, { once: true })
     tx.on('complete', () => signal.removeEventListener('abort', abort))

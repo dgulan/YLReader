@@ -1,4 +1,4 @@
-import { anySignal, RequestDeadlineError, withDeadline } from '@/api/deadline'
+import { anySignal, RequestDeadlineError, throwIfAborted, withDeadline } from '@/api/deadline'
 import { ApiError, getSession, getSessionGeneration, requestBookCover, requestSearchCover, sessionEvents } from '@/api/client'
 
 type Entry = { owner: string; raw: string; base: string; revision?: number; controller: AbortController; refs: number; bytes?: number; url?: string; pending?: Promise<string>; failed?: { until: number; cause: unknown }; queued?: QueueItem }
@@ -205,7 +205,7 @@ function coverEntry(owner: string, id: string, raw: string, base: string, revisi
 
 // A mounted card reserves the exact entry before any asynchronous load. A
 // release from an old session/revision cannot unpin its replacement.
-export function retainBookCover(owner: string, id: string, raw: string, base = '', revision?: number): () => void {
+export function retainBookCover(owner: string, id: string, raw: string, base = '', revision?: number, cancelPendingOnUnpin = false): () => void {
   if (getSession()?.user.id !== owner) return () => {}
   const slot = key(owner, id), entry = coverEntry(owner, id, raw, base, revision)
   entry.refs++
@@ -215,15 +215,18 @@ export function retainBookCover(owner: string, id: string, raw: string, base = '
     retained = false
     entry.refs--
     if (covers.get(slot) !== entry) return
-    if (!entry.refs && !entry.pending && !entry.url && (!entry.failed || entry.failed.until <= Date.now())) releaseCover(slot, entry)
-    else prune()
+    if (!entry.refs && !entry.url && (cancelPendingOnUnpin || !entry.pending) && (!entry.failed || entry.failed.until <= Date.now())) {
+      releaseCover(slot, entry)
+    } else {
+      prune()
+    }
   }
 }
 
 async function boundedFetch(signal: AbortSignal, run: (combined: AbortSignal) => Promise<Blob>, timeoutMs = 12_000) {
   return withDeadline(async deadline => {
     const combined = anySignal([signal, deadline])
-    combined.throwIfAborted()
+    throwIfAborted(combined)
     let abort!: () => void
     const cancelled = new Promise<never>((_, reject) => {
       abort = () => reject(combined.reason)
@@ -261,10 +264,10 @@ function loadCoverEntry(
   entry.failed = undefined
   const signal = entry.controller.signal
   const work = async () => {
-    signal.throwIfAborted()
+    throwIfAborted(signal)
     if (getSession()?.user.id !== owner) throw new Error('Cover owner changed')
     const blob = await boundedFetch(signal, run, options.timeoutMs)
-    signal.throwIfAborted()
+    throwIfAborted(signal)
     if (getSession()?.user.id !== owner || covers.get(slot) !== entry) throw new Error('Cover owner changed')
     entry.url = URL.createObjectURL(blob)
     entry.bytes = blob.size
@@ -303,7 +306,7 @@ export function cachedSearchCover(owner: string, sourceId: string, raw: string, 
 }
 
 export function retainSearchCover(owner: string, sourceId: string, raw: string, base = ''): () => void {
-  return retainBookCover(owner, searchSlotId(sourceId, raw, base), raw, base)
+  return retainBookCover(owner, searchSlotId(sourceId, raw, base), raw, base, undefined, true)
 }
 
 export function prioritizeSearchCover(owner: string, sourceId: string, raw: string, base = '') {

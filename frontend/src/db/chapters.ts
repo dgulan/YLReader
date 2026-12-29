@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie'
 import { getSessionGeneration, type Model } from '@/api/client'
+import { throwIfAborted } from '@/api/deadline'
 import { defaultPreferences, parsePreferences, type ReaderPreferences, type PreferencePatch } from '@/stores/readerPreferences'
 export interface PreferenceFlight { fields: PreferencePatch; writers: Partial<Record<keyof PreferencePatch,string>>; expiresAt: number; seenRisk?: Partial<Record<keyof PreferencePatch, string>> }
 export interface CachedPreferences { protectionRevision?: string; unresolved?: Partial<Record<keyof PreferencePatch,string>>; overlapRisk?: Partial<Record<keyof PreferencePatch,{writer:string;token:string}>>; inFlight?: Record<string,PreferenceFlight>; confirmed?: string; confirmedIntent?: PreferencePatch; confirmedWriters?: Partial<Record<keyof PreferencePatch,string>>; confirmedUserIntent?: PreferencePatch; owner: string; values: ReaderPreferences; pending: PreferencePatch; pendingWriters?: Partial<Record<keyof PreferencePatch,string>> }
@@ -207,7 +208,7 @@ export function readingCacheValidity(owner: string, bookId: string, signal: Abor
   const ownerClear = ownerClears.get(owner)
   const bookClear = bookClears.get(owner)?.get(bookId)
   return () => {
-    signal.throwIfAborted()
+    throwIfAborted(signal)
     if (session !== getSessionGeneration() || ownerClear !== ownerClears.get(owner) ||
         bookClear !== bookClears.get(owner)?.get(bookId)) {
       throw new DOMException('Aborted', 'AbortError')
@@ -269,7 +270,15 @@ export async function clearBookCache(owner: string, bookId: string, options: { d
   await db.transaction('rw', options.deletedBook ? [...tables, db.jobs, db.jobClears] : tables, async () => {
     await db.chapters.where('[owner+bookId]').equals([owner, bookId]).delete()
     await db.books.delete(key)
-    await db.positions.delete(key)
-    if (options.deletedBook) { await db.jobs.delete(key); await db.jobClears.put({key:bookJobClearKey(owner,bookId), owner, token:crypto.randomUUID()}) }
+    if (options.deletedBook) {
+      await db.positions.delete(key)
+      await db.jobs.delete(key)
+      await db.jobClears.put({key:bookJobClearKey(owner,bookId), owner, token:crypto.randomUUID()})
+    } else {
+      // Non-deletion cache clears (e.g. source switch) must never destroy an
+      // unsynced dirty reading draft written locally or by another tab.
+      const stored = await db.positions.get(key)
+      if (stored && !stored.dirty) await db.positions.delete(key)
+    }
   })
 }
