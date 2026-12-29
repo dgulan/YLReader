@@ -8,18 +8,20 @@ import (
 )
 
 type tocPositions struct {
-	old     map[int32]string
-	next    map[int32]repository.Chapter
-	urls    map[string][]int32
-	changed bool
-	total   int
+	old       map[int32]string
+	oldTitles map[int32]string
+	next      map[int32]repository.Chapter
+	urls      map[string][]int32
+	changed   bool
+	total     int
 }
 
 func planTOCPositions(old []*repository.Chapter, next []repository.Chapter) (tocPositions, error) {
-	p := tocPositions{old: map[int32]string{}, next: map[int32]repository.Chapter{}, urls: map[string][]int32{}}
+	p := tocPositions{old: map[int32]string{}, oldTitles: map[int32]string{}, next: map[int32]repository.Chapter{}, urls: map[string][]int32{}}
 	for _, ch := range old {
 		if !ch.IsVolume && ch.ChapterIndex != nil {
 			p.old[*ch.ChapterIndex] = ch.URL
+			p.oldTitles[*ch.ChapterIndex] = ch.Title
 		}
 	}
 	for _, ch := range next {
@@ -79,6 +81,41 @@ func (p tocPositions) relabelProgress(old []*repository.Chapter, saved *reposito
 	return nil
 }
 
+func (p tocPositions) relabelBookmarks(old []*repository.Chapter, bookmarks []*repository.Bookmark) []repository.BookmarkTOCMove {
+	if len(bookmarks) == 0 {
+		return nil
+	}
+	renamed := map[int32]struct {
+		oldTitle string
+		newTitle string
+	}{}
+	for _, before := range old {
+		if next, changed := p.labelChange(before); changed && before.Title != next.Title {
+			renamed[*before.ChapterIndex] = struct {
+				oldTitle string
+				newTitle string
+			}{oldTitle: before.Title, newTitle: next.Title}
+		}
+	}
+	if len(renamed) == 0 {
+		return nil
+	}
+	var moves []repository.BookmarkTOCMove
+	for _, b := range bookmarks {
+		if r, ok := renamed[b.ChapterIndex]; ok && b.ChapterTitle == r.oldTitle {
+			title := r.newTitle
+			moves = append(moves, repository.BookmarkTOCMove{
+				ID:       b.ID,
+				From:     b.ChapterIndex,
+				To:       b.ChapterIndex,
+				Offset:   b.CharOffset,
+				NewTitle: &title,
+			})
+		}
+	}
+	return moves
+}
+
 func (p tocPositions) target(index int32) (repository.Chapter, error) {
 	url, ok := p.old[index]
 	if !ok || url == "" {
@@ -117,7 +154,12 @@ func (p tocPositions) relocate(refs repository.TOCReferences) (*repository.Readi
 			return nil, nil, ErrRelocationFailed
 		}
 		keys[key] = true
-		moves = append(moves, repository.BookmarkTOCMove{ID: b.ID, From: b.ChapterIndex, To: *ch.ChapterIndex, Offset: b.CharOffset})
+		move := repository.BookmarkTOCMove{ID: b.ID, From: b.ChapterIndex, To: *ch.ChapterIndex, Offset: b.CharOffset}
+		if oldTitle, ok := p.oldTitles[b.ChapterIndex]; ok && b.ChapterTitle == oldTitle && ch.Title != oldTitle {
+			title := ch.Title
+			move.NewTitle = &title
+		}
+		moves = append(moves, move)
 	}
 	var progress repository.ReadingProgress
 	var ch repository.Chapter

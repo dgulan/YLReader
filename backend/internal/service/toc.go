@@ -53,9 +53,10 @@ type TOCService struct {
 	ft        Fetcher
 	sb        *sandbox.Sandbox
 	health    *SourceHealthService
-	sleep     func(ctx context.Context, d time.Duration) error
-	now       func() time.Time
-	budget    time.Duration // 多页目录总预算；零值取 tocBudget
+	sleep        func(ctx context.Context, d time.Duration) error
+	now          func() time.Time
+	budget       time.Duration // 多页目录总预算；零值取 tocBudget
+	onWritePhase func()
 }
 
 // NewTOCService 构造目录服务；sleepFunc 生产用 time.After 语义，测试可注入。
@@ -310,6 +311,7 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 				return err
 			}
 			progress = positions.relabelProgress(old, refs.Progress)
+			moves = positions.relabelBookmarks(old, refs.Bookmarks)
 			if refs.Progress != nil && positions.total > len(positions.old) {
 				if oldURL := positions.old[refs.Progress.ChapterIndex]; oldURL != "" {
 					appendedTotal = positions.total
@@ -319,7 +321,29 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 				}
 			}
 			summaryOnly = progress != nil
+		} else if len(positions.old) == 0 && positions.total > 0 {
+			refs, err = s.chapters.LockTOCReferences(ctx, tx, userID, book.ID)
+			if err != nil {
+				return err
+			}
+			if refs.Progress != nil {
+				if ch, ok := positions.next[refs.Progress.ChapterIndex]; ok {
+					updated := *refs.Progress
+					if updated.ChapterTitle == "" {
+						updated.ChapterTitle = ch.Title
+					}
+					if updated.NormalizedTitle == "" {
+						updated.NormalizedTitle = ch.NormalizedTitle
+					}
+					progress = &updated
+					appendedTotal = positions.total
+					summaryOnly = true
+				}
+			}
 		}
+	}
+	if s.onWritePhase != nil {
+		s.onWritePhase()
 	}
 	newTotal, err := s.chapters.ReplaceTOC(ctx, tx, userID, book.ID, src.ID, chapters)
 	if errors.Is(err, repository.ErrDuplicate) {
@@ -357,6 +381,8 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 		if err != nil {
 			return err
 		}
+	}
+	if len(moves) > 0 {
 		if err := s.chapters.MoveTOCBookmarks(ctx, tx, userID, book.ID, moves); err != nil {
 			return err
 		}
@@ -649,7 +675,13 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 		if err != nil {
 			return err
 		}
+		if err := pageCtx.Err(); err != nil {
+			return err
+		}
 		for _, candidate := range candidates {
+			if err := pageCtx.Err(); err != nil {
+				return err
+			}
 			next := resolveURL(base, candidate)
 			if validateHTTPURL(next) != nil {
 				return fmt.Errorf("%w: invalid toc next page", sandbox.ErrRuleExecution)
@@ -670,6 +702,9 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 			}
 			queued[nextKey] = true
 			queue = append(queue, pendingPage{url: next, from: base})
+		}
+		if err := pageCtx.Err(); err != nil {
+			return err
 		}
 		return nil
 	}
@@ -720,6 +755,9 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 	}
 	if chapterIndex == 0 {
 		return nil, fmt.Errorf("%w: no readable chapters extracted", sandbox.ErrRuleExecution)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

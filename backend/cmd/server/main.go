@@ -422,7 +422,7 @@ func runVariant(v2 bool) error {
 		Overrides:          service.NewOverrideService(pool).WithContent(contentSvc),
 		TOC:                tocSvc,
 		Content:            contentSvc,
-		Import:             service.NewImportService(pool, storageProvider, log),
+		Import:             service.NewImportService(pool, storageProvider, log).WithJobNotifier(wp.Notify),
 		ImportTimeout:      importTimeout,
 		BoundImportStaging: v2,
 		ReportOverdueJobs:  v2,

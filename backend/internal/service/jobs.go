@@ -405,8 +405,21 @@ func (s *JobService) succeedJob(ctx context.Context, x *jobExecution, progress i
 	})
 }
 
+func isLocalBookCleanupJob(job *repository.Job) bool {
+	if job == nil || job.Type != "full_cache" || len(job.Payload) == 0 {
+		return false
+	}
+	var p struct {
+		Op string `json:"op"`
+	}
+	return json.Unmarshal(job.Payload, &p) == nil && p.Op == repository.LocalBookCleanupOp
+}
+
 func (s *JobService) stopExecution(ctx context.Context, x *jobExecution, determined bool) error {
 	cause := context.Cause(ctx)
+	if isLocalBookCleanupJob(x.job) && (errors.Is(cause, errWorkerStopping) || errors.Is(cause, errJobWindowExpired)) {
+		return s.requeueLocalBookCleanup(ctx, x, "storage_cleanup_pending", "worker stopped before completing local book cleanup", 5*time.Second)
+	}
 	if determined && errors.Is(cause, errWorkerStopping) && !x.pool.deadline().IsZero() {
 		return s.failJob(ctx, x, "internal_error", "worker stopped before completing the task")
 	}
@@ -446,8 +459,10 @@ func (f *jobFetchObservation) Get(ctx context.Context, addr string, headers http
 }
 
 type jobHealthStore struct {
-	ctx context.Context
+	ctx       context.Context
 	SourceHealthStore
+	attempted bool
+	succeeded bool
 	uncertain bool
 }
 
@@ -470,9 +485,14 @@ func (s *jobHealthStore) report(limit context.Context, write func(context.Contex
 	deadline, _ := limit.Deadline()
 	ctx, cancel := context.WithDeadline(s.ctx, deadline)
 	defer cancel()
+	s.attempted = true
 	err := write(ctx)
-	s.uncertain = s.uncertain || err != nil
-	return err
+	if err != nil {
+		s.uncertain = true
+		return err
+	}
+	s.succeeded = true
+	return nil
 }
 
 func scopedJobHealth(ctx context.Context, original *SourceHealthService) (*SourceHealthService, *jobHealthStore) {
@@ -748,12 +768,15 @@ func (s *JobService) executeTOCRefresh(ctx context.Context, x *jobExecution) err
 	health, observation := scopedJobHealth(ctx, toc.health)
 	toc.health = health
 	toc.budget = tocJobBudget
+	writeStarted := false
+	toc.onWritePhase = func() { writeStarted = true }
 	view, err := toc.GetChapters(ctx, x.job.UserID, bookID, sourceID, true)
 	if observation != nil && observation.uncertain {
 		return errJobEffectUnconfirmed
 	}
 	if ctx.Err() != nil && err != nil {
-		return s.stopExecution(ctx, x, fetch.failure != nil && errors.Is(err, fetch.failure))
+		determined := (fetch.failure != nil && errors.Is(err, fetch.failure)) || !writeStarted
+		return s.stopExecution(ctx, x, determined)
 	}
 	if err != nil {
 		if fetch.failure != nil && errors.Is(err, fetch.failure) {
@@ -825,6 +848,9 @@ func (s *JobService) executeSourceHealth(ctx context.Context, x *jobExecution) e
 	}
 	if observation != nil && observation.uncertain {
 		return errJobEffectUnconfirmed
+	}
+	if observation != nil && !observation.attempted && ctx.Err() != nil {
+		return s.stopExecution(ctx, x, true)
 	}
 	return s.succeedJob(ctx, x, 100, map[string]any{"source_id": src.ID.String(), "ok": ok, "elapsed_ms": elapsed.Milliseconds()})
 }

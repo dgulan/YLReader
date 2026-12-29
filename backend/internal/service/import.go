@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -78,9 +79,11 @@ type ImportService struct {
 	books       *repository.BookRepository
 	chapters    *repository.ChapterRepository
 	mappings    *repository.MappingRepository
+	jobs        *repository.JobRepository
 	localSource *LocalSourceService
 	storage     storage.Provider
 	importSem   *semaphore.Weighted
+	notifyJobs  func()
 	log         *slog.Logger
 }
 
@@ -91,11 +94,18 @@ func NewImportService(pool *pgxpool.Pool, st storage.Provider, log *slog.Logger)
 		books:       repository.NewBookRepository(),
 		chapters:    repository.NewChapterRepository(),
 		mappings:    repository.NewMappingRepository(),
+		jobs:        repository.NewJobRepository(),
 		localSource: NewLocalSourceService(pool),
 		storage:     st,
 		importSem:   semaphore.NewWeighted(maxConcurrentBookImports),
 		log:         log,
 	}
+}
+
+// WithJobNotifier 注入后台任务唤醒函数，在导入确定失败且同步清理失败时触发重试。
+func (s *ImportService) WithJobNotifier(fn func()) *ImportService {
+	s.notifyJobs = fn
+	return s
 }
 
 // localBookURL 是本地书的占位书址，与 active_source_id 成对出现。
@@ -219,7 +229,7 @@ func (s *ImportService) ImportBook(
 
 	// 正文先落盘（并发 8），失败即整体清理。
 	if err := s.writeChapterFiles(ctx, bookID, pBook.Chapters); err != nil {
-		s.cleanupBook(bookID)
+		s.cleanupBook(userID, bookID)
 		return nil, err
 	}
 	if len(pBook.Cover) > 0 {
@@ -241,7 +251,7 @@ func (s *ImportService) ImportBook(
 		if attempt > 0 && !explicitTitle {
 			newName, newNorm, nerr := s.nextAvailableName(ctx, userID, baseName, authorName)
 			if nerr != nil {
-				s.cleanupBook(bookID)
+				s.cleanupBook(userID, bookID)
 				return nil, fmt.Errorf("retry import name: %w", nerr)
 			}
 			book.Name, book.NormalizedName = newName, newNorm
@@ -265,7 +275,7 @@ func (s *ImportService) ImportBook(
 			pgErr.Code == "23505" && pgErr.ConstraintName == "uq_books_user_file_hash" {
 			existing, waitErr := s.waitFileHash(ctx, userID, fileHash, 40)
 			if existing != nil {
-				s.cleanupBook(bookID)
+				s.cleanupBook(userID, bookID)
 				return &ImportBookResult{
 					Book:         existing,
 					ChapterCount: int(existing.TotalChapters),
@@ -274,7 +284,7 @@ func (s *ImportService) ImportBook(
 					Created:      false,
 				}, nil
 			}
-			s.cleanupBook(bookID)
+			s.cleanupBook(userID, bookID)
 			if waitErr != nil {
 				return nil, waitErr
 			}
@@ -288,7 +298,7 @@ func (s *ImportService) ImportBook(
 			if explicitTitle {
 				existing, hashErr := s.books.GetByFileHash(ctx, s.pool, userID, fileHash)
 				if hashErr == nil && existing != nil {
-					s.cleanupBook(bookID)
+					s.cleanupBook(userID, bookID)
 					return &ImportBookResult{
 						Book:         existing,
 						ChapterCount: int(existing.TotalChapters),
@@ -298,10 +308,10 @@ func (s *ImportService) ImportBook(
 					}, nil
 				}
 				if hashErr != nil && !errors.Is(hashErr, repository.ErrNotFound) {
-					s.cleanupBook(bookID)
+					s.cleanupBook(userID, bookID)
 					return nil, fmt.Errorf("check file hash after conflict: %w", hashErr)
 				}
-				s.cleanupBook(bookID)
+				s.cleanupBook(userID, bookID)
 				return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
 			}
 			continue
@@ -309,17 +319,17 @@ func (s *ImportService) ImportBook(
 
 		// 显式标题的其他重复冲突 → 直接 409，不进重试。
 		if explicitTitle && errors.Is(err, repository.ErrDuplicate) {
-			s.cleanupBook(bookID)
+			s.cleanupBook(userID, bookID)
 			return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
 		}
 
 		// ④ 其他错误（事务异常等）：清理后原样返回。
-		s.cleanupBook(bookID)
+		s.cleanupBook(userID, bookID)
 		return nil, err
 	}
 
 	if !committed {
-		s.cleanupBook(bookID)
+		s.cleanupBook(userID, bookID)
 		return nil, fmt.Errorf("%w: too many books with the same name; please specify a title", repository.ErrDuplicate)
 	}
 
@@ -427,7 +437,7 @@ func (s *ImportService) handleCommitError(ctx context.Context, userID, bookID uu
 			}
 			return
 		}
-		s.cleanupBook(bookID)
+		s.cleanupBook(userID, bookID)
 		if s.log != nil {
 			s.log.Error("commit error, book row absent, cleaned up",
 				"book_id", bookID, "err", commitErr)
@@ -519,12 +529,32 @@ func (s *ImportService) writeChapterFiles(ctx context.Context, bookID uuid.UUID,
 	return group.Wait()
 }
 
-// cleanupBook 用独立 Context 清理已落盘文件（与业务 ctx 解耦）。
-func (s *ImportService) cleanupBook(bookID uuid.UUID) {
+// cleanupBook 用独立 Context 清理已落盘文件（与业务 ctx 解耦）；
+// 对确定未提交的导入，若同步删除失败则持久化 cleanup_local_book 任务异步重试。
+func (s *ImportService) cleanupBook(userID, bookID uuid.UUID) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := s.storage.DeletePrefix(ctx, "local/"+bookID.String()+"/"); err != nil {
+	prefix := "local/" + bookID.String() + "/"
+	if err := s.storage.DeletePrefix(ctx, prefix); err != nil {
 		s.warn("cleanup local book files failed", "book_id", bookID, "err", err)
+		if s.pool != nil && userID != uuid.Nil {
+			jobs := s.jobs
+			if jobs == nil {
+				jobs = repository.NewJobRepository()
+			}
+			raw, merr := json.Marshal(map[string]any{
+				"op":      repository.LocalBookCleanupOp,
+				"book_id": bookID.String(),
+				"prefix":  prefix,
+			})
+			if merr == nil {
+				if _, jerr := jobs.Create(ctx, s.pool, userID, "full_cache", raw); jerr != nil {
+					s.warn("enqueue local book cleanup job failed", "book_id", bookID, "err", jerr)
+				} else if s.notifyJobs != nil {
+					s.notifyJobs()
+				}
+			}
+		}
 	}
 }
 
