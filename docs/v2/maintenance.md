@@ -1,21 +1,68 @@
-# YLReader V2 安装后维护
+# YLReader V2 安装后维护手册（`v2.0.0`）
 
-## 先看清运行的是哪一包
+## 1. 运维原则
 
-正式 RC.2 仅回环 HTTPS，新装维持包内配置。私有首装修复候选与私有网络候选不是同一个工件，也不是公开 Release；冻结 R1 网络候选现已限定通过隔离 LAN 与单一真实书源出网/阅读；v2.0.0-rc.3 安装预发行版保留同一执行载荷；真实公网、冷启动及通用升级未验。不要把其参数或命令用于正式 RC.2，不将实际工作站或现场用作补测。
+- **固定解包目录操作**：始终在当前版本对应的安装解包目录（全新安装默认 `/opt/ylreader-v2-install`，从 RC 原地升级至 `v2.0.0` 为 `/opt/ylreader-v2.0.0-install`）执行维护脚本，不要手工混拼 Compose 文件或覆盖原 `.env`。
+- **保护 6 个持久化数据卷**：`pg`、`cache`、`storage`、`cover_cache`、`ipc1`、`ipc2`。严禁通过删卷或重跑初始化脚本解决登录、证书或网络问题。
+- **跨进程互斥锁**：`install-fresh.sh`、`upgrade.py` 与变更类 `maintain.sh` 共享项目级 `flock` 锁；若存在未完成的 `.upgrade-state.json`，变更类维护操作会被拒绝，需先续跑升级或执行 `--rollback`。
 
-## 日常启动、就绪和账户
+---
 
-始终确认原项目名、有序 Compose 文件链及私有 `.env`。公开 RC.2 新装固定用 `ylreader-v2-rc2`；已存在、冲突或归属不明须停止，不以另选项目名绕过预检。执行任何维护命令前先核对项目和卷身份；不要用全局清理、删卷或重跑初始化解决登录和权限问题。检查 PG、Valkey、两个 Worker 和 App 的实际状态以及经证书校验的 `/readyz`；App 健康不等于全部依赖恢复已验证。若迁移超时，先保留日志、确认已有 App/迁移实例及锁归属，不反复执行，不清锁、不重启共享守护进程。原公开包不要承诺五服务自动恢复，新候选五服务采用 unless-stopped，手工分阶段及账号持久性已限定通过，整机冷启动资格仍缺。
+## 2. 日常状态、诊断与启停
 
-Seed 仅在首次初始化用途使用。修改用户名/密码后应验证当前凭据、账户身份及会话，勿抄回 seed 配置、公开 `.env` 或直接更新数据库摘要。证书由可信 CA 签发，核对 SAN、有效期、链、私钥权限和客户端信任；证书告警先暂停对外访问并核查，不关闭 TLS 验证。
+以下示例使用默认路径（自定义安装请替换为实际项目名与 `.env` 路径）：
 
-## 备份、恢复和回退
+```bash
+INSTALL_DIR=/opt/ylreader-v2-install
+PROJECT=ylreader-v2
+CONFIG=/opt/ylreader-v2-config/.env
 
-参照该版本安装 ZIP 内 `BACKUP-RECOVERY.md`。先停写并排空任务，在同一维护切面保存经过认证的 Format 2 应用归档和匹配的独立书库副本/清单；同时保管独立密钥和必要 keyring。派生缓存可重建，不能代替书库。复用旧书库副本仅在有确切对象字节未变依据时成立。当前 Format 2 的 `--max-stage-bytes` 默认是 4 GiB（4,294,967,296 字节），约束归档明文及每次分段暂存；旧格式 1 路径的 128 MiB 不适用。该预算不是密文、独立书库或总磁盘容量上限，并非实际 4 GiB 恢复已验收。 固定版本还须核对单项、元数据、磁盘及时限；历史同盘结果不是跨故障域恢复资格。
+# 查看服务状态与完整只读诊断（含 23 项包文件校验、Compose 链、健康态、重启计数与 OOM 标记）
+bash "$INSTALL_DIR/maintain.sh" "$PROJECT" "$CONFIG" status
+bash "$INSTALL_DIR/maintain.sh" "$PROJECT" "$CONFIG" diagnose
 
-恢复用隔离全新目标；独立确认数据、对象与目标运行身份才开放服务。回执不明或 pending 时维持隔离，不改标记、不清缓存服务、不覆盖非空库、不自动重试。已有维护切面在新写入发生后不能当作无损回退。如果在与既有证据相符的 Firefox 反向 PWA 场景卡住，先关闭当前站点所有页面再重新打开；普通重开无效时，已验证的辅助路径仅注销该确切站点的 Service Worker 后重新打开并刷新，不清站点数据、Cookie、书库或其他站点状态。
+# 单独启停或重建 App
+bash "$INSTALL_DIR/maintain.sh" "$PROJECT" "$CONFIG" stop-app
+bash "$INSTALL_DIR/maintain.sh" "$PROJECT" "$CONFIG" start-app
+bash "$INSTALL_DIR/maintain.sh" "$PROJECT" "$CONFIG" recreate-app
 
-## 报告问题
+# 按序启停全部常驻服务（pg → valkey → worker1/worker2 → app）
+bash "$INSTALL_DIR/maintain.sh" "$PROJECT" "$CONFIG" stop
+bash "$INSTALL_DIR/maintain.sh" "$PROJECT" "$CONFIG" start
+```
 
-记录发行/候选身份、配置链层数、出错组件、HTTP/退出状态和时间。共享前删去密码、Cookie、令牌、私有地址、书源 URL、账号和用户内容；不要粘贴完整 `.env`。可能造成越权、数据损坏或安全边界退化的情况须先停止该操作。保留已知问题和原始证据，不把未运行项目写为通过。
+> 群晖 Container Manager GUI 部署用户可直接在 DSM **Container Manager → 项目 → `ylreader-v2`** 中执行停止、启动、清理并重新构建操作，详见 [deploy/synology/README.md](../../deploy/synology/README.md)。
+
+---
+
+## 3. 账号、初始化密码与 TLS 证书
+
+- **Seed 仅用于首次建库**：`.env` 中的 `YLREADER_SEED_USER` / `YLREADER_SEED_PASSWORD` 仅在空库首次启动时创建初始管理员；用户在页面改名或改密后，数据库即为唯一权威，不要把新密码写回 `.env`，重启/升级也不会用旧 seed 覆盖账号。
+- **证书与信任**：局域网默认自动签发私有 CA（825 天叶证书）与可选公网私有 CA（397 天叶证书），私钥位于 `private-ca/`（`0700`/`0600`，不挂载进容器），挂载目录 `lan-tls/` 权限为 `0750`、文件 `0640` 且属组 `10001`。客户端务必手动导入并信任 `ca.pem`，禁止通过关闭 HTTPS 证书校验绕过告警。
+- **PWA 更新**：版本升级后若手机主屏幕 PWA 仍停留在旧版前端壳层，彻底上滑关闭 PWA 并重新打开即可让新 Service Worker 生效，无需清空站点数据或 Cookie。
+
+---
+
+## 4. 原地升级、回退与 Format 2 灾备恢复
+
+### 同代原地升级与回退
+
+从 `v2.0.0-rc.8–rc.15`（或后续同代 `v2.0.x` 补丁）升级时，先完成备份与外层 `SHA256SUMS` 校验，再运行：
+
+```bash
+python3 -B ylreader-install.py --upgrade
+```
+
+升级工具仅替换 App / Worker 镜像并保留原配置备份（`.env.pre-upgrade-*.bak`）。如需回退，直接执行升级工具输出的精确 `python3 -B .../upgrade.py --rollback ...` 命令（回退仅恢复 App/Worker 与配置，不回滚业务数据）。
+
+### Format 2 加密备份与恢复
+
+完整步骤见 [release/v2/BACKUP-RECOVERY.md](../../release/v2/BACKUP-RECOVERY.md)：
+1. 在同一维护切面停写并导出经认证加密的 Format 2 应用归档（默认 `--max-stage-bytes` 为 4 GiB）及配对书库副本/清单；
+2. 恢复时务必使用独立空目标（全新项目名与空数据卷），通过 `v2-inspect` 与空库恢复校验后再切换流量。
+
+---
+
+## 5. 问题反馈脱敏规范
+
+提交 Issue 或日志前，请务必删除：所有密码、Cookie、Session Token、`YLREADER_HEADER_KEY`、公网地址、私人书源 URL 与完整 `.env` 内容；仅保留版本号、`maintain.sh diagnose` 输出、HTTP 状态码、错误摘要与复现步骤。
