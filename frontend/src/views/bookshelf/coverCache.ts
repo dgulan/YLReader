@@ -1,4 +1,4 @@
-import { RequestDeadlineError, withDeadline } from '@/api/deadline'
+import { anySignal, RequestDeadlineError, withDeadline } from '@/api/deadline'
 import { ApiError, getSession, getSessionGeneration, requestBookCover, requestSearchCover, sessionEvents } from '@/api/client'
 
 type Entry = { owner: string; raw: string; base: string; revision?: number; controller: AbortController; refs: number; bytes?: number; url?: string; pending?: Promise<string>; failed?: { until: number; cause: unknown }; queued?: QueueItem }
@@ -144,7 +144,7 @@ export function retainBookCover(owner: string, id: string, raw: string, base = '
 
 async function boundedFetch(signal: AbortSignal, run: (combined: AbortSignal) => Promise<Blob>) {
   return withDeadline(async deadline => {
-    const combined = AbortSignal.any([signal, deadline])
+    const combined = anySignal([signal, deadline])
     combined.throwIfAborted()
     let abort!: () => void
     const cancelled = new Promise<never>((_, reject) => {

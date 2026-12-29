@@ -22,11 +22,15 @@ import (
 	"yreader/backend/internal/repository"
 )
 
-// 目录分页整体预算；单条规则自身的执行上限不变。
+// 目录抓取预算：每页（抓取 + 解析）仍受 10s 墙钟上限约束，与 architecture.md 一致；
+// 多页目录另有总预算，因为同域名请求间隔至少 500ms，10s 装不下长目录。
+// 后台任务的总预算须小于 toc_refresh 的执行窗口，为落库留出时间。
 const (
-	maxTOCPages  = 100
-	tocPageDelay = 50 * time.Millisecond
-	tocBudget    = 30 * time.Second
+	maxTOCPages   = 100
+	tocPageDelay  = 50 * time.Millisecond
+	tocPageBudget = 10 * time.Second
+	tocBudget     = 60 * time.Second
+	tocJobBudget  = 100 * time.Second
 )
 
 // ChapterListView 是 /chapters 的服务层返回。
@@ -51,6 +55,7 @@ type TOCService struct {
 	health    *SourceHealthService
 	sleep     func(ctx context.Context, d time.Duration) error
 	now       func() time.Time
+	budget    time.Duration // 多页目录总预算；零值取 tocBudget
 }
 
 // NewTOCService 构造目录服务；sleepFunc 生产用 time.After 语义，测试可注入。
@@ -499,7 +504,11 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 		reverseOrder = chapterList[0] == '-'
 		chapterList = strings.TrimSpace(chapterList[1:])
 	}
-	ctx, cancel := context.WithTimeout(ctx, tocBudget)
+	budget := s.budget
+	if budget <= 0 {
+		budget = tocBudget
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
 	engine := parser.New(s.sb)
@@ -514,8 +523,8 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 
 	// All requested URLs, including the optional detail→catalogue hop, go
 	// through the existing guarded fetcher and metadata origin restrictions.
-	fetch := func(pageURL, from string) (string, string, error) {
-		if err := ctx.Err(); err != nil {
+	fetch := func(pageCtx context.Context, pageURL, from string) (string, string, error) {
+		if err := pageCtx.Err(); err != nil {
 			return "", "", err
 		}
 		if validateHTTPURL(pageURL) != nil {
@@ -528,11 +537,11 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 		reqHeaders := scopeHeadersForTarget(startURL, pageURL, srcHeader)
 		reqHeaders = scopeHeadersForTarget(from, pageURL, reqHeaders)
 		reqHeaders = scopeHeadersForTarget(prevBase, pageURL, reqHeaders)
-		resp, err := s.ft.Get(ctx, pageURL, reqHeaders)
+		resp, err := s.ft.Get(pageCtx, pageURL, reqHeaders)
 		if err != nil {
 			return "", "", err
 		}
-		if err := ctx.Err(); err != nil {
+		if err := pageCtx.Err(); err != nil {
 			return "", "", err
 		}
 		if resp.StatusCode >= 400 {
@@ -553,7 +562,122 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 		return base, string(resp.Body), nil
 	}
 
+	readPage := func(page pendingPage) error {
+		pageCtx, cancelPage := context.WithTimeout(ctx, tocPageBudget)
+		defer cancelPage()
+		base, body, err := fetch(pageCtx, page.url, page.from)
+		if err != nil {
+			return err
+		}
+		if pages == 0 && !explicitTOCURL && firstDetail != nil {
+			firstDetail(pageCtx, body, base)
+		}
+		if pages == 0 && !explicitTOCURL && strings.TrimSpace(rules.BookInfoTOCURL) != "" {
+			engine.ResetVars()
+			engine.SetVariable("baseUrl", base)
+			next, err := engine.EvalNextURL(pageCtx, rules.BookInfoTOCURL, body)
+			if err != nil {
+				return err
+			}
+			if next != "" {
+				target := resolveURL(base, next)
+				if validateHTTPURL(target) != nil {
+					return fmt.Errorf("%w: invalid book info toc page", sandbox.ErrRuleExecution)
+				}
+				if tocPageKey(target) != tocPageKey(base) {
+					base, body, err = fetch(pageCtx, target, base)
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
+		pages++
+		engine.ResetVars()
+		engine.SetVariable("baseUrl", base)
+		nodes, err := engine.EvalListNodes(pageCtx, chapterList, body)
+		if err != nil {
+			return err
+		}
+		if len(nodes) == 0 {
+			return fmt.Errorf("%w: no chapters extracted (rule mismatch or empty toc)", sandbox.ErrRuleExecution)
+		}
+
+		for _, node := range nodes {
+			engine.ResetVars()
+			engine.SetVariable("baseUrl", base)
+			title, err := engine.EvalField(pageCtx, node, rules.ChapterName)
+			if err != nil {
+				return err
+			}
+			rawURL, err := engine.EvalField(pageCtx, node, rules.ChapterUrl)
+			if err != nil {
+				return err
+			}
+
+			isVolume := evalFlag(pageCtx, engine, node, rules.IsVolume)
+			if strings.TrimSpace(title) == "" || (!isVolume && (strings.TrimSpace(rawURL) == "" || validateHTTPURL(resolveURL(base, rawURL)) != nil)) {
+				return fmt.Errorf("%w: invalid toc chapter", sandbox.ErrRuleExecution)
+			}
+			chapter := repository.Chapter{
+				Title:           strings.TrimSpace(title),
+				URL:             resolveURL(base, rawURL),
+				IsVolume:        isVolume,
+				IsVIP:           evalFlag(pageCtx, engine, node, rules.IsVIP),
+				WordCount:       0,
+				PublishedAt:     parseTOCTime(evalText(pageCtx, engine, node, rules.UpdateTime)),
+				NormalizedTitle: "",
+			}
+			if isVolume {
+				chapter.NormalizedTitle = textnorm.NormalizeChapterTitle(chapter.Title)
+			} else {
+				chapter.NormalizedTitle = textnorm.NormalizeChapter(chapter.Title)
+			}
+			out = append(out, chapter)
+		}
+
+		// Optional fields swallow evaluation errors, so an expired page must be
+		// rejected here rather than returned with silently missing flags.
+		if err := pageCtx.Err(); err != nil {
+			return err
+		}
+		if strings.TrimSpace(rules.NextTocURL) == "" {
+			return nil
+		}
+		engine.SetVariable("baseUrl", base)
+		candidates, err := engine.EvalNextURLs(pageCtx, rules.NextTocURL, body)
+		if err != nil {
+			return err
+		}
+		for _, candidate := range candidates {
+			next := resolveURL(base, candidate)
+			if validateHTTPURL(next) != nil {
+				return fmt.Errorf("%w: invalid toc next page", sandbox.ErrRuleExecution)
+			}
+			nextKey := tocPageKey(next)
+			if visited[nextKey] {
+				if len(candidates) == 1 {
+					return fmt.Errorf("%w: toc pagination cycle", sandbox.ErrRuleExecution)
+				}
+				continue
+			}
+			if queued[nextKey] {
+				continue
+			}
+			// Bound the queue before appending, not just the number of fetches.
+			if pages+len(queue) >= maxTOCPages {
+				return fmt.Errorf("%w: toc pagination limit reached", sandbox.ErrRuleExecution)
+			}
+			queued[nextKey] = true
+			queue = append(queue, pendingPage{url: next, from: base})
+		}
+		return nil
+	}
+
 	for len(queue) != 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		page := queue[0]
 		queue = queue[1:]
 		key := tocPageKey(page.url)
@@ -570,106 +694,8 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 				return nil, err
 			}
 		}
-		base, body, err := fetch(page.url, page.from)
-		if err != nil {
+		if err := readPage(page); err != nil {
 			return nil, err
-		}
-		if pages == 0 && !explicitTOCURL && firstDetail != nil {
-			firstDetail(ctx, body, base)
-		}
-		if pages == 0 && !explicitTOCURL && strings.TrimSpace(rules.BookInfoTOCURL) != "" {
-			engine.ResetVars()
-			engine.SetVariable("baseUrl", base)
-			next, err := engine.EvalNextURL(ctx, rules.BookInfoTOCURL, body)
-			if err != nil {
-				return nil, err
-			}
-			if next != "" {
-				target := resolveURL(base, next)
-				if validateHTTPURL(target) != nil {
-					return nil, fmt.Errorf("%w: invalid book info toc page", sandbox.ErrRuleExecution)
-				}
-				if tocPageKey(target) != tocPageKey(base) {
-					base, body, err = fetch(target, base)
-					if err != nil {
-						return nil, err
-					}
-				}
-			}
-		}
-		pages++
-		engine.ResetVars()
-		engine.SetVariable("baseUrl", base)
-		nodes, err := engine.EvalListNodes(ctx, chapterList, body)
-		if err != nil {
-			return nil, err
-		}
-		if len(nodes) == 0 {
-			return nil, fmt.Errorf("%w: no chapters extracted (rule mismatch or empty toc)", sandbox.ErrRuleExecution)
-		}
-
-		for _, node := range nodes {
-			engine.ResetVars()
-			engine.SetVariable("baseUrl", base)
-			title, err := engine.EvalField(ctx, node, rules.ChapterName)
-			if err != nil {
-				return nil, err
-			}
-			rawURL, err := engine.EvalField(ctx, node, rules.ChapterUrl)
-			if err != nil {
-				return nil, err
-			}
-
-			isVolume := evalFlag(ctx, engine, node, rules.IsVolume)
-			if strings.TrimSpace(title) == "" || (!isVolume && (strings.TrimSpace(rawURL) == "" || validateHTTPURL(resolveURL(base, rawURL)) != nil)) {
-				return nil, fmt.Errorf("%w: invalid toc chapter", sandbox.ErrRuleExecution)
-			}
-			chapter := repository.Chapter{
-				Title:           strings.TrimSpace(title),
-				URL:             resolveURL(base, rawURL),
-				IsVolume:        isVolume,
-				IsVIP:           evalFlag(ctx, engine, node, rules.IsVIP),
-				WordCount:       0,
-				PublishedAt:     parseTOCTime(evalText(ctx, engine, node, rules.UpdateTime)),
-				NormalizedTitle: "",
-			}
-			if isVolume {
-				chapter.NormalizedTitle = textnorm.NormalizeChapterTitle(chapter.Title)
-			} else {
-				chapter.NormalizedTitle = textnorm.NormalizeChapter(chapter.Title)
-			}
-			out = append(out, chapter)
-		}
-
-		if strings.TrimSpace(rules.NextTocURL) == "" {
-			continue
-		}
-		engine.SetVariable("baseUrl", base)
-		candidates, err := engine.EvalNextURLs(ctx, rules.NextTocURL, body)
-		if err != nil {
-			return nil, err
-		}
-		for _, candidate := range candidates {
-			next := resolveURL(base, candidate)
-			if validateHTTPURL(next) != nil {
-				return nil, fmt.Errorf("%w: invalid toc next page", sandbox.ErrRuleExecution)
-			}
-			nextKey := tocPageKey(next)
-			if visited[nextKey] {
-				if len(candidates) == 1 {
-					return nil, fmt.Errorf("%w: toc pagination cycle", sandbox.ErrRuleExecution)
-				}
-				continue
-			}
-			if queued[nextKey] {
-				continue
-			}
-			// Bound the queue before appending, not just the number of fetches.
-			if pages+len(queue) >= maxTOCPages {
-				return nil, fmt.Errorf("%w: toc pagination limit reached", sandbox.ErrRuleExecution)
-			}
-			queued[nextKey] = true
-			queue = append(queue, pendingPage{url: next, from: base})
 		}
 	}
 	if err := ctx.Err(); err != nil {

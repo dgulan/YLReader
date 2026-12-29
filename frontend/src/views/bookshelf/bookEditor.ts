@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, reactive, ref, watch, type Ref } from 'vue'
 import { api } from '@/api/reader'
-import { withDeadline } from '@/api/deadline'
+import { anySignal, withDeadline } from '@/api/deadline'
 import { loadSourceChoices } from '@/api/sourceChoices'
 import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import { bookKey, clearBookCache, db } from '@/db/chapters'
@@ -101,7 +101,7 @@ export function useBookEditor(bookId: Ref<string>) {
   onScopeDispose(() => { sessionEvents.removeEventListener('change', sessionChanged); reset(); owner = ''; recoveryOwner = '' })
   function apply(value: Model<'Book'>) { book.value = value; Object.assign(draft, { name: value.name, author: value.author || '', status: value.status, intro: value.intro || '' }); baseline.value = JSON.stringify(draft) }
   async function loadMappings(token: number, sequence:number, id: string, controller:AbortController, activeSource?: string | null) {
-    const bounded=<T>(op:(signal:AbortSignal)=>Promise<T>)=>withDeadline(signal=>op(AbortSignal.any([controller.signal,signal])))
+    const bounded=<T>(op:(signal:AbortSignal)=>Promise<T>)=>withDeadline(signal=>op(anySignal([controller.signal,signal])))
     mappingBusy.value = true; mappingError.value = ''; sources.value = [];refreshPending()
     const atStart=[...pendingMappings.value]
     let listLoaded=false
@@ -132,7 +132,7 @@ export function useBookEditor(bookId: Ref<string>) {
     const sequence=++mappingSequence;mappingBusy.value=true
     const token = generation, id = bookId.value; readController?.abort(); const controller=new AbortController();readController=controller;busy.value = true; error.value = ''; notice.value = ''
     try {
-      const value = await withDeadline(signal=>api.book(id,AbortSignal.any([controller.signal,signal])))
+      const value = await withDeadline(signal=>api.book(id,anySignal([controller.signal,signal])))
       if (!mappingValid(token,sequence)) return
       apply(value)
       if (value.book_type === 'online') {
