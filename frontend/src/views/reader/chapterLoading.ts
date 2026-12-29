@@ -45,6 +45,9 @@ export async function loadChapter(request: ChapterRequest, io: ChapterIO) {
     return { result: cached, cached: true }
   }
   check()
+  if (matches && !matches(result)) {
+    return { result, cached: false, mismatched: true as const }
+  }
   try { await io.write(owner, bookId, index, context, result) }
   catch { check(); io.cacheError() }
   check()

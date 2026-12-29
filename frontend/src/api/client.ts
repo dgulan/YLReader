@@ -1,4 +1,4 @@
-import { RequestDeadlineError } from './deadline'
+import { RequestDeadlineError, throwIfAborted } from './deadline'
 import type { components } from './schemaV2'
 import { BrowserSessionV2, BrowserSessionError, clearLegacyBrowserCredentialKeys, type BrowserAccountV2 } from './browserSessionV2'
 // Legacy token shape is a compile-time fixture for historical tests only.
@@ -69,13 +69,13 @@ function assertSessionGeneration(generation: number) {
   if (generation !== getSessionGeneration()) throw new ApiError(409, 'stale_session_projection', null)
 }
 async function requestResponse(path: string, options: RequestInit, _retry: boolean, generation = getSessionGeneration()): Promise<Response> {
-  options.signal?.throwIfAborted()
+  throwIfAborted(options.signal)
   const r = await browserOp(()=>browser.productRequest(path,options))
-  options.signal?.throwIfAborted()
+  throwIfAborted(options.signal)
   if (!r.ok) {
     let data: { error?: { code?: string } } | null = null
     try { data=await r.json() } catch { /* response may not be JSON */ }
-    options.signal?.throwIfAborted()
+    throwIfAborted(options.signal)
     throw new ApiError(r.status,data?.error?.code ?? ('http_'+r.status),data)
   }
   assertSessionGeneration(generation)
@@ -86,10 +86,10 @@ async function parseJsonResponse<T>(response: Response, signal?: AbortSignal): P
   try {
     data = await response.json() as T
   } catch {
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     throw new ApiError(response.status, 'invalid_json', null)
   }
-  signal?.throwIfAborted()
+  throwIfAborted(signal)
   return data
 }
 export async function request<T>(path: string, options: RequestInit = {}, retry = true): Promise<T> {
@@ -120,11 +120,11 @@ export async function requestJsonDocument<T extends object>(path: string, option
     raw = await response.text()
     data = JSON.parse(raw) as T
   } catch {
-    options.signal?.throwIfAborted()
+    throwIfAborted(options.signal)
     if (authenticated) assertSessionGeneration(generation)
     throw new ApiError(response.status, 'invalid_json', null)
   }
-  options.signal?.throwIfAborted()
+  throwIfAborted(options.signal)
   if (authenticated) assertSessionGeneration(generation)
   if (typeof data === 'object' && data !== null) originalDocuments.set(data, raw)
   return data
@@ -211,31 +211,31 @@ export async function requestSearchStream(path: string, signal: AbortSignal | un
   const decoder = new TextDecoder()
   let pending = ''
   const consumeLine = (rawLine: string): Model<'SearchResponse'> | undefined => {
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     assertSessionGeneration(generation)
     const line = rawLine.trim()
     if (!line) return undefined
     const event = parseSearchEvent(line, response.status)
     if (event.type === 'done') {
-      signal?.throwIfAborted()
+      throwIfAborted(signal)
       return event.result
     }
     if (event.type === 'group') onGroup(event.group)
     if (event.type === 'probe') onProbe?.(event.searched)
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     return undefined
   }
   try {
     while (true) {
-      signal?.throwIfAborted()
+      throwIfAborted(signal)
       let readResult: ReadableStreamReadResult<Uint8Array>
       try {
         readResult = await reader.read()
       } catch (readError) {
-        signal?.throwIfAborted()
+        throwIfAborted(signal)
         throw readError
       }
-      signal?.throwIfAborted()
+      throwIfAborted(signal)
       assertSessionGeneration(generation)
       const { value, done } = readResult
       if (done) {
@@ -270,7 +270,7 @@ export async function requestBookCover(bookId: string, signal: AbortSignal): Pro
   const response = await requestResponse('/books/' + encodeURIComponent(bookId) + '/cover', { signal, cache: 'no-store', headers: { Accept: 'image/*' } }, true)
   if (!response.headers.get('Content-Type')?.startsWith('image/')) throw new Error('Invalid cover response')
   const blob = await response.blob()
-  signal.throwIfAborted()
+  throwIfAborted(signal)
   assertSessionGeneration(generation)
   return blob
 }
@@ -281,7 +281,7 @@ export async function requestSearchCover(sourceId: string, url: string, bookUrl:
   const response = await requestResponse('/search/cover?' + params.toString(), { signal, cache: 'no-store', headers: { Accept: 'image/*' } }, true)
   if (!response.headers.get('Content-Type')?.startsWith('image/')) throw new Error('Invalid cover response')
   const blob = await response.blob()
-  signal.throwIfAborted()
+  throwIfAborted(signal)
   assertSessionGeneration(generation)
   return blob
 }

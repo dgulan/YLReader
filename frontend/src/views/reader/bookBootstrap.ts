@@ -134,6 +134,16 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
       }
       toc = cached.toc
       liveBook = { ...liveBook, total_chapters: toc.total }
+      // Persist newly confirmed content rulesVersion alongside reused cached TOC
+      // so chapters cached under the new rules remain readable when offline.
+      if (rulesOutcome.ok && rulesVersion && cached.rulesVersion !== rulesVersion) {
+        await io.writeCachedBook({
+          ...cached,
+          book: liveBook,
+          rulesVersion,
+        }).catch(() => undefined)
+        check()
+      }
     } else if (liveBook.total_chapters > 0) {
       // Live book and progress succeeded; synthesize a minimal TOC so cached/live chapter content can still open.
       toc = {

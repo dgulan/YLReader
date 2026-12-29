@@ -275,7 +275,8 @@ describe('AUD-W27-01 quick-cache lifecycle on canceled navigation', () => {
     await vi.waitFor(() => expect(statusText()).toContain('已提交缓存任务'))
     expect(await db.jobs.get(bookKey('owner-a', 'online'))).toMatchObject({ job: { id: 'job-after-guard-cancel' } })
 
-    // Control: actual leave to /bookshelf MUST discard late receipt
+    // S5-P2-05: leaving to /bookshelf still registers an already-accepted server
+    // cache job for the same owner/session so CacheTaskView can track/cancel it.
     await db.jobs.clear()
     buttonByText('设置')!.click()
     await nextTick()
@@ -286,7 +287,7 @@ describe('AUD-W27-01 quick-cache lifecycle on canceled navigation', () => {
     expect(router.currentRoute.value.path).toBe('/bookshelf')
     job2.resolve(makeJob('job-after-real-leave'))
     await settle()
-    expect(await db.jobs.get(bookKey('owner-a', 'online'))).toBeUndefined()
+    expect(await db.jobs.get(bookKey('owner-a', 'online'))).toMatchObject({ job: { id: 'job-after-real-leave' } })
   })
 
   it('hides online source switcher and quick-cache for local books', async () => {

@@ -14,7 +14,7 @@ import {
   retainSearchCover,
 } from './coverCache'
 
-const props = defineProps<{ title: string; bookId?: string; sourceId?: string | null; revision?: number; shelfOwner?: string; url?: string | null; base?: string | null; local?: boolean }>()
+const props = defineProps<{ title: string; bookId?: string; sourceId?: string | null; revision?: number; shelfOwner?: string; searchGeneration?: number; url?: string | null; base?: string | null; local?: boolean }>()
 const emit = defineEmits<{ failed: [] }>()
 const host = ref<HTMLElement>(), visible = ref(false), src = ref('')
 const imageReady = ref(false)
@@ -33,29 +33,42 @@ onMounted(() => {
   sessionEvents.addEventListener('change', syncOwner)
   syncOwner()
   if (!host.value || typeof IntersectionObserver === 'undefined') { visible.value = true; return }
+  const isSearchCover = !props.bookId && Boolean(props.sourceId)
   observer = new IntersectionObserver(entries => {
     const observed = entries.find(entry => entry.isIntersecting)
     if (observed) {
       const rect = observed.boundingClientRect
       foreground = Boolean(rect && rect.top < window.innerHeight && rect.bottom > 0 && rect.left < window.innerWidth && rect.right > 0)
       visible.value = true
-      observer?.disconnect()
-      if (!foreground && host.value) {
+      if (!isSearchCover) observer?.disconnect()
+      if (!foreground && host.value && !viewportObserver) {
         viewportObserver = new IntersectionObserver(views => {
           if (!views.some(view => view.isIntersecting)) return
           foreground = true
           const id = props.bookId, source = props.sourceId, user = owner.value, raw = props.url || (props.local && id ? 'local:imported-cover' : '')
           if (id && user && raw && (props.shelfOwner === undefined || props.shelfOwner === user)) {
             prioritizeBookCover(user, id, raw, coverBase(raw, props.base), props.revision)
-          } else if (!id && source && user && props.url) {
+          } else if (!id && source && user && props.url &&
+            (props.shelfOwner === undefined || props.shelfOwner === user) &&
+            (props.searchGeneration === undefined || props.searchGeneration === generation.value)) {
             prioritizeSearchCover(user, source, props.url, props.base ?? '')
           }
           viewportObserver?.disconnect()
+          viewportObserver = undefined
         })
         viewportObserver.observe(host.value)
       }
+    } else if (isSearchCover && visible.value) {
+      // Unpin search covers outside the overscan window so LRU eviction and
+      // queued-request cancellation remain effective on long result lists.
+      foreground = false
+      visible.value = false
+      viewportObserver?.disconnect()
+      viewportObserver = undefined
+      unpin()
+      src.value = ''
     }
-  }, { rootMargin: '160px' })
+  }, { rootMargin: isSearchCover ? '400px' : '160px' })
   observer.observe(host.value)
 })
 onBeforeUnmount(() => {
@@ -82,18 +95,20 @@ function onImageError(event: Event) {
   src.value = ''
   if (!props.bookId && props.sourceId) emit('failed')
 }
-watch(() => [visible.value, props.bookId, props.sourceId, props.url, owner.value, props.base, props.shelfOwner, props.local, generation.value, props.revision] as const, async ([shown, id, sourceId, raw, user, base, shelfOwner, local, startGeneration, revision], _, cleanup) => {
+watch(() => [visible.value, props.bookId, props.sourceId, props.url, owner.value, props.base, props.shelfOwner, props.searchGeneration, props.local, generation.value, props.revision] as const, async ([shown, id, sourceId, raw, user, base, shelfOwner, searchGen, local, startGeneration, revision], _, cleanup) => {
   const coverKey = raw || (local && id ? 'local:imported-cover' : '')
   const context = coverBase(coverKey, base)
   const searchBase = base ?? ''
   const effectiveRevision = coverKey === 'local:imported-cover' ? revision : undefined
-  const identity = id && user && coverKey && (shelfOwner === undefined || shelfOwner === user)
+  const ownerMatches = shelfOwner === undefined || shelfOwner === user
+  const searchGenMatches = !(!id && sourceId) || searchGen === undefined || searchGen === startGeneration
+  const identity = id && user && coverKey && ownerMatches
     ? JSON.stringify([user, startGeneration, id, coverKey, context, effectiveRevision])
-    : !id && sourceId && user && raw
+    : !id && sourceId && user && raw && ownerMatches && searchGenMatches && shown
       ? JSON.stringify(['search', user, startGeneration, sourceId, raw, searchBase])
       : ''
   if (retainedKey !== identity) unpin()
-  if (shelfOwner !== undefined && shelfOwner !== user) {
+  if (!ownerMatches || !searchGenMatches) {
     src.value = ''
     return
   }
@@ -108,9 +123,9 @@ watch(() => [visible.value, props.bookId, props.sourceId, props.url, owner.value
       release = retainBookCover(user, id, coverKey, context, effectiveRevision)
     }
     if (cached) { src.value = cached; return }
-  } else if (!id && sourceId && user && raw) {
+  } else if (!id && sourceId && user && raw && shown) {
     const cached = cachedSearchCover(user, sourceId, raw, searchBase)
-    if ((cached || shown) && !release) {
+    if (!release) {
       retainedKey = identity
       release = retainSearchCover(user, sourceId, raw, searchBase)
     }

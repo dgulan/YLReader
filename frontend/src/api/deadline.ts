@@ -11,6 +11,16 @@ export async function withDeadline<T>(run: (signal: AbortSignal) => Promise<T>, 
   finally { clearTimeout(timer) }
 }
 
+// AbortSignal.prototype.throwIfAborted is missing in older browsers (e.g. Safari < 15.4).
+export function throwIfAborted(signal?: AbortSignal | null): void {
+  if (!signal?.aborted) return
+  if (typeof signal.throwIfAborted === 'function') {
+    signal.throwIfAborted()
+    return
+  }
+  throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+}
+
 // AbortSignal.any is missing before Safari 17.4 and Chrome 116.
 export function anySignal(signals: readonly AbortSignal[]): AbortSignal {
   if (typeof AbortSignal.any === 'function') return AbortSignal.any([...signals])

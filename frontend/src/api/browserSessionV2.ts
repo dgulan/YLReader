@@ -1,4 +1,4 @@
-import { withDeadline } from './deadline'
+import { throwIfAborted, withDeadline } from './deadline'
 export interface BrowserAccountV2 {
   id: string
   username: string
@@ -216,16 +216,16 @@ export class BrowserSessionV2 {
   }
 
   async profile(signal?:AbortSignal) {
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     const g=this.generation,owner=this.account?.id,device=this.device
     if(!owner||this.status!=='signed-in')throw new BrowserSessionError(401,'account_not_confirmed')
     const r=await this.perform('/auth/me',{signal})
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     if(g!==this.generation)throw new BrowserSessionError(409,'stale_session_projection')
     if(r.status===401)this.publish('signed-out',null)
     if(!r.ok)throw new BrowserSessionError(r.status, r.status===401?'unauthorized':'account_recovery_unavailable')
     const a=accountFrom(await r.json())
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     if(g!==this.generation)throw new BrowserSessionError(409,'stale_session_projection')
     if(a.id!==owner || (device && this.receipt(r)!==device)){
       this.invalidate()
@@ -315,7 +315,7 @@ export class BrowserSessionV2 {
     const generation = this.generation, owner = this.account?.id
     if (!owner || this.status !== 'signed-in') throw new BrowserSessionError(401, 'account_not_confirmed')
     const r = await this.perform(path, init, owner, this.device)
-    init.signal?.throwIfAborted()
+    throwIfAborted(init.signal)
     if (this.generation !== generation) {
       await r.body?.cancel().catch(() => {})
       throw new BrowserSessionError(409, 'stale_session_projection')
@@ -325,7 +325,7 @@ export class BrowserSessionV2 {
       // Not every 409 is a session fence. Preserve normal product CAS
       // conflicts and let the reader display them with the original body.
       const body = await r.clone().json().catch(() => null)
-      init.signal?.throwIfAborted()
+      throwIfAborted(init.signal)
       if (this.generation !== generation) {
         await r.body?.cancel().catch(() => {})
         throw new BrowserSessionError(409, 'stale_session_projection')
