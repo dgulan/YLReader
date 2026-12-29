@@ -1,14 +1,19 @@
-# YLReader v2.0.0-rc.15 · 安装向导（Linux/amd64）
+# YLReader v2.0.0 · 安装向导（Linux/amd64）
 
-**非 latest Pre-release / NOT_GA_READY。** App/Worker 由已验证冻结 OCI 直接晋升，PG 16.16 与 Valkey 8.1.13 固定；本版真实新装与 RC.15 LXC 升级尚待实测；同代轻量升级限定见末节，不能覆盖安装。RC.1–RC.14 原资产不变。
+支持 **Debian**、**PVE LXC Debian** 与 **群晖 Synology DSM 7.2 / 7.4+**（实测对齐 SA6400 DSM 7.4.1 / Docker 24.0.2 / Compose v2.20.1）三平台部署。App / Worker 使用固定摘要 OCI 镜像，PG 16.16 与 Valkey 8.1.13 固定不变；`v2.0.0-rc.8–rc.15` 支持同代免参原地升级与回退。
 
-## 1. 全新安装：可信单文件引导（RC.15）
+> 群晖用户若偏好图形界面部署，也可直接使用仓库 `deploy/synology/` 下的 Container Manager GUI 项目模板（见 `deploy/synology/README.md`）。
 
-准备 Linux/amd64、Python 3、Bash、OpenSSL、iproute2 和可信管理员 Docker 权限（root 或自行 sudo -i）。默认书源出网要求 Docker Engine ≥ 28.0（Daemon API ≥ 1.48）、Compose ≥ 2.33.1；关闭出网至少 Engine ≥ 25.0（API ≥ 1.44）及能够实际渲染探活字段的 Compose v2 或更新版本。仍必须通过实际 healthcheck.start_interval 与 gw_priority 渲染核验。旧 NAS/Docker 不合格时明确拒绝，不自动升级或降低门禁。
+## 1. 全新安装：可信单文件引导（SSH 一键向导）
 
-**PVE Debian LXC**：向导仅允许合格独立主网卡（例如非网桥从属 veth 的 eth0），拒绝宿主/网桥侧 veth 与 Docker 网段。不改变 PVE 网络或宿主权限；真实 LXC 动态验收尚未运行。
+准备 Linux/amd64、Python 3.9+、Bash、OpenSSL、iproute2（`ip`）和可信管理员 Docker 权限（`root` 或自行 `sudo -i`）：
+- **现代模式（Debian / PVE LXC Debian 推荐）**：Docker Engine ≥ 28.0（Daemon API ≥ 1.48）、Compose ≥ 2.33.1（关闭出网至少 Engine ≥ 25.0 / API ≥ 1.44），自动启用 `gw_priority` 与 `healthcheck.start_interval`。
+- **兼容模式（群晖 DSM 7.2/7.4+ 等环境自动启用）**：Docker Engine ≥ 24.0.2（Daemon API ≥ 1.43）、Compose ≥ 2.20.0（兼容 `v2.20.1-6047-g6817716` 等发行版后缀），自动探测 `/usr/local/bin/docker`、`/sbin/ip`（无 `-j` 参数时自动文本解析）与 `/var/packages/ContainerManager/etc/dockerd.json`，使用 `compose.compat.yaml` 保持完整 PG/Valkey 私网与双无网络 Worker 隔离。
+- 低于 Engine 24.0.2（API 1.43）或 Compose 2.20.0 的旧环境仍会明确拒绝，不自动降级安全边界。
 
-从同一可信发布页将安装 ZIP 与四件侧件（IMAGE-IDENTITIES.json、RELEASE-NOTES.md、SHA256SUMS、ylreader-install.py）下载至新目录。此入口仅适用于包含引导器的新版安装资产，**已发布 RC.5 四件资产不变，不含引导器**。请先独立确认外层 SHA256SUMS 的官方来源及摘要；引导脚本不能为自身提供信任背书。
+**PVE Debian LXC**：向导允许合格独立主网卡（例如非网桥从属 veth 的 `eth0`），拒绝宿主/网桥侧 veth 与 Docker 网段，已在真实 PVE Debian LXC 完成原地升级、幂等重跑、受控回退与 Format 2 灾备恢复实测。
+
+从同一可信发布页将安装 ZIP 与四件侧件（`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`SHA256SUMS`、`ylreader-install.py`）下载至新目录。请先独立确认外层 `SHA256SUMS` 的官方来源及摘要；引导脚本不能为自身提供信任背书。
 
 ```bash
 set -e
@@ -17,7 +22,7 @@ sha256sum -c SHA256SUMS
 python3 -B ylreader-install.py
 ```
 
-引导器要求同目录唯一 ZIP，不会自动按版本号选择；混放时使用 `--archive <精确文件名>`，校验清单仍须与该 ZIP 及所有侧件完全匹配。默认解包目录 /opt/ylreader-v2-install 支持新建或安全续跑：重新执行 `python3 -B ylreader-install.py` 时，仅复用当前用户所有的 0700 目录，21 项成员（含内层清单）名称、字节、权限完全一致且无链接；空目录、不同版本、额外文件或权限漂移均拒绝，不覆盖、不清理。支持 `--from <资产目录>`、`--install-dir <绝对路径>`、`--project-name`、`--config-dir` 和 `--mode quick|dual|advanced`（全新安装模式）。不依赖 unzip。取消时不会创建私有配置、拉取镜像或启动容器。已有私有配置或同名项目仍拒绝覆盖；续跑仅复用解包目录，不是升级或恢复已有实例。
+引导器要求同目录唯一 ZIP，不会自动按版本号选择；混放时使用 `--archive <精确文件名>`，校验清单仍须与该 ZIP 及所有侧件完全匹配。默认解包目录 /opt/ylreader-v2-install 支持新建或安全续跑：重新执行 `python3 -B ylreader-install.py` 时，仅复用当前用户所有的 0700 目录，24 项成员（含内层清单）名称、字节、权限完全一致且无链接；空目录、不同版本、额外文件或权限漂移均拒绝，不覆盖、不清理。支持 `--from <资产目录>`、`--install-dir <绝对路径>`、`--project-name`、`--config-dir` 和 `--mode quick|dual|advanced`（全新安装模式）。不依赖 unzip。取消时不会创建私有配置、拉取镜像或启动容器。已有私有配置或同名项目仍拒绝覆盖；续跑仅复用解包目录，不是升级或恢复已有实例。
 
 向导默认选极速局域网：仅一个合格 LAN IPv4 时自动选中；多地址明确编号。端口 18443 空闲时采用，否则明确推荐并让用户确认其他端口；两段不冲突 RFC1918 网段自动计算。默认 LAN-only、App 专用出网开启、生成 LAN 私有 CA 与 IP SAN 证书（需管理员或 GID 10001）；模式 2 双入口安装（dual）同样自动分配 LAN 端口和容器隔离网段，自动生成 LAN CA；仅询问公网 IPv4 HTTPS 地址、转发目标端口（默认 19443）与公网 TLS 选项（默认 generate）。模式 3 高级自定义（advanced）保留端口、已有证书及手工子网配置，仅明确选择自定义网段 y/yes 后才询问子网。默认不再询问书源开关；特殊离线场景在可信解包校验后直接运行 setup.py 时显式加 --source-mode disabled（三档模式均支持）。六组独立秘密写入私有 0600 .env，不回显。最终摘要列出配置、证书、网段和缺失镜像；仅明确输入 y/yes（不区分大小写）才执行，n/no 取消；空回车或无效输入重问，连续三次未确认或 EOF 安全取消；默认值明确标注 [默认：xxx]，必填项与公网 IPv4 HTTPS 地址最多温和重问三次。四固定摘要镜像已就绪则离线不拉取，仅经确认拉缺失项，实时显示公开固定镜像下载进度，其余步骤不回显私密输出。安装仍委托既有预检、PG、迁移、最小 ACL、Valkey/双 Worker、App 及状态检查。私有地址不是 ACL；核对防火墙与 Docker 直连策略，不修改路由器或自动信任 CA。
 
@@ -47,7 +52,7 @@ python3 -B setup.py --archive /opt/ylreader-v2-download/<精确ZIP文件名> --c
 PROJECT=ylreader-v2
 CONFIG=/opt/ylreader-v2-config/.env
 INSTALL_DIR=/opt/ylreader-v2-install
-ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-rc.15-linux-amd64-install.zip
+ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-linux-amd64-install.zip
 SHA='替换为独立核验的64位ZIP摘要'
 python3 preflight.py --project-name "$PROJECT" --env-file "$CONFIG" --archive "$ZIP" --sha256 "$SHA" --check-loaded
 YLREADER_INSTALL_SHA256="$SHA" bash install-fresh.sh "$PROJECT" "$CONFIG" "$ZIP"

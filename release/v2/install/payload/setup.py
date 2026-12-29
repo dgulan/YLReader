@@ -18,7 +18,7 @@ import preflight
 from install_plan import read_config
 
 ROOT = Path(__file__).resolve().parent
-DOCKER = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock"]
+DOCKER = [preflight.find_docker_bin(), "--host", "unix:///var/run/docker.sock"]
 SAFE_VALUE = re.compile(r"[A-Za-z0-9_./:@+=\-]+")
 
 
@@ -55,7 +55,7 @@ def external_digest(path, archive, root):
 
 
 def env():
-    return {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()),
+    return {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home()),
             "LC_ALL": "C.UTF-8", "COMPOSE_DISABLE_ENV_FILE": "1",
             "PYTHONDONTWRITEBYTECODE": "1"}
 
@@ -174,7 +174,7 @@ def password():
             return value
 
 
-def make_config(root, lan, port, origin, tls, net, egress, public):
+def make_config(root, lan, port, origin, tls, net, egress, public, compat=False):
     if not preflight.rfc1918(ipaddress.IPv4Address(lan)):
         raise SetupError("局域网地址必须为 RFC1918 IPv4")
     net = checked_net(net, [])
@@ -200,6 +200,8 @@ def make_config(root, lan, port, origin, tls, net, egress, public):
                   YLREADER_SEED_USER="admin")
     if egress:
         values["YLREADER_V2_EGRESS_SUBNET"] = egress
+    if compat:
+        values["YLREADER_V2_COMPAT_MODE"] = "compat"
     if public:
         pub_origin, host_port, pub_tls = public
         pub_name, _ = preflight.exact_origin(pub_origin)
@@ -237,7 +239,7 @@ def _generate_ca(ca, tls, ca_cn, leaf_cn, sans, days, label_prefix):
     # The CA private key is never mounted in App, never printed, never trusted automatically.
     ca.mkdir(mode=0o700)
     tls.mkdir(mode=0o750)
-    binary = "/usr/bin/openssl"
+    binary = preflight.find_openssl_bin()
     run_step("生成私有"+label_prefix+" CA", [binary, "req", "-x509", "-newkey", "rsa:3072", "-nodes",
         "-days", "3650", "-subj", "/CN="+ca_cn,
         "-addext", "basicConstraints=critical,CA:TRUE",
@@ -370,12 +372,20 @@ def main():
             raise SetupError("访问模式无效")
     source=a.source_mode
     enabled=source=="enabled"
-    api_version=doctor("Docker Engine API "+("≥ 1.48" if enabled else "≥ 1.44"),
-           lambda: preflight.check_daemon_api(DOCKER,env(),enabled),
-           "Docker Engine 不满足要求；出网需 Engine 28.0+ (API 1.48)，关闭出网需 Engine 25.0+ (API 1.44)")
-    doctor("Docker Compose "+("≥ 2.33.1" if enabled else "v2 或更新版本"),
-           lambda: preflight.check_compose_version(DOCKER,env(),enabled),
-           "Compose 版本不合格；出网需 2.33.1+，并必须通过实际渲染检查")
+    compat=False
+    try:
+        api_version=preflight.check_daemon_api(DOCKER,env(),enabled)
+        preflight.check_compose_version(DOCKER,env(),enabled)
+        print("✓ Docker Engine API "+("≥ 1.48" if enabled else "≥ 1.44"))
+        print("✓ Docker Compose "+("≥ 2.33.1" if enabled else "v2 或更新版本"))
+    except (SystemExit,OSError,ValueError,TypeError,subprocess.SubprocessError):
+        compat=True
+        api_version=doctor("Docker Engine API ≥ 1.43（兼容模式：适配群晖 DSM 7.x / Docker 24.0.2+）",
+               lambda: preflight.check_daemon_api(DOCKER,env(),enabled,compat=True),
+               "Docker Engine 版本过低；至少需要 Docker 24.0.2 (API 1.43)，现代模式需 28.0+ (API 1.48)")
+        doctor("Docker Compose ≥ 2.20.0（兼容模式）",
+               lambda: preflight.check_compose_version(DOCKER,env(),enabled,compat=True),
+               "Compose 版本不合格；兼容模式需 Compose >= 2.20.0，现代模式需 >= 2.33.1")
     doctor("Docker 直连路由安全检查",preflight.direct_routing_guard,
            "无法确认 Docker 直连路由安全，请检查 daemon 配置与防火墙")
     links,routes,nets=doctor("宿主机与 Docker 网络盘点",lambda: preflight.host_inputs(DOCKER,env()),
@@ -455,7 +465,7 @@ def main():
         else:
             raise SetupError("证书选项无效")
         public=(pub_origin,pub_port,pub_tls)
-    values=make_config(ROOT,lan,port,origin,tls,str(net),egress,public)
+    values=make_config(ROOT,lan,port,origin,tls,str(net),egress,public,compat=compat)
     images=json.loads((ROOT/"IMAGE-IDENTITIES.json").read_text())["images"]
     ready=doctor("按固定摘要核对本机 linux/amd64 镜像",
                  lambda: preflight.inspect_loaded_roles(DOCKER,env(),images,api_version),

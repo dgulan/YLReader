@@ -20,7 +20,7 @@ def read_config(root, path):
     raw = private_bytes(path.absolute())
     declared = {x.partition('=')[0] for x in (root/'env.example').read_text().splitlines()
                 if x.startswith('YLREADER_')}
-    declared |= {'YLREADER_V2_ACCESS_MODE', 'YLREADER_V2_SOURCE_MODE'}
+    declared |= {'YLREADER_V2_ACCESS_MODE', 'YLREADER_V2_SOURCE_MODE', 'YLREADER_V2_COMPAT_MODE'}
     values = {}
     for line in raw.decode('utf-8').splitlines():
         if not line.strip() or line.lstrip().startswith('#'):
@@ -31,9 +31,10 @@ def read_config(root, path):
         values[key] = value
     access = values.get('YLREADER_V2_ACCESS_MODE', 'dual')
     source = values.get('YLREADER_V2_SOURCE_MODE', 'enabled')
-    if access not in ('dual', 'lan-only') or source not in ('enabled', 'disabled'):
-        raise ValueError('invalid access or source mode')
-    selectors = {'YLREADER_V2_ACCESS_MODE', 'YLREADER_V2_SOURCE_MODE'}
+    compat = values.get('YLREADER_V2_COMPAT_MODE', 'modern')
+    if access not in ('dual', 'lan-only') or source not in ('enabled', 'disabled') or compat not in ('modern', 'compat'):
+        raise ValueError('invalid access, source or compat mode')
+    selectors = {'YLREADER_V2_ACCESS_MODE', 'YLREADER_V2_SOURCE_MODE', 'YLREADER_V2_COMPAT_MODE'}
     public = {k for k in declared if k.startswith('YLREADER_V2_PUBLIC_')}
     egress = {'YLREADER_V2_EGRESS_SUBNET'}
     required = declared - selectors - public - egress
@@ -43,11 +44,17 @@ def read_config(root, path):
         required |= egress
     if set(values) - selectors != required:
         raise ValueError('missing required or conflicting settings for selected network modes')
-    files = ['compose.yaml']
-    if access == 'dual':
-        files.append('compose.public.yaml')
-    if source == 'enabled':
-        files.append('compose.source-egress.yaml')
+    if compat == 'compat':
+        files = ['compose.compat.yaml']
+        if access == 'dual':
+            files.append('compose.public.yaml')
+        files.append('compose.source-egress-compat.yaml' if source == 'enabled' else 'compose.edge-compat.yaml')
+    else:
+        files = ['compose.yaml']
+        if access == 'dual':
+            files.append('compose.public.yaml')
+        if source == 'enabled':
+            files.append('compose.source-egress.yaml')
     return values, access, source, files
 
 

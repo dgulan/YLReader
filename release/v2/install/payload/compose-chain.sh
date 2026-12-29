@@ -10,14 +10,24 @@ chain_init(){
   files=(); labels=()
   while IFS= read -r f; do
     case $f in
-      compose.yaml|compose.public.yaml|compose.source-egress.yaml) ;;
+      compose.yaml|compose.compat.yaml|compose.public.yaml|compose.source-egress.yaml|compose.source-egress-compat.yaml|compose.edge-compat.yaml) ;;
       *) echo 'Unexpected Compose plan' >&2; return 2;;
     esac
     files+=(-f "$package/$f")
     labels+=("$package/$f")
   done <<< "$plan"
 }
-d(){ env -i PATH=/usr/bin:/bin HOME="$HOME" COMPOSE_DISABLE_ENV_FILE=1 /usr/bin/docker --host unix:///var/run/docker.sock "$@"; }
+docker_bin(){
+  local candidate
+  for candidate in /usr/bin/docker /usr/local/bin/docker /var/packages/ContainerManager/target/usr/bin/docker; do
+    if [[ -x $candidate ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  printf '%s\n' /usr/bin/docker
+}
+d(){ env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" COMPOSE_DISABLE_ENV_FILE=1 "$(docker_bin)" --host unix:///var/run/docker.sock "$@"; }
 c(){ d compose --project-name "$project" --env-file "$cfg" "${files[@]}" "$@"; }
 
 project_lock_dir(){

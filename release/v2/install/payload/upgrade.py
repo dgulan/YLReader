@@ -312,6 +312,7 @@ def verify_rollback_package():
 def upgrade_locked(a,cfg):
     raw=private_bytes(cfg)
     old,_,source,files=read_config(ROOT,cfg)
+    compat=old.get("YLREADER_V2_COMPAT_MODE","modern")=="compat"
     require(all(fixed(old[k],r) for r,k in KEYS.items()),"当前镜像不是受支持的固定摘要")
     new=old.copy()
     images=None
@@ -347,8 +348,8 @@ def upgrade_locked(a,cfg):
     if "YLREADER_V2_PUBLIC_TLS_DIR" in new:
         public_name,_=preflight.exact_origin(new["YLREADER_V2_PUBLIC_ORIGIN"])
         preflight.check_tls(Path(new["YLREADER_V2_PUBLIC_TLS_DIR"]),(public_name,),env())
-    api_version=preflight.check_daemon_api(DOCKER,env(),source=="enabled")
-    preflight.check_compose_version(DOCKER,env(),source=="enabled")
+    api_version=preflight.check_daemon_api(DOCKER,env(),source=="enabled",compat=compat)
+    preflight.check_compose_version(DOCKER,env(),source=="enabled",compat=compat)
     c=compose(ROOT,cfg,a.project_name,files)
     tmp=None
     transition_tmp=None
@@ -359,9 +360,10 @@ def upgrade_locked(a,cfg):
         require(private_bytes(tmp)==desired and read_config(ROOT,tmp)[0]==new,"候选配置不一致")
         nc=compose(ROOT,tmp,a.project_name,files)
         model=json.loads(command(nc+["config","--format","json"]))
-        preflight.check_healthcheck_render(model)
+        preflight.check_healthcheck_render(model,compat=compat)
+        expected_nets=({"private","source_egress"} if source=="enabled" else {"private","loopback_edge"}) if compat else ({"private","loopback_edge","source_egress"} if source=="enabled" else {"private","loopback_edge"})
         require(set(model["services"])==set(ROLES) and
-                set(model["networks"])==({"private","loopback_edge","source_egress"} if source=="enabled" else {"private","loopback_edge"})
+                set(model["networks"])==expected_nets
                 and set(model["volumes"])==VOLUMES,"服务、网络或数据卷合同不一致")
         require(all(s["image"]==new[KEYS[ROLES[r]]] and s.get("pull_policy")=="never"
                     and not s.get("build") and not s.get("privileged") for r,s in model["services"].items()),

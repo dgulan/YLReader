@@ -350,7 +350,7 @@ class InstallContract(unittest.TestCase):
         a=SimpleNamespace(directory=self.out,archive=None,install_dir=target,project_name=PROJECT,config_dir=None,mode="quick",upgrade=False)
         with patch.object(mod.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
             self.assertEqual(mod.launch(a,script),0)
-        self.assertEqual(len(list(target.iterdir())),21)
+        self.assertEqual(len(list(target.iterdir())),24)
         self.assertEqual({p.name:p.read_bytes() for p in target.iterdir()},{p.name:p.read_bytes() for p in self.pkg.iterdir()})
         run.assert_called_once()
 

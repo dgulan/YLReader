@@ -81,7 +81,7 @@ def validated_members(raw, sidecars):
             require(total <= LIMIT, "ZIP 解压体积超过 2 MiB")
         require(z.testzip() is None, "ZIP CRC 校验失败")
         data = {i.filename: (z.read(i), stat.S_IMODE(i.external_attr >> 16)) for i in z.infolist()}
-    require(len(data) == 21 and {"SHA256SUMS", "setup.py", "upgrade.py", *SIDECARS} <= set(data), "ZIP 成员数量或必要成员不匹配")
+    require(len(data) == 24 and {"SHA256SUMS", "setup.py", "upgrade.py", *SIDECARS} <= set(data), "ZIP 成员数量或必要成员不匹配")
     inner = sums(data["SHA256SUMS"][0], set(data)-{"SHA256SUMS"})
     require(all(sha(data[n][0]) == digest for n,digest in inner.items()), "ZIP 内层校验失败")
     require(all(data[n][0] == value for n,value in sidecars.items()), "ZIP 与外部侧件不同版本")
