@@ -131,7 +131,7 @@ func TestWave22CF0065RelocationIndexBounds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request.Header.Set("Authorization", "Bearer "+token)
+			applyTestAuth(request, token)
 			request.Header.Set("Content-Type", "application/json")
 			request.Header.Set("If-Match", "\"1\"")
 			res, err := ts.Client().Do(request)

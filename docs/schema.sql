@@ -1,26 +1,6 @@
--- =============================================================================
--- YLReader (Clean-Room Reader) — PostgreSQL 权威 DDL
--- 状态：Frozen v1.5（契约设计冻结；发布验收未完成，见 contract-freeze-v1.5.md）
---
--- 设计约束（与 docs/architecture.md 一一对应）：
---   * PostgreSQL 16+；所有时间列使用 timestamptz（UTC 存储）。
---   * 业务实体一律关系化；只有「书源解析规则」「HTTP 头」「任务载荷」等
---     开放结构进 jsonb。
---   * 多租户隔离以 user_id 为前缀列，所有业务查询必须带 user_id 条件；
---     Stage 4 可在此之上追加 RLS。
---   * 章节标题归一化（normalized_title）与书籍名归一化（normalized_name）
---     由 Go 服务写入，SQL 侧仅提供「兜底/回填」函数，避免两套语义漂移。
---   * 本文件不包含业务种子；ADR-017 迁移账本与基线登记供新库初始化。
---
--- ⚠️ JSONB + GIN 使用契约（违反即视为契约缺陷，详见 §JSONB 契约注释）：
---   book_sources.rules 上的 GIN(jsonb_ops) 只服务 @>、?、?|、?& 四类谓词。
---   严禁 `WHERE rules->>'search' = '...'` 或 `rules->'content'->>'content' LIKE ...`
---   并指望该索引生效——这类查询必须走表达式索引/生成列，或退化为按 id 点查。
--- =============================================================================
+-- YLReader v2 fresh-install baseline. Not executable against a v1 or nonempty database.
 
-BEGIN;
-
-CREATE TABLE IF NOT EXISTS schema_migrations (
+CREATE TABLE schema_migrations (
   version bigint PRIMARY KEY,
   name text NOT NULL,
   checksum char(64) NOT NULL,
@@ -30,8 +10,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 -- -----------------------------------------------------------------------------
 -- 0. 扩展与类型
 -- -----------------------------------------------------------------------------
-CREATE EXTENSION IF NOT EXISTS pgcrypto;   -- gen_random_uuid()
-CREATE EXTENSION IF NOT EXISTS pg_trgm;    -- 章节标题模糊匹配（换源三级定位）
+CREATE EXTENSION pg_trgm;    -- 章节标题模糊匹配（换源三级定位）
 
 DO $$
 BEGIN
@@ -138,13 +117,12 @@ $$;
 -- -----------------------------------------------------------------------------
 -- 2. 用户与会话
 -- -----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS users (
+CREATE TABLE users (
   id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   username        text NOT NULL CHECK (char_length(username) BETWEEN 1 AND 64),
   password_hash   text NOT NULL,
   role            user_role NOT NULL DEFAULT 'user',
   display_name    text,
-  token_version   integer NOT NULL DEFAULT 0 CHECK (token_version >= 0),
   is_disabled     boolean NOT NULL DEFAULT false,
   created_at      timestamptz NOT NULL DEFAULT now(),
   updated_at      timestamptz NOT NULL DEFAULT now(),
@@ -152,23 +130,40 @@ CREATE TABLE IF NOT EXISTS users (
 );
 -- 用户名大小写不敏感唯一
 CREATE UNIQUE INDEX IF NOT EXISTS ux_users_username_lower ON users (lower(username));
-COMMENT ON COLUMN users.token_version IS '改密/踢下线时自增；JWT 校验必须比对，旧 token 立即失效。';
-
-CREATE TABLE IF NOT EXISTS auth_sessions (
-  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id             uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  refresh_token_hash  text NOT NULL UNIQUE,   -- 仅存 SHA-256，不落明文
-  user_agent          text,
-  ip                  inet,
-  expires_at          timestamptz NOT NULL,
-  revoked_at          timestamptz,
-  created_at          timestamptz NOT NULL DEFAULT now()
+CREATE TABLE browser_sessions (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  secret_hash bytea NOT NULL UNIQUE CHECK (octet_length(secret_hash)=32),
+  persistent  boolean NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT statement_timestamp(),
+  expires_at  timestamptz NOT NULL,
+  revoked_at  timestamptz,
+  CHECK (expires_at > created_at AND expires_at - created_at <=
+         CASE WHEN persistent THEN interval '2160 hours' ELSE interval '24 hours' END)
 );
-CREATE INDEX IF NOT EXISTS ix_auth_sessions_user_active ON auth_sessions (user_id, expires_at DESC)
+CREATE INDEX ix_browser_sessions_user_active ON browser_sessions (user_id,created_at DESC)
   WHERE revoked_at IS NULL;
+CREATE INDEX ix_browser_sessions_expiry ON browser_sessions (expires_at);
+CREATE INDEX ix_browser_sessions_revoked ON browser_sessions (revoked_at) WHERE revoked_at IS NOT NULL;
+
+-- Keep password/disable changes and session revocation in the same statement
+-- transaction, including changes made through a trusted administrative entry.
+CREATE FUNCTION revoke_browser_sessions_on_account_change() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+BEGIN
+  UPDATE public.browser_sessions SET revoked_at=statement_timestamp()
+    WHERE user_id=NEW.id AND revoked_at IS NULL;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_users_revoke_browser_sessions
+  AFTER UPDATE OF password_hash,is_disabled ON users
+  FOR EACH ROW WHEN (OLD.password_hash IS DISTINCT FROM NEW.password_hash
+                      OR OLD.is_disabled IS DISTINCT FROM NEW.is_disabled)
+  EXECUTE FUNCTION revoke_browser_sessions_on_account_change();
 
 -- 每用户键值设置（阅读器偏好、同步开关等），避免为每个 UI 开关加列
-CREATE TABLE IF NOT EXISTS app_settings (
+CREATE TABLE app_settings (
   user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   key         text NOT NULL CHECK (key ~ '^[a-z0-9_.]{1,64}$'),
   value       jsonb NOT NULL DEFAULT '{}'::jsonb,
@@ -179,7 +174,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 -- -----------------------------------------------------------------------------
 -- 3. 书源（Legado 3.0 兼容）
 -- -----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS book_sources (
+CREATE TABLE book_sources (
   id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id             uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 
@@ -278,7 +273,7 @@ END $$;
 ALTER TABLE book_sources ADD CONSTRAINT ck_book_sources_url_scheme CHECK (book_source_url ~ '^(https?|local)://');
 
 -- 失败/熔断记录：expires_at 驱动「书源失效 TTL」，替代硬编码 600s
-CREATE TABLE IF NOT EXISTS source_failures (
+CREATE TABLE source_failures (
   id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   user_id      uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   source_id    uuid NOT NULL REFERENCES book_sources(id) ON DELETE CASCADE,
@@ -297,7 +292,7 @@ CREATE INDEX IF NOT EXISTS ix_source_failures_active
 -- -----------------------------------------------------------------------------
 -- 4. 书籍（逻辑书唯一 + 多源绑定）
 -- -----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS books (
+CREATE TABLE books (
   id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id               uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   book_type             book_type NOT NULL DEFAULT 'online',
@@ -342,14 +337,12 @@ CREATE INDEX IF NOT EXISTS ix_books_user_last_read ON books (user_id, last_read_
 CREATE INDEX IF NOT EXISTS ix_books_user_name_trgm ON books USING gin (name gin_trgm_ops);
 
 -- 本地书导入幂等：同一用户同一文件只允许一本书（部分唯一索引，在线书 file_hash 为 NULL）
--- 存量库（v1.1 及更早）补列：新建库上为 no-op。
-ALTER TABLE books ADD COLUMN IF NOT EXISTS file_hash text;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_books_user_file_hash
   ON books (user_id, file_hash)
   WHERE file_hash IS NOT NULL;
 
 -- 同一逻辑书在各备用书源下的绑定关系与同步状态
-CREATE TABLE IF NOT EXISTS book_source_mappings (
+CREATE TABLE book_source_mappings (
   id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   book_id               uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
   source_id             uuid NOT NULL REFERENCES book_sources(id) ON DELETE CASCADE,
@@ -378,7 +371,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_mappings_one_active
 -- 章节：每个 (book, source) 一套目录
 --   chapter_index：仅可读章节编号（0..N-1）；卷名行为 NULL
 --   sort_order   ：目录展示顺序（含卷名），用于 TOC 原样渲染
-CREATE TABLE IF NOT EXISTS chapters (
+CREATE TABLE chapters (
   id                bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   book_id           uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
   source_id         uuid NOT NULL REFERENCES book_sources(id) ON DELETE CASCADE,
@@ -418,7 +411,7 @@ COMMENT ON COLUMN chapters.normalized_title IS
 -- -----------------------------------------------------------------------------
 -- 5. 阅读进度（多端冲突 + 换源重定位）
 -- -----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS reading_progress (
+CREATE TABLE reading_progress (
   id                 uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id            uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   book_id            uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -457,7 +450,7 @@ CREATE OR REPLACE TRIGGER trg_progress_touch_updated_at
 -- -----------------------------------------------------------------------------
 -- 章节级源覆盖：单章从其他书源拉取正文，不影响 books.active_source_id
 -- -----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS chapter_source_overrides (
+CREATE TABLE chapter_source_overrides (
   id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id          uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   book_id          uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -485,7 +478,7 @@ COMMENT ON TABLE chapter_source_overrides IS
 -- -----------------------------------------------------------------------------
 -- 6. 书签 / 替换净化 / 章节缓存 / 异步任务
 -- -----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS bookmarks (
+CREATE TABLE bookmarks (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id        uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   book_id        uuid NOT NULL REFERENCES books(id) ON DELETE CASCADE,
@@ -499,7 +492,7 @@ CREATE TABLE IF NOT EXISTS bookmarks (
 );
 CREATE INDEX IF NOT EXISTS ix_bookmarks_book_chapter ON bookmarks (book_id, chapter_index);
 
-CREATE TABLE IF NOT EXISTS replace_rules (
+CREATE TABLE replace_rules (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id       uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name          text NOT NULL,
@@ -520,7 +513,7 @@ CREATE INDEX IF NOT EXISTS ix_replace_rules_user_order ON replace_rules (user_id
 -- Physical removal requires a separately authorized A2 migration.
 -- ADR-015 review: this boundary is unchanged; see docs/v1.5-contract-review.md.
 
-CREATE TABLE IF NOT EXISTS jobs (
+CREATE TABLE jobs (
   id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id        uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   type           job_type NOT NULL,
@@ -594,8 +587,23 @@ CREATE OR REPLACE TRIGGER trg_mappings_updated   BEFORE UPDATE ON book_source_ma
 CREATE OR REPLACE TRIGGER trg_chapters_updated   BEFORE UPDATE ON chapters   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 CREATE OR REPLACE TRIGGER trg_replace_updated    BEFORE UPDATE ON replace_rules FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
-CREATE OR REPLACE TRIGGER trg_sources_version    BEFORE UPDATE ON book_sources FOR EACH ROW EXECUTE FUNCTION bump_row_version();
-CREATE OR REPLACE TRIGGER trg_books_version      BEFORE UPDATE ON books      FOR EACH ROW EXECUTE FUNCTION bump_row_version();
+-- Only business edits change the ETag; telemetry updates have independent timestamps.
+CREATE TRIGGER trg_sources_version BEFORE UPDATE ON book_sources FOR EACH ROW
+ WHEN (ROW(OLD.book_source_url,OLD.book_source_name,OLD.book_source_group,OLD.book_source_type,
+           OLD.enabled,OLD.enabled_explore,OLD.weight,OLD.charset,OLD.concurrent_rate,OLD.header,
+           OLD.login_url,OLD.login_check_js,OLD.rules)
+  IS DISTINCT FROM
+       ROW(NEW.book_source_url,NEW.book_source_name,NEW.book_source_group,NEW.book_source_type,
+           NEW.enabled,NEW.enabled_explore,NEW.weight,NEW.charset,NEW.concurrent_rate,NEW.header,
+           NEW.login_url,NEW.login_check_js,NEW.rules))
+ EXECUTE FUNCTION bump_row_version();
+CREATE TRIGGER trg_books_version BEFORE UPDATE ON books FOR EACH ROW
+ WHEN (ROW(OLD.book_type,OLD.name,OLD.author,OLD.custom_cover_url,OLD.intro,OLD.kind,OLD.word_count,
+           OLD.status,OLD.active_source_id,OLD.active_book_url)
+  IS DISTINCT FROM
+       ROW(NEW.book_type,NEW.name,NEW.author,NEW.custom_cover_url,NEW.intro,NEW.kind,NEW.word_count,
+           NEW.status,NEW.active_source_id,NEW.active_book_url))
+ EXECUTE FUNCTION bump_row_version();
 
 -- books：应用未提供归一化键时兜底填充（不覆盖应用传入值）
 CREATE OR REPLACE FUNCTION books_fill_normalized_keys() RETURNS trigger
@@ -669,8 +677,30 @@ LANGUAGE sql STABLE AS $$
   LIMIT 1
 $$;
 
--- ADR-017 baseline registration (excluded from checksum).
--- ADR-018: import budget revision changes no DDL or published migration checksum.
-INSERT INTO schema_migrations(version,name,checksum) VALUES(1,'baseline_v1_5','7e275f0f5dc37fa7b0834bd3d80da7c192f7bc7b854041f2f1e99b0cae3c3e51') ON CONFLICT(version) DO NOTHING;
+-- Install identity with the baseline in the same transaction. App may only read.
+CREATE TABLE product_database_identity (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  instance_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  schema_family text NOT NULL CHECK (schema_family='ylreader-v2'),
+  restore_pending boolean NOT NULL DEFAULT false
+);
+INSERT INTO product_database_identity(schema_family) VALUES('ylreader-v2');
 
-COMMIT;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO ylreader_app;
+REVOKE ALL ON schema_migrations, product_database_identity, browser_sessions FROM PUBLIC;
+GRANT SELECT ON schema_migrations, product_database_identity, v_bookshelf TO ylreader_app;
+GRANT SELECT,INSERT,UPDATE,DELETE ON
+  app_settings,book_sources,source_failures,books,book_source_mappings,chapters,
+  reading_progress,chapter_source_overrides,bookmarks,replace_rules,jobs TO ylreader_app;
+GRANT SELECT,INSERT ON users TO ylreader_app;
+GRANT UPDATE (password_hash,display_name,is_disabled,last_login_at) ON users TO ylreader_app;
+GRANT SELECT,INSERT,DELETE ON browser_sessions TO ylreader_app;
+GRANT UPDATE (revoked_at) ON browser_sessions TO ylreader_app;
+REVOKE EXECUTE ON FUNCTION set_updated_at(), bump_row_version(), normalize_book_key(text),
+  chapter_title_key_fallback(text), touch_progress_updated_at(), books_fill_normalized_keys(),
+  relocate_exact(uuid,uuid,text,integer,integer), relocate_fuzzy(uuid,uuid,text,integer,integer,real),
+  revoke_browser_sessions_on_account_change() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION normalize_book_key(text),chapter_title_key_fallback(text),
+  relocate_exact(uuid,uuid,text,integer,integer),relocate_fuzzy(uuid,uuid,text,integer,integer,real)
+  TO ylreader_app;

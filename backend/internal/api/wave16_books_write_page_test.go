@@ -64,11 +64,11 @@ func wave16HTTP(ctx context.Context, method, endpoint, token string, data []byte
 	if err != nil {
 		return wave16Response{err: err}
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	applyTestAuth(req, token)
 	if data != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := testHTTPClientFor(req.URL.String()).Do(req)
 	if err != nil {
 		return wave16Response{err: err}
 	}

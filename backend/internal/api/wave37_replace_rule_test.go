@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,8 +107,15 @@ func w37Setup(t *testing.T) w37Fixture {
 	}
 	t.Cleanup(product.Close)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	auth := service.NewAuthService(db, []byte(uuid.NewString()), time.Minute, time.Hour)
-	handler := NewServer(Deps{Auth: auth, ReplaceRules: service.NewReplaceRuleService(product, logger), Log: logger}).Handler()
+	sessions, err := service.NewBrowserSessions(db, service.DefaultBrowserPersistenceDays)
+	if err != nil {
+		t.Fatal("cannot initialize browser sessions")
+	}
+	auth, err := NewBrowserAuth(sessions, "https://wave37.fixture.invalid")
+	if err != nil {
+		t.Fatal("cannot initialize browser auth")
+	}
+	handler := NewServer(Deps{ReplaceRules: service.NewReplaceRuleService(product, logger), Log: logger}).BrowserHandler(auth)
 	pw := uuid.NewString()
 	hash, err := service.HashPassword(pw)
 	if err != nil {
@@ -127,19 +135,27 @@ func w37Setup(t *testing.T) w37Fixture {
 				t.Error("synthetic user cleanup failed")
 			}
 		})
-		pair, err := auth.Login(t.Context(), name, pw)
+		_, info, secret, err := sessions.Login(t.Context(), name, pw, false)
 		if err != nil {
 			t.Fatal("synthetic authentication setup failed")
 		}
-		return w37Actor{id: id, token: pair.AccessToken}
+		return w37Actor{id: id, token: info.ID.String() + "|" + secret}
 	}
 	return w37Fixture{db: db, product: product, handler: handler, events: events, a: actor("a"), b: actor("b")}
 }
 
 func (f w37Fixture) http(ctx context.Context, actor w37Actor, method, path, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequestWithContext(ctx, method, "/api/v1/replace-rules"+path, strings.NewReader(body))
+	r.Host = "wave37.fixture.invalid"
+	r.TLS = &tls.ConnectionState{}
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("Authorization", "Bearer "+actor.token)
+	r.Header.Set("Origin", "https://wave37.fixture.invalid")
+	r.Header.Set(browserCSRFHeader, "1")
+	r.Header.Set(browserAccountHeader, actor.id.String())
+	if sid, secret, ok := strings.Cut(actor.token, "|"); ok {
+		r.Header.Set(browserDeviceHeader, sid)
+		r.AddCookie(&http.Cookie{Name: browserCookieName, Value: secret})
+	}
 	w := httptest.NewRecorder()
 	f.handler.ServeHTTP(w, r)
 	return w

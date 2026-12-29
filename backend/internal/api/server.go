@@ -20,7 +20,6 @@ import (
 
 // Deps 是构造 API 服务的依赖集合。
 type Deps struct {
-	Auth               *service.AuthService
 	Sources            *service.SourceService
 	Debug              *service.DebugService
 	Search             *service.SearchService
@@ -50,7 +49,6 @@ type Deps struct {
 type Server struct {
 	Unimplemented
 
-	Auth              *service.AuthService
 	Sources           *service.SourceService
 	Debug             *service.DebugService
 	Search            *service.SearchService
@@ -92,7 +90,6 @@ func NewServer(d Deps) *Server {
 		importStage = make(chan struct{}, 1)
 	}
 	return &Server{
-		Auth:              d.Auth,
 		Sources:           d.Sources,
 		Debug:             d.Debug,
 		Search:            d.Search,
@@ -119,14 +116,8 @@ func NewServer(d Deps) *Server {
 	}
 }
 
-// Handler 组装公开 HTTP 中间件与路由：受保护探针与 /api/v1 OpenAPI 路由。
-// /metrics 与 /debug/pprof 不再挂载到公开路由，由 OpsHandler 仅在回环/内网地址暴露。
-func (s *Server) Handler() http.Handler {
-	return s.handler(nil)
-}
-
-// BrowserHandler mounts the existing product routes behind the v2 browser
-// boundary only. This does not select an authentication mode per request.
+// BrowserHandler mounts the product routes behind the v2 same-origin browser
+// session boundary. /metrics and /debug/pprof are mounted only on OpsHandler.
 func (s *Server) BrowserHandler(auth *BrowserAuth) http.Handler {
 	if auth == nil {
 		panic("v2 browser auth is required")
@@ -134,54 +125,50 @@ func (s *Server) BrowserHandler(auth *BrowserAuth) http.Handler {
 	return auth.defaultEntrance(s.handler(auth))
 }
 
-func (s *Server) handler(auth *BrowserAuth) http.Handler {
+func (s *Server) baseRouter() chi.Router {
 	r := chi.NewRouter()
 	r.Use(securityHeaders)
 	r.Use(RequestID)
 	r.Use(Logging(s.log))
 	r.Use(Recover(s.log))
-	if auth != nil {
-		r.NotFound(func(w http.ResponseWriter, req *http.Request) {
-			writeErrorCode(w, req, http.StatusNotFound, "not_found")
-		})
-		r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
-			writeErrorCode(w, req, http.StatusMethodNotAllowed, "method_not_allowed")
-		})
-	}
+	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+		writeErrorCode(w, req, http.StatusNotFound, "not_found")
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+		writeErrorCode(w, req, http.StatusMethodNotAllowed, "method_not_allowed")
+	})
+	return r
+}
+
+func (s *Server) handler(auth *BrowserAuth) http.Handler {
+	r := s.baseRouter()
 
 	r.Group(func(protected chi.Router) {
-		if auth == nil {
-			protected.Use(s.AuthMiddleware)
-		} else {
-			protected.Use(func(next http.Handler) http.Handler {
-				guard := auth.Handler(next)
-				return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					switch req.Method + " " + req.URL.Path {
-					case "GET /healthz", "GET /readyz", "GET /api/v1/healthz", "GET /api/v1/readyz":
-						next.ServeHTTP(w, req)
-					default:
-						guard.ServeHTTP(w, req)
-					}
-				})
+		protected.Use(func(next http.Handler) http.Handler {
+			guard := auth.Handler(next)
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.Method + " " + req.URL.Path {
+				case "GET /healthz", "GET /readyz", "GET /api/v1/healthz", "GET /api/v1/readyz":
+					next.ServeHTTP(w, req)
+				default:
+					guard.ServeHTTP(w, req)
+				}
 			})
-		}
+		})
 		protected.Use(IdempotencyKeyValidation(s.log))
-		if auth != nil {
-			// These operations do not exist in the frozen v1 contract. Their
-			// implementation lives only in the cookie auth boundary.
-			unreachable := func(w http.ResponseWriter, req *http.Request) {
-				writeErrorCode(w, req, http.StatusNotFound, "not_found")
-			}
-			protected.Post("/api/v1/auth/password", unreachable)
-			protected.Post("/api/v1/auth/username", unreachable)
-			protected.Post("/api/v1/auth/credentials", unreachable)
-			protected.Get("/api/v1/auth/users", unreachable)
-			protected.Post("/api/v1/auth/users", unreachable)
-			protected.Patch("/api/v1/auth/users/{userId}", unreachable)
-			protected.Get("/api/v1/auth/sessions", unreachable)
-			protected.Delete("/api/v1/auth/sessions", unreachable)
-			protected.Delete("/api/v1/auth/sessions/{deviceSessionId}", unreachable)
+		// Account and session routes are handled directly by BrowserAuth.Handler.
+		unreachable := func(w http.ResponseWriter, req *http.Request) {
+			writeErrorCode(w, req, http.StatusNotFound, "not_found")
 		}
+		protected.Post("/api/v1/auth/password", unreachable)
+		protected.Post("/api/v1/auth/username", unreachable)
+		protected.Post("/api/v1/auth/credentials", unreachable)
+		protected.Get("/api/v1/auth/users", unreachable)
+		protected.Post("/api/v1/auth/users", unreachable)
+		protected.Patch("/api/v1/auth/users/{userId}", unreachable)
+		protected.Get("/api/v1/auth/sessions", unreachable)
+		protected.Delete("/api/v1/auth/sessions", unreachable)
+		protected.Delete("/api/v1/auth/sessions/{deviceSessionId}", unreachable)
 
 		protected.Get("/healthz", s.Healthz)
 		protected.Get("/readyz", s.Readyz)

@@ -33,7 +33,7 @@ func TestOPT03SearchStreamMediaTypeCase(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.Header.Set("Authorization", "Bearer "+token)
+			applyTestAuth(req, token)
 			req.Header.Set("Accept", tc.accept)
 			resp, err := ts.Client().Do(req)
 			if err != nil {

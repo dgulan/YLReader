@@ -28,7 +28,6 @@ const (
 	wave57RunErrPrefix   = "WAVE57_RUN_ERR="
 	wave57RunOKMarker    = "WAVE57_RUN_OK"
 	wave57PGActivePrefix = "WAVE57_PG_ACTIVE_AFTER_RETURN="
-	wave57ValidSecret    = "0123456789abcdef0123456789abcdef"
 	wave57ValidHeaderKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 )
 
@@ -154,14 +153,15 @@ func wave57RunSubprocess(t *testing.T, helperMode string, overrides map[string]s
 	// Start from minimal inherited env, stripping all server-related vars to avoid cross-test leakage.
 	stripPrefixes := []string{
 		"ENVIRONMENT=",
-		"JWT_SECRET=",
 		"DATABASE_URL=",
 		"LOCAL_IMPORT_TIMEOUT=",
 		"STORAGE_DIR=",
 		"YREADER_SANDBOX_",
 		"YREADER_HEADER_KEY_",
+		"YLREADER_V2_",
 		"SEED_USERNAME=",
 		"SEED_PASSWORD=",
+		"VALKEY_URL=",
 		"REDIS_URL=",
 		"REDIS_ADDR=",
 		"PORT=",
@@ -171,7 +171,7 @@ func wave57RunSubprocess(t *testing.T, helperMode string, overrides map[string]s
 		wave57ObserveDSNEnv + "=",
 		wave57AppNameEnv + "=",
 	}
-	env := make([]string, 0, len(os.Environ())+len(overrides)+1)
+	env := make([]string, 0, len(os.Environ())+len(overrides)+8)
 	for _, kv := range os.Environ() {
 		skip := false
 		for _, p := range stripPrefixes {
@@ -185,6 +185,12 @@ func wave57RunSubprocess(t *testing.T, helperMode string, overrides map[string]s
 		}
 	}
 	env = append(env, wave57HelperEnv+"="+helperMode)
+	v2Env := testV2EntranceEnv(t, overrides["PORT"])
+	for k, v := range v2Env {
+		if _, exists := overrides[k]; !exists {
+			env = append(env, k+"="+v)
+		}
+	}
 	for k, v := range overrides {
 		env = append(env, k+"="+v)
 	}
@@ -296,11 +302,10 @@ func TestWave57CF0217_SeedUserFailureFailsClosedAndCleansPool(t *testing.T) {
 
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":       "development",
-			"JWT_SECRET":        wave57ValidSecret,
 			"DATABASE_URL":      wave57WithAppName(t, dsn, appName),
 			"SEED_USERNAME":     strings.Repeat("a", 65), // exceeds CHECK (char_length(username) BETWEEN 1 AND 64)
 			"SEED_PASSWORD":     "wave57-seed-password",
-			"REDIS_URL":         wave57PostSeedGuard,
+			"VALKEY_URL":        wave57PostSeedGuard,
 			"PORT":              strconv.Itoa(mainPort),
 			"OPS_ADDR":          opsAddr,
 			wave57ObserveDSNEnv: dsn,
@@ -356,11 +361,10 @@ func TestWave57CF0217_SeedUserFailureFailsClosedAndCleansPool(t *testing.T) {
 
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":       "development",
-			"JWT_SECRET":        wave57ValidSecret,
 			"DATABASE_URL":      wave57WithAppName(t, roDSN, appName),
 			"SEED_USERNAME":     "w57_denied_admin",
 			"SEED_PASSWORD":     "wave57-seed-password",
-			"REDIS_URL":         wave57PostSeedGuard,
+			"VALKEY_URL":        wave57PostSeedGuard,
 			"PORT":              strconv.Itoa(mainPort),
 			"OPS_ADDR":          opsAddr,
 			wave57ObserveDSNEnv: roDSN,
@@ -407,7 +411,6 @@ func TestWave57CF0217_InitErrorPathsReturnAndRunDefers(t *testing.T) {
 	t.Run("empty_database_url", func(t *testing.T) {
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":  "development",
-			"JWT_SECRET":   wave57ValidSecret,
 			"DATABASE_URL": "",
 		})
 		if res.ExitCode != 0 || !strings.Contains(res.Stderr, wave57DeferMarker) {
@@ -422,7 +425,6 @@ func TestWave57CF0217_InitErrorPathsReturnAndRunDefers(t *testing.T) {
 	t.Run("invalid_database_url", func(t *testing.T) {
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":  "development",
-			"JWT_SECRET":   wave57ValidSecret,
 			"DATABASE_URL": "://bad-dsn",
 		})
 		if res.ExitCode != 0 || !strings.Contains(res.Stderr, wave57DeferMarker) {
@@ -439,7 +441,6 @@ func TestWave57CF0217_InitErrorPathsReturnAndRunDefers(t *testing.T) {
 		badDSN := fmt.Sprintf("postgres://w57:bad@127.0.0.1:%d/w57?sslmode=disable&connect_timeout=2", closedPort)
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":  "development",
-			"JWT_SECRET":   wave57ValidSecret,
 			"DATABASE_URL": badDSN,
 		})
 		if res.ExitCode != 0 || !strings.Contains(res.Stderr, wave57DeferMarker) {
@@ -455,7 +456,6 @@ func TestWave57CF0217_InitErrorPathsReturnAndRunDefers(t *testing.T) {
 		appName := "w57_cf0217_keyring_missing"
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":             "production",
-			"JWT_SECRET":              wave57ValidSecret,
 			"STORAGE_DIR":             t.TempDir(),
 			"YREADER_SANDBOX_SOCKETS": filepath.Join(t.TempDir(), "unused.sock"),
 			"DATABASE_URL":            wave57WithAppName(t, dsn, appName),
@@ -479,7 +479,6 @@ func TestWave57CF0217_InitErrorPathsReturnAndRunDefers(t *testing.T) {
 		appName := "w57_cf0217_keyring_invalid"
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":                "development",
-			"JWT_SECRET":                 wave57ValidSecret,
 			"DATABASE_URL":               wave57WithAppName(t, dsn, appName),
 			"YREADER_HEADER_KEY_primary": "!!!not-valid-base64!!!",
 			wave57ObserveDSNEnv:          dsn,
@@ -510,7 +509,6 @@ func TestWave57CF0217_InitErrorPathsReturnAndRunDefers(t *testing.T) {
 
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":                "development",
-			"JWT_SECRET":                 wave57ValidSecret,
 			"DATABASE_URL":               wave57WithAppName(t, dsn, appName),
 			"YREADER_HEADER_KEY_primary": wave57ValidHeaderKey,
 			"STORAGE_DIR":                blockingFile,
@@ -544,11 +542,10 @@ func TestWave57CF0217_SeedUserPositiveControls(t *testing.T) {
 
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":       "development",
-			"JWT_SECRET":        wave57ValidSecret,
 			"DATABASE_URL":      wave57WithAppName(t, dsn, appName),
 			"SEED_USERNAME":     "w57_admin",
 			"SEED_PASSWORD":     "wave57-valid-password-123",
-			"REDIS_URL":         wave57PostSeedGuard,
+			"VALKEY_URL":        wave57PostSeedGuard,
 			wave57ObserveDSNEnv: dsn,
 			wave57AppNameEnv:    appName,
 		})
@@ -592,11 +589,10 @@ func TestWave57CF0217_SeedUserPositiveControls(t *testing.T) {
 
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":       "development",
-			"JWT_SECRET":        wave57ValidSecret,
 			"DATABASE_URL":      wave57WithAppName(t, dsn, appName),
 			"SEED_USERNAME":     "w57_second_admin",
 			"SEED_PASSWORD":     "wave57-valid-password-123",
-			"REDIS_URL":         wave57PostSeedGuard,
+			"VALKEY_URL":        wave57PostSeedGuard,
 			wave57ObserveDSNEnv: dsn,
 			wave57AppNameEnv:    appName,
 		})
@@ -621,9 +617,8 @@ func TestWave57CF0217_SeedUserPositiveControls(t *testing.T) {
 
 		res := wave57RunSubprocess(t, "run", map[string]string{
 			"ENVIRONMENT":       "development",
-			"JWT_SECRET":        wave57ValidSecret,
 			"DATABASE_URL":      wave57WithAppName(t, dsn, appName),
-			"REDIS_URL":         wave57PostSeedGuard,
+			"VALKEY_URL":        wave57PostSeedGuard,
 			wave57ObserveDSNEnv: dsn,
 			wave57AppNameEnv:    appName,
 		})
@@ -649,7 +644,6 @@ func TestWave57CF0217_MainTopLevelExitCodeContract(t *testing.T) {
 	t.Run("empty_database_url_exits_1", func(t *testing.T) {
 		res := wave57RunSubprocess(t, "main", map[string]string{
 			"ENVIRONMENT":  "development",
-			"JWT_SECRET":   wave57ValidSecret,
 			"DATABASE_URL": "",
 		})
 		if res.ExitCode != 1 {
@@ -660,7 +654,6 @@ func TestWave57CF0217_MainTopLevelExitCodeContract(t *testing.T) {
 	t.Run("missing_production_header_key_exits_1", func(t *testing.T) {
 		res := wave57RunSubprocess(t, "main", map[string]string{
 			"ENVIRONMENT":             "production",
-			"JWT_SECRET":              wave57ValidSecret,
 			"STORAGE_DIR":             t.TempDir(),
 			"YREADER_SANDBOX_SOCKETS": filepath.Join(t.TempDir(), "unused.sock"),
 			"DATABASE_URL":            dsn,
@@ -674,11 +667,10 @@ func TestWave57CF0217_MainTopLevelExitCodeContract(t *testing.T) {
 		wave57ResetUsers(t, dsn)
 		res := wave57RunSubprocess(t, "main", map[string]string{
 			"ENVIRONMENT":   "development",
-			"JWT_SECRET":    wave57ValidSecret,
 			"DATABASE_URL":  dsn,
 			"SEED_USERNAME": strings.Repeat("b", 65),
 			"SEED_PASSWORD": "wave57-seed-password",
-			"REDIS_URL":     wave57PostSeedGuard,
+			"VALKEY_URL":    wave57PostSeedGuard,
 		})
 		if res.ExitCode != 1 {
 			t.Fatalf("expected main() exit code 1, got %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)

@@ -68,7 +68,7 @@ func TestOPT05BookshelfConcurrentAdd(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.Header.Set("Authorization", "Bearer "+token)
+			applyTestAuth(req, token)
 			req.Header.Set("Content-Type", "application/json")
 			type reply struct {
 				code int

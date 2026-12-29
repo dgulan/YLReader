@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -67,7 +68,6 @@ func wave29NewHandler(t *testing.T, mutate func(pool *pgxpool.Pool, deps *api.De
 	content := service.NewContentService(pool, ft, sb, cache.NewMemory(), store, logger)
 	wp := service.NewWorkerPool(pool, 2, logger)
 	deps := api.Deps{
-		Auth:         service.NewAuthService(pool, []byte("test-secret-0123456789abcdef0123"), time.Minute, time.Hour),
 		Sources:      service.NewSourceService(pool).WithFetcher(ft),
 		Debug:        service.NewDebugService(pool, ft, sb),
 		Search:       service.NewSearchService(pool, ft, sb),
@@ -90,7 +90,15 @@ func wave29NewHandler(t *testing.T, mutate func(pool *pgxpool.Pool, deps *api.De
 	if mutate != nil {
 		mutate(pool, &deps)
 	}
-	return api.NewServer(deps).Handler(), pool, root
+	sessions, err := service.NewBrowserSessions(pool, service.DefaultBrowserPersistenceDays)
+	if err != nil {
+		t.Fatalf("init browser sessions: %v", err)
+	}
+	auth, err := api.NewBrowserAuth(sessions, "https://wave29.fixture.invalid")
+	if err != nil {
+		t.Fatalf("init browser auth: %v", err)
+	}
+	return api.NewServer(deps).BrowserHandler(auth), pool, root
 }
 
 func wave29Do(ctx context.Context, h http.Handler, method, target, token, contentType string, body []byte) (int, []byte) {
@@ -99,9 +107,11 @@ func wave29Do(ctx context.Context, h http.Handler, method, target, token, conten
 		r = bytes.NewReader(body)
 	}
 	req := httptest.NewRequest(method, target, r).WithContext(ctx)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
+	req.Host = "wave29.fixture.invalid"
+	req.TLS = &tls.ConnectionState{}
+	req.Header.Set("Origin", "https://wave29.fixture.invalid")
+	req.Header.Set("X-YLReader-CSRF", "1")
+	applyTestAuth(req, token)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -112,16 +122,35 @@ func wave29Do(ctx context.Context, h http.Handler, method, target, token, conten
 
 func wave29Login(t *testing.T, h http.Handler, username, password string) string {
 	t.Helper()
-	status, raw := wave29Do(t.Context(), h, http.MethodPost, "/api/v1/auth/login", "", "application/json",
-		mustJSON(t, map[string]string{"username": username, "password": password}))
-	if status != http.StatusOK {
-		t.Fatalf("login failed HTTP=%d body=%s", status, raw)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
+		bytes.NewReader(mustJSON(t, map[string]string{"username": username, "password": password}))).WithContext(t.Context())
+	req.Host = "wave29.fixture.invalid"
+	req.TLS = &tls.ConnectionState{}
+	req.Header.Set("Origin", "https://wave29.fixture.invalid")
+	req.Header.Set("X-YLReader-CSRF", "1")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login failed HTTP=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var out api.TokensResponse
-	if err := json.Unmarshal(raw, &out); err != nil || out.AccessToken == "" {
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.ID == "" {
 		t.Fatalf("decode login: %v", err)
 	}
-	return out.AccessToken
+	var secret string
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "__Host-ylreader_sid" {
+			secret = c.Value
+			break
+		}
+	}
+	if secret == "" {
+		t.Fatal("missing v2 session cookie")
+	}
+	return strings.Join([]string{"https://wave29.fixture.invalid", out.ID, rec.Header().Get("X-YLReader-Session"), secret}, "|")
 }
 
 func wave29ImportReq(ctx context.Context, h http.Handler, token, filename, title string, data []byte) (int, []byte) {

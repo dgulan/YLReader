@@ -89,7 +89,7 @@ func TestOPT09DeferredOffsetDoesNotPublishFromOldSourceRevision(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.Header.Set("Authorization", "Bearer "+token)
+			applyTestAuth(req, token)
 			type receipt struct {
 				status int
 				b      []byte

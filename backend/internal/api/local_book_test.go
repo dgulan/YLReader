@@ -134,9 +134,9 @@ func importBook(t *testing.T, base, token, filename string, title, author *strin
 	if err != nil {
 		t.Fatalf("new import request: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	applyTestAuth(req, token)
 	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := testHTTPClientFor(req.URL.String()).Do(req)
 	if err != nil {
 		t.Fatalf("import request: %v", err)
 	}
@@ -430,7 +430,6 @@ func newTestServerWithSentinel(t *testing.T, mutate func(pool *pgxpool.Pool, dep
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	deps := api.Deps{
-		Auth:         service.NewAuthService(pool, []byte("test-secret-0123456789abcdef0123"), time.Minute, time.Hour),
 		Sources:      service.NewSourceService(pool),
 		Books:        service.NewBookService(pool, store, logger),
 		Progress:     service.NewProgressService(pool),
@@ -449,14 +448,30 @@ func newTestServerWithSentinel(t *testing.T, mutate func(pool *pgxpool.Pool, dep
 		mutate(pool, &deps)
 	}
 	srv := api.NewServer(deps)
-	baseHandler := srv.Handler()
+	sessions, err := service.NewBrowserSessions(pool, service.DefaultBrowserPersistenceDays)
+	if err != nil {
+		t.Fatalf("init browser sessions: %v", err)
+	}
+	ts := httptest.NewUnstartedServer(nil)
+	origin := "https://" + ts.Listener.Addr().String()
+	auth, err := api.NewBrowserAuth(sessions, origin)
+	if err != nil {
+		ts.Close()
+		t.Fatalf("init browser auth: %v", err)
+	}
+	baseHandler := srv.BrowserHandler(auth)
 
 	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), testSentinelKey{}, testSentinelValue))
 		baseHandler.ServeHTTP(w, r)
 	})
-	ts := httptest.NewServer(wrapped)
-	t.Cleanup(ts.Close)
+	ts.Config.Handler = wrapped
+	ts.StartTLS()
+	unregister := registerTestClient(ts.URL, ts.Client())
+	t.Cleanup(func() {
+		unregister()
+		ts.Close()
+	})
 	return ts, pool
 }
 
@@ -905,10 +920,10 @@ func TestLocalImportPayloadTooLarge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	applyTestAuth(req, token)
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.ContentLength = int64(101 << 20)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := testHTTPClientFor(req.URL.String()).Do(req)
 	if err != nil {
 		t.Fatalf("huge import: %v", err)
 	}

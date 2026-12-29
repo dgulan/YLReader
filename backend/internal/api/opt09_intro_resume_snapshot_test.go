@@ -82,7 +82,7 @@ func TestOPT09IntroRefreshReturnsConsistentDeferredReadingState(t *testing.T) {
 				t.Fatal(err)
 			}
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+token)
+			applyTestAuth(req, token)
 			type receipt struct {
 				status int
 				b      []byte

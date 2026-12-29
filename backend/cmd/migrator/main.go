@@ -274,20 +274,18 @@ func readLegadoImportFile(path string) ([]json.RawMessage, error) {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: migrator <schema status|check|up [--production-confirm-db=<dbname>]> | <import-legado-sources --user=<username> --file=<path> [--dry-run] [--production-confirm-db=<dbname>]>")
+		return fmt.Errorf("usage: migrator <schema-v2 check|up [--production-confirm-db=<dbname>]|username-acl-enable|username-acl-disable> | <import-legado-sources --user=<username> --file=<path> [--dry-run] [--production-confirm-db=<dbname>]>")
 	}
 	switch args[0] {
-	case "schema":
-		return runSchema(args[1:])
 	case "schema-v2":
 		if len(args) > 1 && (args[1] == "username-acl-enable" || args[1] == "username-acl-disable") {
 			return runV2UsernameACL(args[1:])
 		}
-		return runSchemaFamily(args[1:], true)
+		return runSchemaV2(args[1:])
 	case "import-legado-sources":
 		return runImportLegadoSources(args[1:])
 	default:
-		return fmt.Errorf("usage: migrator <schema status|check|up [--production-confirm-db=<dbname>]> | <import-legado-sources --user=<username> --file=<path> [--dry-run] [--production-confirm-db=<dbname>]>")
+		return fmt.Errorf("usage: migrator <schema-v2 check|up [--production-confirm-db=<dbname>]|username-acl-enable|username-acl-disable> | <import-legado-sources --user=<username> --file=<path> [--dry-run] [--production-confirm-db=<dbname>]>")
 	}
 }
 
@@ -325,19 +323,13 @@ func runV2UsernameACL(args []string) error {
 	return nil
 }
 
-func runSchema(args []string) error { return runSchemaFamily(args, false) }
-
-// The v2 entry does not repurpose the historical v1 CLI or backup contracts.
-func runSchemaFamily(args []string, v2 bool) error {
-	if len(args) == 0 || (args[0] != "status" && args[0] != "check" && args[0] != "up") {
-		return fmt.Errorf("usage: migrator schema status|check|up [--production-confirm-db=<dbname>]")
+func runSchemaV2(args []string) error {
+	if len(args) == 0 || (args[0] != "check" && args[0] != "up") {
+		return fmt.Errorf("usage: migrator schema-v2 check|up [--production-confirm-db=<dbname>]")
 	}
 	sub := args[0]
-	if v2 && sub == "status" {
-		return fmt.Errorf("usage: migrator schema-v2 check|up")
-	}
 	if sub != "up" && len(args) != 1 {
-		return fmt.Errorf("usage: migrator schema %s", sub)
+		return fmt.Errorf("usage: migrator schema-v2 %s", sub)
 	}
 	var confirmDB string
 	if sub == "up" {
@@ -374,40 +366,16 @@ func runSchemaFamily(args []string, v2 bool) error {
 	}
 	defer pool.Close()
 
-	if v2 {
-		if sub == "up" {
-			if err = migration.UpV2(ctx, pool); err != nil {
-				return fmt.Errorf("v2 schema migration failed: %w", err)
-			}
-		}
-		identity, err := migration.CheckV2(ctx, pool)
-		if err != nil {
-			return fmt.Errorf("v2 schema check failed: %w", err)
-		}
-		fmt.Printf("schema-v2 %s: ok (instance %s)\n", sub, identity.InstanceID)
-		return nil
-	}
-
-	switch sub {
-	case "status":
-		entries, err := migration.Status(ctx, pool)
-		if err != nil {
-			return fmt.Errorf("cannot read migration status")
-		}
-		return json.NewEncoder(os.Stdout).Encode(entries)
-	case "check":
-		if err = repository.CheckSchema(ctx, pool); err != nil {
-			return fmt.Errorf("schema check failed: %w", err)
-		}
-	case "up":
-		if err = migration.Up(ctx, pool); err != nil {
-			return fmt.Errorf("schema migration failed: %w", err)
-		}
-		if err = repository.CheckSchema(ctx, pool); err != nil {
-			return fmt.Errorf("post-migration check failed: %w", err)
+	if sub == "up" {
+		if err = migration.UpV2(ctx, pool); err != nil {
+			return fmt.Errorf("v2 schema migration failed: %w", err)
 		}
 	}
-	fmt.Println("schema " + sub + ": ok")
+	identity, err := migration.CheckV2(ctx, pool)
+	if err != nil {
+		return fmt.Errorf("v2 schema check failed: %w", err)
+	}
+	fmt.Printf("schema-v2 %s: ok (instance %s)\n", sub, identity.InstanceID)
 	return nil
 }
 
@@ -440,8 +408,8 @@ func runImportLegadoSources(args []string) error {
 	}
 	defer pool.Close()
 
-	if err := repository.CheckSchema(ctx, pool); err != nil {
-		return fmt.Errorf("schema check failed: %w", err)
+	if _, err := migration.CheckV2(ctx, pool); err != nil {
+		return fmt.Errorf("v2 schema check failed: %w", err)
 	}
 
 	var userID uuid.UUID

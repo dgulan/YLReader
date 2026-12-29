@@ -333,8 +333,8 @@ class TestMakefileWiring(unittest.TestCase):
     def test_migrate_inlines_guard_before_psql(self):
         body = self.recipe("migrate")
         self.assertIn("$(DB_GUARD) --mode migrate", body)
-        self.assertIn("./cmd/migrator schema up", body)
-        self.assertLess(body.index("$(DB_GUARD)"), body.index("./cmd/migrator schema up"))
+        self.assertIn("./cmd/migrator schema-v2 up", body)
+        self.assertLess(body.index("$(DB_GUARD)"), body.index("./cmd/migrator schema-v2 up"))
         self.assertIn("&&", body)
 
     def test_setup_test_db_inlines_guard_before_all_psql_calls(self):
@@ -373,7 +373,7 @@ class TestMakefileWiring(unittest.TestCase):
             if re.match(r"^\s*DROP\s+TABLE\s+(IF\s+EXISTS\s+)?(public\.)?chapter_cache\s*;", ln, re.IGNORECASE)
         ]
         self.assertEqual(executable, [])
-        self.assertIn("Physical removal requires a separately authorized A2 migration.", sql)
+        self.assertIn("chapter_cache is deprecated by the architecture decision.", sql)
 
 
 class TestGuardExitCodes(unittest.TestCase):

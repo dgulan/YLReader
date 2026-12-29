@@ -222,9 +222,7 @@ func TestV2IsolatedDatabaseLifecycle(t *testing.T) {
 	t.Log("injected failing step rollback and bounded lock contention: passed")
 
 	old, _ := fresh("v1")
-	if err = Up(ctx, old); err != nil {
-		t.Fatal(err)
-	}
+	exec(old, "CREATE TABLE public.schema_migrations (version bigint PRIMARY KEY, name text NOT NULL, checksum char(64) NOT NULL); INSERT INTO public.schema_migrations(version,name,checksum) VALUES(1,'baseline_v1_5',repeat('a',64)); CREATE TABLE public.users(username text PRIMARY KEY, password_hash text NOT NULL)")
 	exec(old, "INSERT INTO users(username,password_hash) VALUES('preserve','synthetic')")
 	if err = UpV2(ctx, old); err == nil {
 		t.Fatal("v1 target adopted")

@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"yreader/backend/internal/engine/fetcher"
@@ -46,7 +45,7 @@ func wave28HTTP(t *testing.T, ctx context.Context, h http.HandlerFunc, noFlush b
 	t.Helper()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	router := NewServer(Deps{Log: logger}).Handler().(chi.Router)
+	router := NewServer(Deps{Log: logger}).baseRouter()
 	router.Post("/wave28/{case}", func(w http.ResponseWriter, r *http.Request) {
 		if len(alreadyLogged) > 0 && alreadyLogged[0] {
 			logger.Error("service commit probe completed")
