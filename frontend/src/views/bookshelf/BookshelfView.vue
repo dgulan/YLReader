@@ -11,7 +11,7 @@ import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
 import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
 import { isCacheJobId } from '@/views/admin/cacheTask'
-import { bookGroupIdentity, uniqueSourceCount, filterMultiSource, groupSearchResults, normalizedBookTitle, pickPreferredVariant, pickResultCover, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
+import { bookGroupIdentity, uniqueSourceCount, filterMultiSource, groupSearchResults, normalizedBookTitle, pickPreferredVariant, pickResultCover, searchBookIdentity, searchCoverCandidateKey, sortSearchResults, type SearchCoverCandidate, type SearchResultSort } from './searchResults'
 import { createSearchHistory } from './searchHistory'
 import { buildSearchScopeOptions, resolveSearchScope, SEARCH_SOURCE_LIMIT } from './searchScope'
 import { createShelfOrganization, orderShelf, observeChapters, acknowledgeBook, chapterDelta, shelfUpdateTargets, checkShelfUpdates, type ShelfSort, type ShelfOrganization, type ShelfUpdateProgress } from './shelfOrganization'
@@ -133,6 +133,15 @@ const failureSummary = computed(() => searchFailureSummary(search.value?.failure
 const addedUrls = ref<Record<string, string>>({})
 const partialGroups = ref<Model<'SearchGroup'>[]>([])
 const selectedVariants = ref<Record<string, string>>({})
+const failedSearchCovers = ref(new Set<string>())
+function markSearchCoverFailed(cover: SearchCoverCandidate) {
+  if (!cover.url || !cover.sourceId) return
+  const key = searchCoverCandidateKey(cover)
+  if (failedSearchCovers.value.has(key)) return
+  const next = new Set(failedSearchCovers.value)
+  next.add(key)
+  failedSearchCovers.value = next
+}
 const allResults = computed(() => {
   const arrivals = groupSearchResults(partialGroups.value)
   if (!search.value) return arrivals
@@ -151,7 +160,7 @@ const results = computed(() => sortSearchResults(filterMultiSource(allResults.va
     ...result,
     variants,
     current,
-    cover: pickResultCover(current, variants),
+    cover: pickResultCover(current, variants, failedSearchCovers.value),
   }]
 }))
 const removing = ref(false)
@@ -543,7 +552,7 @@ function resetSearchResults() {
   cancelSearch()
   searchState.value = 'idle'; search.value = undefined; partialGroups.value = []
   searched.value = undefined; searchProblem.value = ''
-  selectedVariants.value = {}; resultSource.value = ''; resultSort.value = 'relevance'; onlyMulti.value = false; activeSearchKeyword.value = ''; activeSearchScopeLabel.value = ''
+  selectedVariants.value = {}; failedSearchCovers.value = new Set(); resultSource.value = ''; resultSort.value = 'relevance'; onlyMulti.value = false; activeSearchKeyword.value = ''; activeSearchScopeLabel.value = ''
 }
 function clearSearch() {
   resetSearchResults()
@@ -784,7 +793,7 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
       <p v-if="allResults.length && !results.length && (onlyMulti || resultSource)" role="status">当前筛选条件下没有匹配结果，可放宽来源或取消仅看多源。</p>
       <section v-if="results.length" class="search-group" aria-label="搜书结果">
         <article v-for="result in results" :key="result.key" class="search-result">
-          <BookCover class="search-cover" :title="result.current.book.name" :source-id="result.cover.sourceId" :base="result.cover.base" :url="result.cover.url" />
+          <BookCover class="search-cover" :title="result.current.book.name" :source-id="result.cover.sourceId" :base="result.cover.base" :url="result.cover.url" @failed="markSearchCoverFailed(result.cover)" />
           <div class="search-copy">
             <div class="search-title-row">
               <h3>{{ result.current.book.name }}</h3>
@@ -1018,24 +1027,24 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
 .library :deep(.el-tabs__header) { margin-bottom: 8px; }
 .library :deep(.el-tabs__content) { overflow: visible; }
 .library :deep(.el-tabs__nav-wrap::after), .library :deep(.el-tabs__active-bar) { display: none; }
-.library :deep(.el-tabs__nav) { background: #e6e4da; padding: 3px; border-radius: 10px; display: inline-flex; gap: 4px; }
+.library :deep(.el-tabs__nav) { background: #eae8df; padding: 3px; border-radius: 10px; display: inline-flex; gap: 4px; }
 .library :deep(.el-tabs__item) {
-  height: 30px;
+  height: 28px;
   border-radius: 8px;
   font-size: 13px;
-  color: #3d5246;
-  background: rgba(252, 251, 248, .62);
-  border: 1px solid #d5dbd1;
+  color: #6b7a70;
+  background: rgba(252, 251, 248, .48);
+  border: 1px solid #e1e5dc;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 .library :deep(.el-tabs--top .el-tabs__item.is-top:nth-child(2)),
-.library :deep(.el-tabs--top .el-tabs__item.is-top:last-child) { padding: 0 13px; }
+.library :deep(.el-tabs--top .el-tabs__item.is-top:last-child) { padding: 0 12px; }
 .library :deep(.el-tabs__item.is-active) {
-  background: #fcfbf8;
-  color: #315d4d;
-  border-color: #c3cfc6;
+  background: #315d4d;
+  color: #fcfbf8;
+  border-color: #315d4d;
   font-weight: 600;
-  box-shadow: 0 1px 3px #24382f1a;
+  box-shadow: 0 1px 4px #24382f28;
 }
 .library :deep(.el-tabs__item:focus-visible) { outline: 2px solid #315d4d; outline-offset: -2px; }
 
@@ -1050,15 +1059,17 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
 }
 .shelf-organization label { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .shelf-organization :is(button, select) {
-  min-height: 32px;
+  min-height: 28px;
+  height: 28px;
   max-width: 100%;
-  padding: 3px 10px;
+  padding: 2px 9px;
   border: 1px solid var(--btn-border);
   border-radius: var(--radius-control);
   color: var(--btn-ink);
   background: var(--btn-bg);
   box-shadow: var(--btn-shadow);
   font-size: 12px;
+  line-height: 1.25;
 }
 .shelf-organization :is(button, select):enabled:hover { background: #e8eee6; }
 .shelf-organization button:disabled { opacity: .45; cursor: default; }
@@ -1087,7 +1098,7 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
   .shelf-filter-row { max-width: 100%; }
   .shelf-filter-submit { min-width: 66px; }
   .shelf-organization { margin: 2px 0 8px; gap: 6px; }
-  .shelf-organization :is(button, select) { min-height: 32px; padding: 3px 8px; }
+  .shelf-organization :is(button, select) { min-height: 28px; height: 28px; padding: 2px 8px; font-size: 12px; }
   .book-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 12px; }
   .book-card { padding: 0; background: transparent; box-shadow: none; border: 0; }
   .book-open > .book-cover { border-radius: 6px; }

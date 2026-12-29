@@ -17,7 +17,23 @@ import (
 )
 
 const DefaultDomainInterval = 500 * time.Millisecond
+const DefaultCoverDomainInterval = 50 * time.Millisecond
 const DefaultAdmissionTimeout = 5 * time.Second
+
+type coverImageContextKey struct{}
+
+// WithCoverImageRequest marks an outbound fetch as a static cover image proxy
+// request so it uses a dedicated lightweight domain pacing bucket instead of
+// contending with 500ms HTML/book-source rate limits or source concurrency slots.
+// All SSRF, scheme, redirect, size, and MIME checks remain identically enforced.
+func WithCoverImageRequest(ctx context.Context) context.Context {
+	return context.WithValue(ctx, coverImageContextKey{}, true)
+}
+
+func isCoverImageRequest(ctx context.Context) bool {
+	ok, _ := ctx.Value(coverImageContextKey{}).(bool)
+	return ok
+}
 
 var ErrRateLimit = errors.New("fetcher: domain admission unavailable")
 
@@ -62,9 +78,18 @@ func (l *DomainLimiter) acquire(ctx context.Context, u *url.URL) (func(), error)
 	if err != nil {
 		return nil, err
 	}
-	p, _ := ctx.Value(sourceContextKey{}).(sourcePolicy)
-	if p.err != nil {
-		return nil, errors.Join(ErrUpstreamError, ErrRateLimit)
+	coverReq := isCoverImageRequest(ctx)
+	interval := DefaultDomainInterval
+	if coverReq {
+		key = strings.Replace(key, "yreader:fetch:domain:v1:", "yreader:fetch:cover-domain:v1:", 1)
+		interval = DefaultCoverDomainInterval
+	}
+	var p sourcePolicy
+	if !coverReq {
+		p, _ = ctx.Value(sourceContextKey{}).(sourcePolicy)
+		if p.err != nil {
+			return nil, errors.Join(ErrUpstreamError, ErrRateLimit)
+		}
 	}
 	var store SourceAdmissionStore
 	var token string
@@ -90,7 +115,7 @@ func (l *DomainLimiter) acquire(ctx context.Context, u *url.URL) (func(), error)
 		if store != nil {
 			delay, err = store.TakeSource(ctx, key, p.key, token, p.limit, p.window, SourceLeaseDuration)
 		} else {
-			delay, err = l.store.Take(ctx, key, DefaultDomainInterval)
+			delay, err = l.store.Take(ctx, key, interval)
 		}
 		if ctx.Err() != nil {
 			if release != nil {
@@ -98,7 +123,7 @@ func (l *DomainLimiter) acquire(ctx context.Context, u *url.URL) (func(), error)
 			}
 			return nil, errors.Join(ErrUpstreamError, ErrRateLimit, ctx.Err())
 		}
-		maxDelay := DefaultDomainInterval
+		maxDelay := interval
 		if store != nil {
 			maxDelay = max(SourceLeaseDuration, p.window)
 		}

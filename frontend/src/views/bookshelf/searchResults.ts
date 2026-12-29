@@ -95,12 +95,27 @@ export function filterMultiSource(items: readonly BookGroup[], onlyMulti: boolea
   return items.filter(item => !onlyMulti || uniqueSourceCount(item) >= 2)
 }
 
-export function pickResultCover(current: Variant, variants: readonly Variant[]): { sourceId?: string; url?: string; base?: string } {
-  const own = current.book.cover_url?.trim()
-  if (own) return { sourceId: current.book.source_id, url: own, base: current.book.book_url }
-  for (const variant of variants) {
-    const candidate = variant.book.cover_url?.trim()
-    if (candidate) return { sourceId: variant.book.source_id, url: candidate, base: variant.book.book_url }
+export interface SearchCoverCandidate { sourceId?: string; url?: string; base?: string }
+
+export function searchCoverCandidateKey(candidate: SearchCoverCandidate): string {
+  return JSON.stringify([candidate.sourceId ?? '', candidate.url ?? '', candidate.base ?? ''])
+}
+
+export function pickResultCover(
+  current: Variant,
+  variants: readonly Variant[],
+  failedKeys?: ReadonlySet<string>,
+): SearchCoverCandidate {
+  const ordered = [current, ...variants.filter(v => v !== current)]
+  const seen = new Set<string>()
+  for (const variant of ordered) {
+    const url = variant.book.cover_url?.trim()
+    if (!url) continue
+    const candidate: SearchCoverCandidate = { sourceId: variant.book.source_id, url, base: variant.book.book_url }
+    const key = searchCoverCandidateKey(candidate)
+    if (seen.has(key) || failedKeys?.has(key)) continue
+    seen.add(key)
+    return candidate
   }
   return {}
 }
