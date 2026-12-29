@@ -97,22 +97,25 @@ func tocPage(volFirst bool, hrefs []string, next string) string {
 }
 
 type chapterItem struct {
-	ChapterIndex       *int    `json:"chapter_index"`
-	IsVolume           bool    `json:"is_volume"`
-	IsOverridden       *bool   `json:"is_overridden"`
-	OverrideStatus     *string `json:"override_status"`
-	OverrideSourceName *string `json:"override_source_name"`
-	SortOrder          int     `json:"sort_order"`
-	Title              string  `json:"title"`
-	Url                string  `json:"url"`
+	OverrideSourceVersion *int64  `json:"override_source_version"`
+	DisplayTitle          *string `json:"display_title"`
+	ChapterIndex          *int    `json:"chapter_index"`
+	IsVolume              bool    `json:"is_volume"`
+	IsOverridden          *bool   `json:"is_overridden"`
+	OverrideStatus        *string `json:"override_status"`
+	OverrideSourceName    *string `json:"override_source_name"`
+	SortOrder             int     `json:"sort_order"`
+	Title                 string  `json:"title"`
+	Url                   string  `json:"url"`
 }
 
 type chapterListResp struct {
-	BookID      uuid.UUID     `json:"book_id"`
-	Items       []chapterItem `json:"items"`
-	RefreshedAt *string       `json:"refreshed_at"`
-	SourceID    uuid.UUID     `json:"source_id"`
-	Total       int           `json:"total"`
+	SourceVersion *int64        `json:"source_version"`
+	BookID        uuid.UUID     `json:"book_id"`
+	Items         []chapterItem `json:"items"`
+	RefreshedAt   *string       `json:"refreshed_at"`
+	SourceID      uuid.UUID     `json:"source_id"`
+	Total         int           `json:"total"`
 }
 
 func getChapters(t *testing.T, base, token, bookID, query string) (int, chapterListResp) {

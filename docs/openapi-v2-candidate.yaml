@@ -959,8 +959,8 @@ paths:
           writeCSRF: []
       tags: [reader]
       operationId: deleteChapterOverride
-      summary: 重置单章覆盖（移除覆盖并清理该章 override 缓存，恢复原激活源）
-      description: 删除单章覆盖并恢复该章节使用书籍活跃源。
+      summary: 重置单章覆盖并恢复激活书源
+      description: 幂等删除覆盖记录，恢复激活书源。服务端不逐键删除旧正文，按来源和目标 URL 校验命中并按 TTL 过期。
       responses:
         '204':
           description: 已重置
@@ -974,7 +974,7 @@ paths:
       tags: [reader]
       operationId: getChapterContent
       summary: 章节正文（`chapter_index` 与 `chapter_id` 二选一）
-      description: 按 chapter_index 或 chapter_id 读取正文，两者必须且只能提供一个；返回实际来源与相邻章节。
+      description: 按 chapter_index 或 chapter_id 读取正文，二者必须且只能提供一个。服务端自动选择来源。显式 source_id 或 prefetch=true 返回 400 validation_error。批量预热使用 POST /books/{bookId}/cache。
       parameters:
         - name: chapter_index
           in: query
@@ -986,13 +986,6 @@ paths:
           description: >-
             chapter_index 与 chapter_id 必须提供且仅提供其一；都缺失或都提供时返回 400 validation_error。
           schema: { type: integer, minimum: 1, format: int64 }
-        - name: source_id
-          in: query
-          schema: { type: string, format: uuid }
-        - name: prefetch
-          in: query
-          description: 预热下一章（不返回正文）
-          schema: { type: boolean, default: false }
         - name: refresh
           in: query
           description: 跳过在线章节正文缓存，重新抓取完整章节，成功后更新缓存。
@@ -1240,7 +1233,7 @@ paths:
       tags: [replace-rules]
       operationId: listReplaceRules
       summary: 替换规则列表
-      description: 返回当前用户正文替换规则及执行顺序。
+      description: 返回当前用户替换规则及执行顺序。title 作用于章节展示标题，content 作用于正文，all 作用于两者。
       parameters:
         - name: enabled
           in: query
@@ -2189,6 +2182,7 @@ components:
           description: 可读章节序号 0..N-1；卷名行（is_volume=true）为 null
         sort_order: { type: integer, minimum: 0, description: 目录展示顺序（含卷名） }
         title: { type: string }
+        display_title: { type: string, description: 标题规则生效后的展示文本。缺省时使用 title，进度定位仍使用原始标题。 }
         normalized_title: { type: string }
         url: { type: string }
         is_volume: { type: boolean }
@@ -2197,9 +2191,11 @@ components:
         published_at: { type: string, format: date-time, nullable: true }
         is_overridden: { type: boolean, default: false }
         override_source_id: { type: string, format: uuid, nullable: true }
+        override_source_version: { type: integer, format: int64, description: 覆盖书源的配置版本 }
         override_source_name: { type: string, nullable: true }
         override_url: { type: string, format: uri, nullable: true }
         override_status:
+          description: 仅 active 时 is_overridden 为真。stale 保留记录供清除，正文使用激活书源。
           type: string
           enum: [active, stale]
           nullable: true
@@ -2210,6 +2206,7 @@ components:
       properties:
         book_id: { type: string, format: uuid }
         source_id: { type: string, format: uuid }
+        source_version: { type: integer, format: int64, description: 目录书源的配置版本 }
         total: { type: integer, minimum: 0, description: 可读章节数（不含卷名行） }
         refreshed_at: { type: string, format: date-time, nullable: true }
         items:
@@ -2225,6 +2222,7 @@ components:
         chapter:
           $ref: '#/components/schemas/Chapter'
         content: { type: string }
+        source_version: { type: integer, format: int64, description: 实际在线正文书源的配置版本 }
         prev_chapter_index: { type: integer, nullable: true }
         next_chapter_index: { type: integer, nullable: true }
         cached: { type: boolean }

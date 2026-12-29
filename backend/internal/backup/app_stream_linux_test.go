@@ -81,3 +81,20 @@ func TestAppArchiveStreamEndAndIdentity(t *testing.T) {
 		t.Fatal("bounded reader accepted more than the ceiling")
 	}
 }
+
+func TestAppArchiveRequiresRaw32ByteKey(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "fixture.key")
+	for _, size := range []int{31, 32, 33, 44, 64} {
+		if err := os.WriteFile(path, bytes.Repeat([]byte{'x'}, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := v2AEAD(t.Context(), path)
+		if (err == nil) != (size == 32) {
+			t.Fatalf("unexpected key acceptance for %d bytes: %v", size, err)
+		}
+	}
+}

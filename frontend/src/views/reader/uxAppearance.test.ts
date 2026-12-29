@@ -30,7 +30,7 @@ async function setup(opts: {
   initial: Model<'Progress'>; indices?: number[]; reportedTotal?: number; adjusted?: Model<'Progress'>;
   draft?: { index: number; offset: number; base: Model<'Progress'> }; bookmark?: number;
   extras?: Model<'Chapter'>[]; tocOffline?: boolean; failIndex?: number; hold?: Promise<void>;
-  bookType?: 'online' | 'local'; overridden?: boolean; chapterTitle?: string;
+  bookType?: 'online' | 'local'; overridden?: boolean; chapterTitle?: string; displayTitle?: string;
 }) {
   for (const name of ['showModal', 'close'] as const) if (!HTMLDialogElement.prototype[name]) Object.defineProperty(HTMLDialogElement.prototype, name, {
     configurable: true, value(this: HTMLDialogElement) { this.open = name === 'showModal' },
@@ -45,7 +45,7 @@ async function setup(opts: {
   const draft = opts.draft ? { ...opts.draft, key, owner, dirty: true } : undefined
   if (draft) await db.positions.put(draft)
   const localPut = vi.spyOn(db.positions, 'put')
-  const rows = (opts.indices ?? [0, 10]).map(i => ({ ...row(i), is_overridden: Boolean(opts.overridden) }))
+  const rows = (opts.indices ?? [0, 10]).map(i => ({ ...row(i), display_title: opts.displayTitle, is_overridden: Boolean(opts.overridden) }))
   const total = opts.reportedTotal ?? rows.length
   vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('unexpected fetch'))))
   vi.spyOn(api, 'settings').mockResolvedValue({})
@@ -97,6 +97,12 @@ it.each([
   await setup({ initial: pos(0, 0, 3), chapterTitle })
   await vi.waitFor(() => expect(visibleTitle()).toBe(chapterTitle))
   expect(host!.querySelector('.reader-kicker')?.textContent).toBe(details)
+})
+
+it('uses the live display title and preserves the original directory entry', async () => {
+  await setup({ initial: pos(0, 0, 3), displayTitle: '展示章名', chapterTitle: '原始章名' })
+  await vi.waitFor(() => expect(visibleTitle()).toBe('展示章名'))
+  await vi.waitFor(async () => expect((await db.books.get(key))?.toc.items[0]?.title).toBe('可读目录条目 0'))
 })
 
 it('applies the locally saved 书卷 palette through ReaderView without syncing a new server enum', async () => {

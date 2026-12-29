@@ -418,17 +418,25 @@ type CacheBookRequest struct {
 // Chapter defines model for Chapter.
 type Chapter struct {
 	// ChapterIndex 可读章节序号 0..N-1；卷名行（is_volume=true）为 null
-	ChapterIndex       *int                   `json:"chapter_index"`
-	Id                 int64                  `json:"id"`
-	IsOverridden       *bool                  `json:"is_overridden,omitempty"`
-	IsVip              *bool                  `json:"is_vip,omitempty"`
-	IsVolume           bool                   `json:"is_volume"`
-	NormalizedTitle    string                 `json:"normalized_title"`
-	OverrideSourceId   *openapi_types.UUID    `json:"override_source_id"`
-	OverrideSourceName *string                `json:"override_source_name"`
-	OverrideStatus     *ChapterOverrideStatus `json:"override_status"`
-	OverrideUrl        *string                `json:"override_url"`
-	PublishedAt        *time.Time             `json:"published_at"`
+	ChapterIndex *int `json:"chapter_index"`
+
+	// DisplayTitle 标题规则生效后的展示文本。缺省时使用 title，进度定位仍使用原始标题。
+	DisplayTitle       *string             `json:"display_title,omitempty"`
+	Id                 int64               `json:"id"`
+	IsOverridden       *bool               `json:"is_overridden,omitempty"`
+	IsVip              *bool               `json:"is_vip,omitempty"`
+	IsVolume           bool                `json:"is_volume"`
+	NormalizedTitle    string              `json:"normalized_title"`
+	OverrideSourceId   *openapi_types.UUID `json:"override_source_id"`
+	OverrideSourceName *string             `json:"override_source_name"`
+
+	// OverrideSourceVersion 覆盖书源的配置版本
+	OverrideSourceVersion *int64 `json:"override_source_version,omitempty"`
+
+	// OverrideStatus 仅 active 时 is_overridden 为真。stale 保留记录供清除，正文使用激活书源。
+	OverrideStatus *ChapterOverrideStatus `json:"override_status"`
+	OverrideUrl    *string                `json:"override_url"`
+	PublishedAt    *time.Time             `json:"published_at"`
 
 	// SortOrder 目录展示顺序（含卷名）
 	SortOrder int    `json:"sort_order"`
@@ -437,7 +445,7 @@ type Chapter struct {
 	WordCount int    `json:"word_count"`
 }
 
-// ChapterOverrideStatus defines model for Chapter.OverrideStatus.
+// ChapterOverrideStatus 仅 active 时 is_overridden 为真。stale 保留记录供清除，正文使用激活书源。
 type ChapterOverrideStatus string
 
 // ChapterContent defines model for ChapterContent.
@@ -451,9 +459,12 @@ type ChapterContent struct {
 	PrevChapterIndex      *int                  `json:"prev_chapter_index"`
 
 	// SourceId 实际正文来源；override 生效时为 override.source_id，否则为 active_source_id
-	SourceId  *openapi_types.UUID `json:"source_id"`
-	TraceId   *string             `json:"trace_id"`
-	WordCount int                 `json:"word_count"`
+	SourceId *openapi_types.UUID `json:"source_id"`
+
+	// SourceVersion 实际在线正文书源的配置版本
+	SourceVersion *int64  `json:"source_version,omitempty"`
+	TraceId       *string `json:"trace_id"`
+	WordCount     int     `json:"word_count"`
 }
 
 // ChapterList defines model for ChapterList.
@@ -464,6 +475,9 @@ type ChapterList struct {
 	Items       []Chapter          `json:"items"`
 	RefreshedAt *time.Time         `json:"refreshed_at"`
 	SourceId    openapi_types.UUID `json:"source_id"`
+
+	// SourceVersion 目录书源的配置版本
+	SourceVersion *int64 `json:"source_version,omitempty"`
 
 	// Total 可读章节数（不含卷名行）
 	Total int `json:"total"`
@@ -1184,11 +1198,7 @@ type GetChapterContentParams struct {
 	ChapterIndex *int `form:"chapter_index,omitempty" json:"chapter_index,omitempty"`
 
 	// ChapterId chapter_index 与 chapter_id 必须提供且仅提供其一；都缺失或都提供时返回 400 validation_error。
-	ChapterId *int64              `form:"chapter_id,omitempty" json:"chapter_id,omitempty"`
-	SourceId  *openapi_types.UUID `form:"source_id,omitempty" json:"source_id,omitempty"`
-
-	// Prefetch 预热下一章（不返回正文）
-	Prefetch *bool `form:"prefetch,omitempty" json:"prefetch,omitempty"`
+	ChapterId *int64 `form:"chapter_id,omitempty" json:"chapter_id,omitempty"`
 
 	// Refresh 跳过在线章节正文缓存，重新抓取完整章节，成功后更新缓存。
 	Refresh *bool `form:"refresh,omitempty" json:"refresh,omitempty"`

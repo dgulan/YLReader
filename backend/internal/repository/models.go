@@ -121,6 +121,7 @@ type BookSourceMapping struct {
 
 // Chapter 是目录中的一行；卷名行 is_volume=true 且 chapter_index=NULL。
 type Chapter struct {
+	DisplayTitle    *string `json:"-"` // Read-time projection only, never persisted.
 	ID              int64
 	BookID          uuid.UUID
 	SourceID        uuid.UUID

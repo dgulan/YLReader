@@ -8,6 +8,7 @@ let app: App
 let host: HTMLDivElement
 const bookId = ref('book-1')
 const isOverridden = ref(false)
+const stale = ref(false)
 const updatedEvents: number[] = []
 const child = ref<InstanceType<typeof ChapterOverrideDialog>>()
 
@@ -22,6 +23,7 @@ beforeEach(() => {
   for(const k of Object.keys(sessionStorage))if(k.startsWith("ylreader:unconfirmed-reader:"))sessionStorage.removeItem(k)
   bookId.value = 'book-1'
   isOverridden.value = false
+  stale.value = false
   updatedEvents.length = 0
   setSession({
     access_token: 'a',
@@ -46,6 +48,7 @@ beforeEach(() => {
         chapterIndex: 3,
         chapterTitle: '第四章 试抓测试',
         isOverridden: isOverridden.value,
+        stale: stale.value,
         onUpdated: (idx: number) => updatedEvents.push(idx),
       }),
   })
@@ -205,4 +208,17 @@ it('R2-R1-02 a 502 with unverified business envelope is not an explicit trial re
  const request=vi.spyOn(api,'setChapterOverride').mockRejectedValue(new ApiError(502,'source_request_failed',null))
  await child.value!.open();submitAddress('https://fixture.invalid/bad');await vi.waitFor(()=>expect(host.textContent).toContain('未确认'))
  expect(submitButton().disabled).toBe(true);submitAddress('https://fixture.invalid/good');expect(request).toHaveBeenCalledTimes(1)
+})
+
+it('lets the reader clear a stale record without describing it as active', async () => {
+  stale.value = true
+  await nextTick()
+  vi.spyOn(api, 'sources').mockResolvedValue(fixtureSourcePage)
+  const clear = vi.spyOn(api, 'deleteChapterOverride').mockResolvedValue(undefined)
+  await child.value!.open()
+  expect(host.textContent).toContain('单章覆盖已失效')
+  expect(host.textContent).not.toContain('当前正在使用')
+  Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('清除本章覆盖'))!.click()
+  await vi.waitFor(() => expect(updatedEvents).toEqual([3]))
+  expect(clear).toHaveBeenCalledOnce()
 })

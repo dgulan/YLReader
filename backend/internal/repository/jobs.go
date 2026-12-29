@@ -205,7 +205,7 @@ func (r *JobRepository) RenewLease(ctx context.Context, q Querier, claim JobClai
 }
 
 // ReclaimExpired marks conclusively expired or abandoned legacy claims failed.
-// It never requeues work or infers an outcome from a worker's hostname.
+// Only local book cleanup is requeued. Hostnames are never ownership evidence.
 func (r *JobRepository) ReclaimExpired(ctx context.Context, q Querier, legacyMaxAge time.Duration) (int64, error) {
 	if legacyMaxAge.Milliseconds() <= 0 {
 		return 0, errors.New("legacy job maximum age must be positive")

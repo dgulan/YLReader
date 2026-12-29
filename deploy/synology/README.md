@@ -36,6 +36,19 @@ sudo bash init-synology.sh 192.168.1.10 18443
 
 ---
 
+### 确认改名权限
+
+使用支持 `YLREADER_V2_FRESH_USERNAME_ACL` 的新镜像时，模板仅在空库初始化事务内授予应用角色 `UPDATE (username)`。重跑迁移不会恢复管理员撤销的授权。模板当前固定的 v2.0.0 镜像忽略该变量，**首次安装该版本还需执行以下步骤**。已有实例仅在决定开启改名时执行。
+
+在项目目录运行以下命令，核对输出的实例 UUID 和项目记录或首次迁移日志。若不一致、未完成初始化或处于恢复状态，停止操作。将第二条命令的占位符替换为核对过的 UUID。需要撤销时将 `username-acl-enable` 换为 `username-acl-disable`，其余参数不变。
+
+```bash
+sudo docker compose -p ylreader-v2 run --rm --no-deps -T migrate schema-v2 check
+sudo docker compose -p ylreader-v2 run --rm --no-deps -T migrate schema-v2 username-acl-enable --instance='已核对的UUID' --production-confirm-db=ylreader_v2
+```
+
+如果旧初始化脚本失败，PostgreSQL 不会在非空数据目录重放脚本。先保留卷并核实初始化状态，禁止删除卷后重试。
+
 ## 三、登录与客户端证书信任
 
 1. 在 SSH 终端查看随机生成的初始 `admin` 密码（勿复制到聊天或日志）：
@@ -51,5 +64,16 @@ sudo bash init-synology.sh 192.168.1.10 18443
 
 ## 四、升级与网段冲突排查
 
-- **版本升级**：修改 `.env` 中的 `YLREADER_APP_IMAGE` 和 `YLREADER_WORKER_IMAGE` 标签，在 Container Manager「项目」中点击 **操作 → 清理并重新构建（Build）** 即可（数据均在具名卷 `pg`、`storage`、`cache`、`cover_cache` 中，不会丢失）。
+**禁止使用「清理」、删除项目或带 `-v` 的下线命令升级。** 模板的具名卷由项目管理。先验证可恢复的 Format 2 备份，另存原版本、配置、密钥、证书和项目卷清单。只在目标版本明确支持原地升级时继续。保持原目录、项目名称和卷映射，核对镜像摘要并同步更新 App 与 Worker。在原项目目录执行以下命令，每一步成功再继续。
+
+```bash
+sudo docker compose -p ylreader-v2 config --quiet
+sudo docker compose -p ylreader-v2 pull app worker1 worker2
+sudo docker compose -p ylreader-v2 stop app worker1 worker2
+sudo docker compose -p ylreader-v2 up -d
+sudo docker compose -p ylreader-v2 ps -a
+```
+
+确认迁移与权限容器退出码为 0、应用健康、原账号和本地书可读。失败时保留卷和日志，按该版恢复说明处理。只有确认数据库兼容才可回切镜像。
+
 - **网段冲突**：如果 NAS 已有 `172.30.88.0/24` 或 `172.30.89.0/24` 网段，在 `.env` 中将 `YLREADER_V2_SUBNET`、`YLREADER_V2_PG_IP`、`YLREADER_V2_VALKEY_IP`、`YLREADER_V2_EGRESS_SUBNET` 调整为其他空闲网段后重建项目。

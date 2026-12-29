@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -136,7 +137,10 @@ func (p *auditS3JobInsertPool) Exec(context.Context, string, ...any) (pgconn.Com
 func (p *auditS3JobInsertPool) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return nil, nil
 }
-func (p *auditS3JobInsertPool) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+func (p *auditS3JobInsertPool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := ctx.Err(); err != nil {
+		return auditS3Row{fn: func(...any) error { return err }}
+	}
 	if strings.Contains(sql, "INSERT INTO jobs") && len(args) >= 3 {
 		p.insertedType, _ = args[1].(string)
 		p.insertedPayload, _ = args[2].(json.RawMessage)
@@ -145,7 +149,9 @@ func (p *auditS3JobInsertPool) QueryRow(_ context.Context, sql string, args ...a
 		return nil
 	}}
 }
-func (p *auditS3JobInsertPool) Begin(context.Context) (pgx.Tx, error) { return nil, errors.New("unused") }
+func (p *auditS3JobInsertPool) Begin(context.Context) (pgx.Tx, error) {
+	return nil, errors.New("unused")
+}
 
 func TestAuditS3ImportCleanupFailurePersistsCleanupJob(t *testing.T) {
 	pool := &auditS3JobInsertPool{}
@@ -163,5 +169,35 @@ func TestAuditS3ImportCleanupFailurePersistsCleanupJob(t *testing.T) {
 	}
 	if pool.insertedType != "full_cache" || !strings.Contains(string(pool.insertedPayload), repository.LocalBookCleanupOp) || !strings.Contains(string(pool.insertedPayload), bid.String()) {
 		t.Fatalf("unexpected persisted cleanup job: type=%q payload=%s", pool.insertedType, string(pool.insertedPayload))
+	}
+}
+
+type timeoutCleanupStorage struct{ auditS3FailingStorage }
+
+func (timeoutCleanupStorage) DeletePrefix(ctx context.Context, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestCleanupEnqueuesAfterDeleteDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pool := &auditS3JobInsertPool{}
+		notices := 0
+		svc := ImportService{pool: pool, storage: timeoutCleanupStorage{}, notifyJobs: func() { notices++ }}
+		id := uuid.New()
+		svc.cleanupBook(uuid.New(), id)
+		if notices != 1 || !strings.Contains(string(pool.insertedPayload), "local/"+id.String()+"/") {
+			t.Fatalf("cleanup after timeout: notices=%d payload=%s", notices, pool.insertedPayload)
+		}
+	})
+}
+
+func TestV2WorkerLeaseDefaults(t *testing.T) {
+	a, b := NewWorkerPool(nil, 1, nil), NewWorkerPool(nil, 1, nil)
+	if _, err := uuid.Parse(a.workerID); err != nil || a.workerID == b.workerID {
+		t.Fatal("expected independent worker UUIDs")
+	}
+	if a.leaseTTL != 2*time.Minute || a.reaperInterval != time.Minute || repository.DefaultLegacyJobMaxAge != 2*time.Hour {
+		t.Fatal("lease defaults changed: check architecture section 6.2.3")
 	}
 }

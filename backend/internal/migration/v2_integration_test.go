@@ -64,6 +64,24 @@ func TestV2IsolatedDatabaseLifecycle(t *testing.T) {
 		exec(admin, "REVOKE TEMPORARY,CREATE ON DATABASE "+pgx.Identifier{n}.Sanitize()+" FROM PUBLIC")
 		return pool(n, "ylreader_migrator"), pool(n, "ylreader_app")
 	}
+	gui, guiApp := fresh("gui")
+	checkACL := func(db *pgxpool.Pool, want bool) {
+		t.Helper()
+		var column, table bool
+		err := db.QueryRow(ctx, "SELECT has_column_privilege('public.users','username','UPDATE'),has_table_privilege('public.users','UPDATE')").Scan(&column, &table)
+		if err != nil || column != want || table {
+			t.Fatalf("username ACL=%t table=%t want column=%t: %v", column, table, want, err)
+		}
+	}
+	if err := UpV2WithFreshUsernameACL(ctx, gui); err != nil {
+		t.Fatal(err)
+	}
+	checkACL(guiApp, true)
+	exec(gui, "REVOKE UPDATE (username) ON public.users FROM ylreader_app")
+	if err := UpV2WithFreshUsernameACL(ctx, gui); err != nil {
+		t.Fatal(err)
+	}
+	checkACL(guiApp, false)
 	m, a := fresh("good")
 	if _, err = CheckV2(ctx, a); err == nil {
 		t.Fatal("uninitialized database became ready")
@@ -81,6 +99,7 @@ func TestV2IsolatedDatabaseLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	checkACL(a, false)
 	first, err := CheckV2(ctx, a)
 	if err != nil || first.InstanceID == "" {
 		t.Fatalf("app readiness: %v", err)

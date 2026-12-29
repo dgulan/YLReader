@@ -178,11 +178,12 @@ func (r *ChapterRepository) HasReadable(ctx context.Context, q Querier, userID, 
 // TOCChapter 是目录行 + 单章覆盖关联（override 通过 chapter_index 关联）。
 type TOCChapter struct {
 	Chapter
-	IsOverridden       bool
-	OverrideStatus     *string
-	OverrideSourceID   *uuid.UUID
-	OverrideSourceName *string
-	OverrideURL        *string
+	IsOverridden          bool
+	OverrideStatus        *string
+	OverrideSourceID      *uuid.UUID
+	OverrideSourceName    *string
+	OverrideSourceVersion *int64
+	OverrideURL           *string
 }
 
 // ListWithOverrides 读取某源完整目录（按 sort_order 升序）并 LEFT JOIN
@@ -206,11 +207,11 @@ func (r *ChapterRepository) ListWithOverridesAndRefreshTime(ctx context.Context,
 		) AS last_synced_at) stamp
 		LEFT JOIN LATERAL (
 		SELECT `+chapterColumns+`,
-			(o.id IS NOT NULL) AS is_overridden,
+			COALESCE(o.status = 'active', false) AS is_overridden,
 			o.status,
 			o.source_id,
 			o.chapter_url,
-			s.book_source_name
+			s.book_source_name, s.version
 		FROM chapters c
 		JOIN books b ON b.id = c.book_id AND b.user_id = $1
 		LEFT JOIN chapter_source_overrides o
@@ -235,7 +236,7 @@ func (r *ChapterRepository) ListWithOverridesAndRefreshTime(ctx context.Context,
 		var row TOCChapter
 		targets := append([]any{&refreshedAt}, chapterScanTargets(&row.Chapter)...)
 		targets = append(targets, &row.IsOverridden, &row.OverrideStatus,
-			&row.OverrideSourceID, &row.OverrideURL, &row.OverrideSourceName)
+			&row.OverrideSourceID, &row.OverrideURL, &row.OverrideSourceName, &row.OverrideSourceVersion)
 		// A TOC with no rows still carries the possibly null mapping timestamp.
 		hasChapter := rows.RawValues()[1] != nil
 		if !hasChapter {

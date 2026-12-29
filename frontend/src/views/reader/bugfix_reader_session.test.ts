@@ -211,7 +211,9 @@ it('P2-3 override refresh updates cached directory to match offline refreshed co
  const q=await open()
  vi.spyOn(api,'sources').mockResolvedValue({items:[],total:0,page:1,page_size:100})
  vi.spyOn(api,'setChapterOverride').mockResolvedValue({book_id:id,chapter_index:0,source_id:'override',source_name:'Fixture',chapter_url:'https://fixture.invalid/new',content_preview:'合成正文',status:'active',created_at:'',updated_at:''})
- vi.mocked(api.content).mockResolvedValue({chapter:{...row,is_overridden:true,override_source_id:'override',override_url:'https://fixture.invalid/new'},source_id:'override',cached:false,is_overridden:true,word_count:12,content:'合成替换正文'})
+ const target = {...row,is_overridden:true,override_status:'active' as const,override_source_id:'override',override_url:'https://fixture.invalid/new',override_source_version:3}
+ vi.mocked(api.chapters).mockResolvedValue({book_id:id,source_id:source,source_version:1,total:1,items:[target]})
+ vi.mocked(api.content).mockResolvedValue({chapter:target,source_id:'override',source_version:3,cached:true,is_overridden:true,word_count:12,content:'合成替换正文'})
  const btn=(t:string)=>[...host!.querySelectorAll('button')].find(b=>b.textContent?.trim()===t)!
  btn('设置').click();await vi.waitFor(()=>expect(btn('单章换源')).toBeDefined());btn('单章换源').click()
  await vi.waitFor(()=>expect(host!.querySelector<HTMLDialogElement>('dialog.override-dialog')?.open).toBe(true))
@@ -220,6 +222,8 @@ it('P2-3 override refresh updates cached directory to match offline refreshed co
  await vi.waitFor(()=>expect(input.disabled).toBe(false))
  input.closest('form')!.dispatchEvent(new Event('submit',{cancelable:true}))
  await vi.waitFor(()=>expect(host!.querySelector('.chapter-body')?.textContent).toContain('合成替换正文'))
+ expect(vi.mocked(api.content).mock.calls.at(-1)?.[3]).not.toBe(true)
+ await vi.waitFor(async()=>expect((await db.chapters.get(key+':0'))?.content).toMatchObject({source_id:'override',source_version:3,chapter:target}))
  await vi.waitFor(async()=>expect((await db.books.get(key))?.toc.items[0]).toMatchObject({is_overridden:true,override_source_id:'override',override_url:'https://fixture.invalid/new'}))
  expect(q.save).not.toHaveBeenCalled()
 })

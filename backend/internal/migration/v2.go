@@ -120,7 +120,17 @@ func checkV2(ctx context.Context, db Database, steps []v2Step) (V2Identity, erro
 // reset a previous install, or repair a nonempty database missing its ledger.
 func UpV2(ctx context.Context, db Beginner) error { return runV2(ctx, db, v2Steps(), "5s") }
 
+// UpV2WithFreshUsernameACL grants only during the initial empty-database
+// transaction. Reapplying the GUI template must never undo an explicit REVOKE.
+func UpV2WithFreshUsernameACL(ctx context.Context, db Beginner) error {
+	return migrateV2(ctx, db, v2Steps(), "5s", true)
+}
+
 func runV2(ctx context.Context, db Beginner, steps []v2Step, lockTimeout string) error {
+	return migrateV2(ctx, db, steps, lockTimeout, false)
+}
+
+func migrateV2(ctx context.Context, db Beginner, steps []v2Step, lockTimeout string, freshUsernameACL bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	tx, err := db.Begin(ctx)
@@ -185,6 +195,11 @@ func runV2(ctx context.Context, db Beginner, steps []v2Step, lockTimeout string)
 	}
 	if _, err = checkV2(ctx, tx, steps); err != nil {
 		return err
+	}
+	if !marker && freshUsernameACL {
+		if err = applyUsernameACL(ctx, tx, true); err != nil {
+			return fmt.Errorf("fresh username ACL: %w", err)
+		}
 	}
 	return tx.Commit(ctx)
 }

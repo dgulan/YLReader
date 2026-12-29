@@ -33,17 +33,19 @@ const (
 	maxContentPages      = 20
 	maxContentTotalBytes = 16 << 20
 	contentBudget        = 10 * time.Second
-	paginatedBudget    = 60 * time.Second
-	contentPageDelay   = 150 * time.Millisecond
-	contentCacheTTL    = 7 * 24 * time.Hour
-	contentCachePrefix = "yreader:cache:content"
-	contentPreviewMax  = 0 // 正文不截断；此处仅为对齐契约保留语义位
+	paginatedBudget      = 60 * time.Second
+	contentPageDelay     = 150 * time.Millisecond
+	contentCacheTTL      = 7 * 24 * time.Hour
+	contentCachePrefix   = "yreader:cache:content"
+	contentPreviewMax    = 0 // 正文不截断；此处仅为对齐契约保留语义位
 )
 
 var errContentLocalDependency = errors.New("content: local dependency failed")
 
 // ChapterContentView 是 /content 的服务层返回（Chapter 为活跃源逻辑章节）。
 type ChapterContentView struct {
+	SourceVersion         int64
+	Override              *repository.ChapterSourceOverride
 	BookID                uuid.UUID
 	SourceID              uuid.UUID
 	Chapter               *repository.Chapter
@@ -151,13 +153,14 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	// 单章覆盖路由：命中 active 覆盖则正文改走覆盖源，但 chapter 仍是活跃源元数据。
 	targetSourceID := activeSourceID
 	targetURL := chapter.URL
-	isOverridden := false
-	if o, oerr := s.overrides.Get(ctx, s.pool, userID, bookID, curIndex); oerr == nil && o.Status == repository.OverrideStatusActive {
-		targetSourceID = o.SourceID
-		targetURL = o.ChapterURL
-		isOverridden = true
-	} else if oerr != nil && !errors.Is(oerr, repository.ErrNotFound) {
-		return nil, oerr
+	override, err := s.overrides.Get(ctx, s.pool, userID, bookID, curIndex)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return nil, err
+	}
+	isOverridden := override != nil && override.Status == repository.OverrideStatusActive
+	if isOverridden {
+		targetSourceID = override.SourceID
+		targetURL = override.ChapterURL
 	}
 
 	src, err := s.sources.Get(ctx, s.pool, userID, targetSourceID)
@@ -172,10 +175,11 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	}
 
 	key := fmt.Sprintf("%s:%s:%s:%d", contentCachePrefix, bookID, targetSourceID, curIndex)
-	userRules, err := s.rules.ListEnabledForContent(ctx, s.pool, userID)
+	userRules, titles, err := readingRules(ctx, s.pool, userID)
 	if err != nil {
 		return nil, err
 	}
+	chapter.DisplayTitle = displayTitle(chapter.Title, titles)
 	sourceHeaders := contentSourceHeaders(src, targetURL)
 	fingerprint := contentRulesFingerprint(src.Rules, userRules, parseSourceHeaders(src.Header))
 	if !refresh {
@@ -187,13 +191,13 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 					useExistingLookups = false
 					if contentCatalogBoundaryDigest(nextURL) == *payload.CatalogNextSHA256 {
 						return assembleContentView(bookID, targetSourceID, chapter, src, payload.Content, payload.WordCount,
-							payload.AppliedReplaceRuleIDs, payload.TraceID, false, true, prev, next), nil
+							payload.AppliedReplaceRuleIDs, payload.TraceID, override, true, prev, next), nil
 					}
 				}
 			}
 			if useExistingLookups && s.matchesContentCatalogBoundary(ctx, userID, bookID, targetSourceID, targetURL, payload.CatalogNextSHA256) {
 				return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, src, payload.Content, payload.WordCount,
-					payload.AppliedReplaceRuleIDs, payload.TraceID, isOverridden, true)
+					payload.AppliedReplaceRuleIDs, payload.TraceID, override, true)
 			}
 		}
 	}
@@ -216,7 +220,7 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 		Content:           content, WordCount: wordCount, AppliedReplaceRuleIDs: appliedIDs,
 		SourceID: targetSourceID, TraceID: traceID,
 	})
-	return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, src, content, wordCount, appliedIDs, traceID, isOverridden, false)
+	return s.assemble(ctx, userID, bookID, activeSourceID, targetSourceID, chapter, src, content, wordCount, appliedIDs, traceID, override, false)
 }
 
 // WarmChapterForSource 供 Worker 预热任务使用：复用已预取的 src 与 ch，
@@ -318,7 +322,12 @@ func (s *ContentService) getLocalContent(
 		return nil, err
 	}
 
-	content, appliedIDs := s.applyUserRules(ctx, userID, string(raw))
+	rules, titles, err := readingRules(ctx, s.pool, userID)
+	if err != nil {
+		return nil, fmt.Errorf("load local chapter rules: %w", err)
+	}
+	chapter.DisplayTitle = displayTitle(chapter.Title, titles)
+	content, appliedIDs := applyRuleList(rules, string(raw))
 	// Imported chapter objects already contain text, not source HTML.
 	content = normalizeContentWhitespace(normalizeContentNewlines(content))
 	wordCount := utf8.RuneCountInString(content)
@@ -345,16 +354,16 @@ func (s *ContentService) getLocalContent(
 // assemble 装配响应：正文来源用 targetSourceID（可能来自单章覆盖），
 // 而前后可读章节始终以 activeSourceID 为基准——二者若混用，覆盖章会让翻页位点漂移到另一源的章节编号空间。
 func (s *ContentService) assemble(ctx context.Context, userID, bookID, activeSourceID, targetSourceID uuid.UUID, chapter *repository.Chapter, src *repository.BookSource,
-	content string, wordCount int, appliedIDs []uuid.UUID, traceID string, isOverridden, cached bool) (*ChapterContentView, error) {
+	content string, wordCount int, appliedIDs []uuid.UUID, traceID string, override *repository.ChapterSourceOverride, cached bool) (*ChapterContentView, error) {
 	prev, next, err := s.chapters.NeighborIndexes(ctx, s.pool, userID, bookID, activeSourceID, *chapter.ChapterIndex)
 	if err != nil {
 		return nil, err
 	}
-	return assembleContentView(bookID, targetSourceID, chapter, src, content, wordCount, appliedIDs, traceID, isOverridden, cached, prev, next), nil
+	return assembleContentView(bookID, targetSourceID, chapter, src, content, wordCount, appliedIDs, traceID, override, cached, prev, next), nil
 }
 
 func assembleContentView(bookID, targetSourceID uuid.UUID, chapter *repository.Chapter, src *repository.BookSource,
-	content string, wordCount int, appliedIDs []uuid.UUID, traceID string, isOverridden, cached bool, prev, next *int32) *ChapterContentView {
+	content string, wordCount int, appliedIDs []uuid.UUID, traceID string, override *repository.ChapterSourceOverride, cached bool, prev, next *int32) *ChapterContentView {
 	return &ChapterContentView{
 		BookID:                bookID,
 		SourceID:              targetSourceID,
@@ -364,7 +373,9 @@ func assembleContentView(bookID, targetSourceID uuid.UUID, chapter *repository.C
 		WordCount:             wordCount,
 		AppliedReplaceRuleIDs: appliedIDs,
 		TraceID:               traceID,
-		IsOverridden:          isOverridden,
+		IsOverridden:          override != nil && override.Status == repository.OverrideStatusActive,
+		Override:              override,
+		SourceVersion:         src.Version,
 		PrevChapterIndex:      prev,
 		NextChapterIndex:      next,
 		offsetSource:          src,
@@ -684,16 +695,6 @@ func contentCatalogBoundaryDigest(raw string) string {
 
 func contentPageURL(raw string) string {
 	return strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
-}
-
-// applyUserRules 依次应用用户级 replace_rules（RE2），非法正则跳过不阻塞阅读。
-func (s *ContentService) applyUserRules(ctx context.Context, userID uuid.UUID, content string) (string, []uuid.UUID) {
-	rules, err := s.rules.ListEnabledForContent(ctx, s.pool, userID)
-	if err != nil {
-		s.log.Warn("load replace rules failed", "err", err)
-		return content, []uuid.UUID{}
-	}
-	return applyRuleList(rules, content)
 }
 
 // Headers are the whole configured set, not the subset scoped to the chapter URL:

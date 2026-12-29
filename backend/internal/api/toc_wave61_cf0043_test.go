@@ -480,6 +480,9 @@ func TestWave61CF0043_StaleOverrideTOCRelocation(t *testing.T) {
 		if stCached != http.StatusOK || len(cachedList.Items) != 4 {
 			t.Fatalf("cached chapters status=%d len=%d", stCached, len(cachedList.Items))
 		}
+		if active := cachedList.Items[2].IsOverridden; active == nil || *active {
+			t.Fatal("stale override must remain clearable but inactive")
+		}
 		if cachedList.Items[2].OverrideStatus == nil || *cachedList.Items[2].OverrideStatus != "stale" {
 			t.Fatalf("cached chapter[2].override_status=%v, want stale", cachedList.Items[2].OverrideStatus)
 		}

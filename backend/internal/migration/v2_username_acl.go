@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // SetV2UsernameACL changes only the column ACL. Neither the schema nor its
@@ -44,6 +45,15 @@ func SetV2UsernameACL(ctx context.Context, db Beginner, expected uuid.UUID, enab
 	if i.InstanceID != expected.String() {
 		return errors.New("v2 instance does not match expected identity")
 	}
+	if err = applyUsernameACL(ctx, tx, enable); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Caller holds the V2 migration lock and has checked roles and schema identity.
+func applyUsernameACL(ctx context.Context, tx pgx.Tx, enable bool) error {
+	var err error
 	query := "REVOKE UPDATE (username) ON public.users FROM ylreader_app"
 	if enable {
 		query = "GRANT UPDATE (username) ON public.users TO ylreader_app"
@@ -58,5 +68,5 @@ func SetV2UsernameACL(ctx context.Context, db Beginner, expected uuid.UUID, enab
 	if allowed != enable {
 		return errors.New("v2 app username ACL did not reach expected state")
 	}
-	return tx.Commit(ctx)
+	return nil
 }

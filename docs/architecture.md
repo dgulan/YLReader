@@ -513,15 +513,19 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 5. **缓存键**：`yreader:cache:content:<book_id>:<target_source_id>:<chapter_index>`，其中 `target_source_id` 为第 4 步选出的实际正文源——因此不同源的同章缓存天然隔离（A/B 源互不覆盖）。
 6. **命中/未命中**：命中直接装配响应（`cached=true`）；未命中经 fetcher 抓取、parser 规则求值、用户替换规则净化后写入缓存（TTL 7 天，`cached=false`）。
 
-**Override 对缓存的真实影响（依据实现，非推断）**：
+**单章覆盖与缓存**
 
-- `POST /books/{bookId}/chapters/{chapterIndex}/override` 只做 DB Upsert（`OverrideService.Set`），**不预抓正文、不写缓存、不删除缓存**（响应中的 `content_preview` 当前恒为空串）；下一次 `GET /content` 因 `target_source_id` 变为覆盖源而落到 B 源缓存键，未命中时再抓取并写入。
+- 生产入口将正文服务注入 `OverrideService`。`POST /books/{bookId}/chapters/{chapterIndex}/override` 先试抓正文，返回最多 512 个 Unicode 码点的预览。事务内复核书源和章节身份，提交成功后才尝试写入正文缓存。阅读器绕过本机旧副本，用普通 `GET /content` 读取，允许命中试抓结果。缓存缺失或校验不符时重新抓取。
 - `DELETE .../override` 只删除 DB 行，**不删除任何缓存键**；B 源缓存行按其 TTL 自然过期。
 - 换源（`switch-source`）改变 `books.active_source_id` 并清空该书 override，但**不主动清理缓存**；旧源缓存键保留至 TTL 过期。
 
 #### 4.6.6 stale 的 UI 语义与性能演进备注
 
-目录中 `override_status='stale'` 的章节显示"覆盖已失效"视觉标记，引导用户重新设置或删除；同时注明（或同步记入 §9）：`v_bookshelf.override_count` 在 MVP 阶段用相关子查询（含 `o.user_id = b.user_id AND o.book_id = b.id`，直接命中 `ix_chapter_overrides_user_book` 复合索引）实现，若 Stage 5 压测发现 500 本书架列表 p95 超 300ms，则改为 `LEFT JOIN + GROUP BY` 聚合或独立批量查询。
+目录中 `override_status='stale'` 时，`is_overridden=false`，保留覆盖身份供查看与清除。生效的覆盖在正文嵌套章节中同时返回逻辑 URL 和覆盖 URL。IndexedDB 复用时比对当前目录中的实际书源、配置版本和目标 URL。无版本的历史离线副本可在原目录下继续读取，联网获取带版本的目录后再更新。
+
+服务端按用户的 `order_index, id` 顺序将 title/all 规则用于非卷章节展示名，按 RE2 执行。输出空白时保留原标题。输入超过 4096 字节时使用原标题，替换结果超限时跳过该条规则。目录新增展示文本总计最多 8 MiB。可选的 `display_title` 仅用于展示和目录搜索，原始标题、归一化标题与进度定位保持不变。正文仅应用 content/all，读取本地书规则失败时返回错误。
+
+同时注明（或同步记入 §9）：`v_bookshelf.override_count` 在 MVP 阶段用相关子查询（含 `o.user_id = b.user_id AND o.book_id = b.id`，直接命中 `ix_chapter_overrides_user_book` 复合索引）实现，若 Stage 5 压测发现 500 本书架列表 p95 超 300ms，则改为 `LEFT JOIN + GROUP BY` 聚合或独立批量查询。
 
 #### 4.6.7 多源缓存预热与目录归属（v1.4，DEF-OAS-08）
 
@@ -688,55 +692,27 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 
 ### 6.2 异步任务（DB 队列，非 Redis 队列）
 
-`jobs` 表是队列权威，Worker 用 `FOR UPDATE SKIP LOCKED` 租约，避免 Redis 丢消息：
+`jobs` 表是队列权威。认领、续租与回收见 `backend/internal/repository/jobs.go`，调度见 `backend/internal/service/worker_pool.go`。
 
-```sql
-UPDATE jobs SET status='running', started_at=now(), worker_id=$1, attempts=attempts+1
-WHERE id = (
-  SELECT id FROM jobs
-   WHERE status='queued'
-   ORDER BY created_at
-   FOR UPDATE SKIP LOCKED
-   LIMIT 1
-)
-RETURNING *;
-```
+### 6.2.3 任务防重与多实例租约
 
-- （注：基础任务调度与租约模型已被 §6.2.3 M3c 演进规则完全取代）。
-- 租约与自愈：WorkerPool 认领任务时原子绑定 worker_id 并将 status 置为 running；同机旧实例秒级自愈，跨机超过 2 小时租约上限（60 分钟单任务执行预算 + 60 分钟故障缓冲）的存量任务由节点启动扫描置为 failed 终态。
-- 任务幂等：`payload` 内含 `(book_id, source_id, chapter_range)`，重复执行结果一致。
-- 追更巡检：按 `books.last_read_at` 分层调度（近 7 天每天，30 天内每 3 天，其余每周）。
+缓存任务入队时按书籍和书源组合获取事务级咨询锁（`pg_advisory_xact_lock`），在同一事务内检查重复任务并入队。
 
-### 6.2.3 任务防重与多实例租约自愈模型 (M3c 演进)
-
-1. **事务级排他咨询锁**：
-   `cacheBook` 调度在显式事务中使用 `pg_advisory_xact_lock(hashtextextended('cache:' || book_id, 0))` 64 位互斥锁，彻底消除微秒级并发下的"先查后插"竞态，事务结束自动安全释放。
-2. **Worker 实例标识租约**：
-   `WorkerPool` 启动时生成 `hostname-<pid>-<nano>` 唯一实例标识，租约通过 `FOR UPDATE SKIP LOCKED` 将任务原子更新为 `status = 'running'` 并记录 `worker_id`。
-3. **多实例智能自愈准则**：
-   - **同机旧实例立即回收**：按 `worker_id LIKE 'hostname-%'` 立即清理同机崩溃遗留的孤儿任务，实现秒级自愈；
-   - **跨节点故障兜底**：跨机存活任务受保护，超过 2 小时租约上限的任务（60 分钟单任务超时 + 60 分钟缓冲）由节点启动扫描标记为 `failed`（依赖节点重启触发清理）；
-   - **历史数据兼容**：`worker_id IS NULL` 的存量遗留任务在启动时立即回收。
-
-4. **常驻巡检（S5-3，DEF-CODE-08）**：
-   `WorkerPool.Start` 内派生 `ctx, cancel := context.WithCancel(parent)`，
-   启动时**同步执行一次** `scanStaleOnce`（保持 DEF-CODE-07 即时自愈语义），
-   随后每 `reaperInterval`（默认 10min）由 `reaperLoop` 的 `time.Ticker` 触发；
-   **全部任务 worker 协程与巡检协程统一使用派生 `ctx` 启动并纳入 `p.wg`**；
-   `Shutdown` 调 `cancel()` 后用 `select { case <-done: case <-ctx.Done(): }`
-   双通道兜住 `wg.Wait()`，彻底防死锁与协程泄漏。终态写入仍用
-   `context.Background()`（与 Stage 4 一致）。
+1. **认领**。每个 WorkerPool 使用独立 UUID。通过 `FOR UPDATE SKIP LOCKED` 按创建时间和 ID 选取已到期且允许执行的排队任务，原子写入 `running`、`worker_id`、开始时间和到期时间，递增 `attempts`。达到 32767 次的记录留待人工检查。
+2. **续租**。默认租约 2 分钟，按数据库时间计算。心跳周期为租约的三分之一，默认 40 秒，下限 50 毫秒。续租检查任务 ID、运行状态、`worker_id` 和 `attempts`。确认失去所有权后取消执行，其他续租错误记录告警。
+3. **巡检**。启动时同步回收并观察一次，随后每 1 分钟巡检。运行中的任务到期、缺少 worker_id，或无到期时间且启动超过 2 小时，均进入回收范围。同机与跨机适用相同条件。
+4. **结果**。幂等的 `cleanup_local_book` 任务重新排队并标记 `storage_cleanup_pending`。其他被回收任务转为 `failed` 并标记 `worker_lease_expired`。关闭时取消派生上下文，按关闭期限等待协程退出。
 
 ### 6.3 缓存失效矩阵
 
 | 变更 | 失效动作 |
 |---|---|
-| 书源更新（规则/header/并发） | 删该源 `search:*`（按 user 前缀扫描不可行 → 用版本号：`source_version:{user}` 参与 key） |
-| 目录刷新成功 | 删 `toc:{book}:{source}`，更新 `book_source_mappings.last_synced_at` |
-| 换源成功 | 删旧源 `toc`、写新进度、前端 IndexedDB 以 `book.updated_at` 判断重建 |
-| 章节级源覆盖 POST（`POST /override`） | 不写、不删缓存；下次 `GET /content` 以覆盖源 `source_id` 组成新键，未命中再抓取（§4.6.5） |
+| 书源更新 | 服务端校验正文规则与请求头指纹、字符集、目标 URL 及相关分页边界。客户端按目录书源或覆盖书源版本比对正文 |
+| 目录刷新成功 | 更新目录与同步时间。阅读器按逻辑 URL 和覆盖状态检查本机副本 |
+| 换源成功 | 更新激活源和进度，阅读器使用书源 ID、书籍版本和正文规则版本区分本机副本 |
+| 章节级源覆盖 POST（`POST /override`） | 试抓成功且事务提交后尝试写入目标源缓存（§4.6.5） |
 | 章节级源覆盖 DELETE（`DELETE /override`） | 不删除缓存；B 源键保留至 TTL（7 天）自然过期 |
-| 替换规则变更 | 章节正文缓存不删（原文），前端按 `rules_version` 重新净化 |
+| 替换规则变更 | 服务端重新比对正文指纹，客户端按启用的正文规则版本选择本机副本，展示标题取自目录 |
 
 > 搜索 key 的 user 前缀清理代价高，因此 key 中混入 `sources_version`（用户书源集合的单调版本），书源变更时 `INCR` 即可整体失效。
 
@@ -907,7 +883,7 @@ RETURNING *;
 | ADR-009 | 章节级源覆盖用独立表 `chapter_source_overrides` 而非 `chapters` 增加列 | 避免污染 `chapters`、支持级联删除语义清晰 | 多一次 JOIN 查询 |
 | ADR-010 | 书源 header 采用应用层 AES-256-GCM 信封加密 | 数据库/备份/日志不再含明文凭据；加密在 Service 层完成、Repository 透明解密、engine 不接触密钥 | 密钥管理成本；dry_run 与迁移需显式路径；旧 kid 退役：存量迁移完成后保留 ≥30 天且 `SELECT count(*) FROM book_sources WHERE header->>'__enc' LIKE 'v1:<old_kid>:%'` 为 0 才可移除；密钥丢失：迁移前 pg_dump 快照 + 启动校验至少一个 kid 可解 |
 | ADR-011 | 多源缓存预热按「书 + 目标源」独立锁与独立目录 | 同书多源预热可并行，且不污染活跃源目录归属 | 缓存行按 source_id 分裂，需按源清理；锁键 `cache:<book_id>:<source_id>`；`target_source_id` 不落库仅由 payload 解析 |
-| ADR-012 | WorkerPool 常驻巡检：启动同步初检 + 每 10min Ticker；全部 worker/巡检统一派生 ctx；Shutdown 取消派生 ctx 后双通道 `wg.Wait()` | 跨节点宕机残留任务脱离仅靠重启自愈的局限；消灭停机等待死锁风险；`reaperInterval` 可注入便于测试 | 每节点多一个常驻 goroutine；巡检占用连接，受 `MaxConns` 预算约束 |
+| ADR-012 | WorkerPool 常驻巡检：启动同步初检，默认每 1 分钟巡检；全部 worker/巡检统一派生 ctx；Shutdown 取消派生 ctx 后双通道 `wg.Wait()` | 跨节点宕机残留任务脱离仅靠重启自愈的局限；消灭停机等待死锁风险；`reaperInterval` 可注入便于测试 | 每节点多一个常驻 goroutine；巡检占用连接，受 `MaxConns` 预算约束 |
 | ADR-013（正式裁定，批准日期 2026-11-11） | 废弃 `chapter_cache` 物理表（**方案 A**）：正文缓存统一由 `pkg/cache` 的 Redis / 内存实现承载，本地书正文由 `StorageProvider` 承载 | 该表自 M2c 起无任何写入路径，契约与实现长期分叉（DEF-CODE-09）；保留表将引入第二套缓存与一致性成本 | A1 仅做契约文本修订；A2 物理清理（`DROP TABLE IF EXISTS chapter_cache;`）需单独授权，且禁止在任何持久库预演；缓存容量与清理责任完全落在 Redis/内存的 TTL 机制（无主动删除、无前缀扫描） |
 | ADR-014 | `relocate_fuzzy` 采用 `normalized_title % p_normalized_title` 前置谓词 + `similarity(...) >= p_threshold` 二次过滤 | `%` 是 GIN（`ix_chapters_title_trgm`）被规划器采用的必要条件；`%` 默认阈值 0.3 是相似度下限，候选集 ⊇ `similarity >= p_threshold` 结果集，二次过滤保持 0.6 精度不变 | 宽窗口下 GIN 成为最优路径；默认 ±100 窗口只有约 200 行，规划器仍可能优先选 `(book_id, source_id, chapter_index)` 唯一索引（两者均不走 Seq Scan，GIN 的价值在宽窗口与大目录回退）。硬约束：**对每次调用**，运行环境必须保证 `pg_trgm.similarity_threshold <= p_threshold`（当前生产固定 `p_threshold=0.6`，默认 GUC `0.3 ≤ 0.6`）；若调用者传入更低 `p_threshold`，必须同步确认 GUC 不高于该值，否则 `%` 前置谓词提前截断候选集，语义等价失效。 |
 
@@ -926,7 +902,7 @@ RETURNING *;
 
 - **ADR-017（版本化数据库迁移，V2 演进）**：V2 统一使用 `backend/internal/migration/v2_001_initial.sql` 与 `cmd/migrator schema-v2 check|up`；借助事务、咨询锁与校验和账本验证完整性，拒绝接管非空未知库，应用运行期不自动迁移。
 - **ADR-018（同步导入预算与超时）**：本地书导入默认超时 90s（`LOCAL_IMPORT_TIMEOUT` 可配 `1s–10m`），超时返回 `504/import_timeout` 与 `Retry-After: 10`，V2 启用有界暂存信号量控制临时盘峰值。
-- **ADR-019（V2 Format 2 加密备份与恢复）**：`cmd/backup` 仅保留 V2 Format 2 完整认证加密归档（`age`/X25519），要求在实例维护租约下执行，恢复仅允许空库目标与最小权限角色，详见 [docs/v2/maintenance.md](v2/maintenance.md)。
+- **ADR-019（V2 Format 2 加密备份与恢复）**。生产 `cmd/backup` 通过 `AppBackup` 与 `AppRestore` 处理 Format 2。独立归档密钥文件包含 32 个随机原始字节。归档流使用 AES-256-GCM 分帧认证，检查帧顺序与结束标记。书源 header 密钥环和配套书库快照、清单需另行保管。维护租约、目标实例和恢复条件见 [备份恢复手册](../release/v2/BACKUP-RECOVERY.md)。
 - **ADR-020 / ADR-021（沙箱资源边界与无网络隔离 Worker）**：不再复用可变 goja Runtime，单次执行有界输入/输出与并发预算；生产环境强制通过无网络容器 `cmd/sandboxworker` 经私有 Unix socket 隔离执行，出网请求由主进程 SSRF 代理转发。
 - **ADR-022（书籍简介回填与换源扫描）**：`PATCH /books/{id}` 支持 `refresh_intro` 在简介为空时按书籍版本回填简介（不覆盖已有简介、不占用写事务）；并发搜索支持 NDJSON `scan=true` 逐源流式探测并在客户端断开时及时取消。
 - **ADR-023（纯 V2 浏览器会话认证与遗留清理）**：移除所有 V1 JWT Bearer 认证、V1 迁移路径与历史服务端模式；`cmd/server` 仅运行 V2 同源 HTTPS Cookie 会话模型，详见 [docs/v2/requirements.md](v2/requirements.md)。

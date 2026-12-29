@@ -93,9 +93,9 @@ def check_compose_version(docker,env,require_gw_priority=False,compat=False):
   minimum=(2,20,0)
   failure='Docker Compose >= 2.20.0 required for compatibility mode'
  else:
-  minimum=(2,33,1) if require_gw_priority else (2,0,0)
+  minimum=(2,33,1) if require_gw_priority else (2,20,2)
   failure=('Docker Compose >= 2.33.1 required for source egress gw_priority' if require_gw_priority else
-           'Docker Compose v2 or newer required')
+           'Docker Compose >= 2.20.2 required for healthcheck.start_interval')
  version=compose_version(docker,env,failure)
  check(version>=minimum,failure)
  return version

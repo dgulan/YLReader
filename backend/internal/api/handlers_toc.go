@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"yreader/backend/internal/api/browsercontract"
 	"yreader/backend/internal/repository"
 	"yreader/backend/internal/service"
 )
@@ -28,28 +29,30 @@ func (s *Server) ListChapters(w http.ResponseWriter, r *http.Request, bookId Boo
 	writeJSON(w, http.StatusOK, toAPIChapterList(view))
 }
 
-func toAPIChapterList(v *service.ChapterListView) ChapterList {
-	items := make([]Chapter, 0, len(v.Items))
+func toAPIChapterList(v *service.ChapterListView) browsercontract.ChapterList {
+	items := make([]browsercontract.Chapter, 0, len(v.Items))
 	for _, c := range v.Items {
 		items = append(items, toAPIChapter(c))
 	}
-	return ChapterList{
-		BookId:      v.BookID,
-		Items:       items,
-		RefreshedAt: v.RefreshedAt,
-		SourceId:    v.SourceID,
-		Total:       v.Total,
+	return browsercontract.ChapterList{
+		SourceVersion: positiveVersion(v.SourceVersion),
+		BookId:        v.BookID,
+		Items:         items,
+		RefreshedAt:   v.RefreshedAt,
+		SourceId:      v.SourceID,
+		Total:         v.Total,
 	}
 }
 
 // toAPIChapter 转换目录行；卷名行 chapter_index 必须为 null（指针 nil），严禁置 0。
-func toAPIChapter(c *repository.TOCChapter) Chapter {
+func toAPIChapter(c *repository.TOCChapter) browsercontract.Chapter {
 	var idx *int
 	if c.ChapterIndex != nil {
 		v := int(*c.ChapterIndex)
 		idx = &v
 	}
-	out := Chapter{
+	out := browsercontract.Chapter{
+		DisplayTitle:    c.DisplayTitle,
 		ChapterIndex:    idx,
 		Id:              c.ID,
 		IsVolume:        c.IsVolume,
@@ -67,11 +70,19 @@ func toAPIChapter(c *repository.TOCChapter) Chapter {
 	overridden := c.IsOverridden
 	out.IsOverridden = &overridden
 	out.OverrideSourceId = c.OverrideSourceID
+	out.OverrideSourceVersion = c.OverrideSourceVersion
 	out.OverrideSourceName = c.OverrideSourceName
 	out.OverrideUrl = c.OverrideURL
 	if c.OverrideStatus != nil {
-		status := ChapterOverrideStatus(*c.OverrideStatus)
+		status := browsercontract.ChapterOverrideStatus(*c.OverrideStatus)
 		out.OverrideStatus = &status
 	}
 	return out
+}
+
+func positiveVersion(n int64) *int64 {
+	if n <= 0 {
+		return nil
+	}
+	return &n
 }
