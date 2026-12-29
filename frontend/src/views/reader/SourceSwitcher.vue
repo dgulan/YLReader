@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { api } from '@/api/reader'
-import { RequestDeadlineError, withDeadline } from '@/api/deadline'
+import { anySignal, RequestDeadlineError, withDeadline } from '@/api/deadline'
 import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import VirtualList from '@/components/VirtualList.vue'
 import { createMutationFence, definiteMutationRejection } from './mutationFence'
@@ -301,7 +301,7 @@ async function open() {
   if (!dialog.value?.open) dialog.value?.showModal()
   blocked.value=Boolean(fence.get(at.key)); busy.value = true; initialLoading.value=true
   try {
-    const readController=new AbortController(), readSignal=AbortSignal.any([at.signal,readController.signal])
+    const readController=new AbortController(), readSignal=anySignal([at.signal,readController.signal])
     const pending=Promise.all([api.mappings(at.book,readSignal),api.progress(at.book,readSignal)])
     const [list,progress]=await withDeadline(signal=>{signal.addEventListener('abort',()=>readController.abort(signal.reason),{once:true});return pending})
     if (!at.valid()) return
@@ -313,7 +313,7 @@ async function open() {
       if (uncertain.kind === 'mapping' && list.some(m=>m.source_id===uncertain.source && m.book_url?.trim()===uncertain.url)) {
         fence.complete(at.key,uncertain); blocked.value=false
       } else if (uncertain.kind === 'switch') {
-        const actual=await withDeadline(signal=>api.book(at.book,AbortSignal.any([at.signal,signal])))
+        const actual=await withDeadline(signal=>api.book(at.book,anySignal([at.signal,signal])))
         if (!at.valid()) return
         if (actual.active_source_id===uncertain.source && actual.active_book_url?.trim()===uncertain.url) {
           fence.complete(at.key,uncertain);close();emit('switched');return
@@ -323,7 +323,7 @@ async function open() {
     }
     const sourceId = props.activeSource
     if (sourceId && !activeMapping.value?.source_name) {
-      const source = await withDeadline(signal=>api.source(sourceId,AbortSignal.any([at.signal,signal]))).catch(()=>undefined)
+      const source = await withDeadline(signal=>api.source(sourceId,anySignal([at.signal,signal]))).catch(()=>undefined)
       if (at.valid() && sourceId === props.activeSource) activeDetails.value = source
     }
   } catch (e) {
@@ -454,15 +454,15 @@ async function prepare(id: string | number) {
       const body: Model<'MappingCreate'> = { source_id: target.sourceId, book_url: target.bookUrl }
       if (found.tocUrl && found.tocUrl !== target.bookUrl) body.toc_url = found.tocUrl
       creating = fence.begin(at.key,{kind:'mapping',source:target.sourceId,url:target.bookUrl});blocked.value=true
-      const created = await withDeadline(signal => api.addMapping(at.book, body, AbortSignal.any([at.signal, signal])))
+      const created = await withDeadline(signal => api.addMapping(at.book, body, anySignal([at.signal, signal])))
       fence.complete(at.key,creating); creating = undefined
       if (!at.valid()) return
       blocked.value=false
       mappings.value = [...mappings.value, created]
     }
-    await withDeadline(signal => api.chapters(at.book, false, target.sourceId, AbortSignal.any([at.signal, signal])))
+    await withDeadline(signal => api.chapters(at.book, false, target.sourceId, anySignal([at.signal, signal])))
     if (!at.valid()) return
-    const result = await withDeadline(signal => api.switchSource(at.book, { source_id: target.sourceId, book_url: target.bookUrl, dry_run: true }, AbortSignal.any([at.signal, signal])))
+    const result = await withDeadline(signal => api.switchSource(at.book, { source_id: target.sourceId, book_url: target.bookUrl, dry_run: true }, anySignal([at.signal, signal])))
     if (at.valid() && selected.value === target.rowId && result.source_id === target.sourceId) {
       preview.value = { ...target, result }
     }
@@ -491,13 +491,13 @@ async function commit() {
   error.value = ''
   let switching: ReturnType<typeof fence.begin> | undefined
   try {
-    const progress = await withDeadline(signal => api.progress(at.book, AbortSignal.any([at.signal, signal])))
+    const progress = await withDeadline(signal => api.progress(at.book, anySignal([at.signal, signal])))
     if (!at.valid()) return
     if (progress.version !== version.value) { preview.value = undefined; error.value = '阅读进度已更新，请关闭后重新预览'; return }
     // Consume the preview before the mutation: an uncertain response cannot authorize replay.
     preview.value = undefined
     switching=fence.begin(at.key,{kind:'switch',source:prepared.sourceId,url:prepared.bookUrl});blocked.value=true
-    await withDeadline(signal => api.switchSource(at.book, { source_id: prepared.sourceId, book_url: prepared.bookUrl, dry_run: false }, AbortSignal.any([at.signal, signal])))
+    await withDeadline(signal => api.switchSource(at.book, { source_id: prepared.sourceId, book_url: prepared.bookUrl, dry_run: false }, anySignal([at.signal, signal])))
     fence.complete(at.key,switching)
     if (at.valid()) { close(); emit('switched') }
   } catch (e) {

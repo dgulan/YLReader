@@ -15,11 +15,11 @@ import BookmarksPanel from './BookmarksPanel.vue'
 import ChapterOverrideDialog from './ChapterOverrideDialog.vue'
 import { bookmarkExcerpt } from './bookmarks'
 import { visibleOffset, readingTop, utf16Offset, codePointLength, chapterFraction } from './position'
-import { reconcileProgress, remoteProgressState } from './progress'
+import { isOwnPut, reconcileProgress, remoteProgressState, type UnconfirmedPut } from './progress'
 import { loadChapter, preloadChapters, type ChapterRequest } from './chapterLoading'
 import { loadBookBootstrap } from './bookBootstrap'
 import { singleFlight, watchPageCheckpoint } from './checkpoint'
-import { withDeadline, RequestDeadlineError } from '@/api/deadline'
+import { anySignal, withDeadline, RequestDeadlineError } from '@/api/deadline'
 import { detectHorizontalSwipe, detectTapZoneAction, type TouchPoint } from './touchNavigation'
 import { rememberCacheJob } from '@/views/admin/cacheTask'
 import { cacheRange, chapterPercent, clampLineHeight, loadLineHeight, saveLineHeight } from './lineHeight'
@@ -403,7 +403,7 @@ async function previewChapter(value: string | number) {
   previewIndex.value = selected; previewLoading.value = true; previewError.value = ''; previewContent.value = undefined
   try {
     // Use the content request directly. Do not touch the main reader, prefetch, or write local progress/cache.
-    const loaded = await withDeadline(deadlineSignal => api.content(requested, selected, AbortSignal.any([request.signal, deadlineSignal])))
+    const loaded = await withDeadline(deadlineSignal => api.content(requested, selected, anySignal([request.signal, deadlineSignal])))
     if (!current()) return
     if (loaded.chapter.chapter_index !== selected || (source && loaded.source_id !== source)) throw new Error('章节或书源已变化')
     previewContent.value = loaded
@@ -424,7 +424,7 @@ async function recheckMissingConflict() {
   recheckBusy.value = true; recheckMessage.value = ''
   try {
     const [metadata, catalog, remote] = await withDeadline(deadlineSignal => {
-      const signal = AbortSignal.any([request.signal, deadlineSignal])
+      const signal = anySignal([request.signal, deadlineSignal])
       return Promise.all([api.book(requested, signal), api.chapters(requested, false, undefined, signal), api.progress(requested, signal)])
     })
     if (!current() || baseProgress.value !== originalBase || conflict.value !== priorRemote) return
@@ -571,6 +571,26 @@ function conflictProgress(e: ApiError) {
   const current = data?.error?.details?.current
   return current && current.version > 0 ? current : undefined
 }
+// PUTs whose outcome is unknown. A later check may find one of them committed.
+let unconfirmedPuts: UnconfirmedPut[] = []
+function rememberPut(version: number, data: ReturnType<typeof progressData>) {
+  unconfirmedPuts = [...unconfirmedPuts.filter(put => put.version === version),
+    { version, index: data.chapter_index, offset: data.char_offset, at: data.client_updated_at }]
+}
+async function adoptOwnPut(remote: Model<'Progress'>): Promise<boolean> {
+  baseProgress.value = remote; uncertain.value = false; saveError.value = ''
+  dirty.value = index.value !== remote.chapter_index || offset.value !== remote.char_offset
+  try {
+    await persistLocal(undefined, true)
+    return true
+  } catch (e) {
+    if (e instanceof NewerReadingCheckpoint) {
+      saveError.value = '本机阅读记录已变化或被清理，迟到回执未覆盖该记录。'
+      return false
+    }
+    return true
+  }
+}
 function createProgressTask() { return singleFlight(async (): Promise<boolean> => {
   if (reviewing.value || recovery.value) return false
   if (disposed || !sameSession(ownerSession) || !baseProgress.value || !book.value) return true
@@ -587,12 +607,17 @@ function createProgressTask() { return singleFlight(async (): Promise<boolean> =
       const sentRevision = revision, sentIndex = index.value, sentOffset = offset.value
       saving.value = true
       let next: Model<'Progress'>
-      const version = baseProgress.value!.version
+      const version = baseProgress.value!.version, data = progressData(sentIndex, sentOffset)
       try {
-        const data = progressData(sentIndex, sentOffset)
         next = await withDeadline(signal => { if (!current()) throw new DOMException('Aborted', 'AbortError'); return api.saveProgress(requestedBook, data, version, signal) })
       } catch (e) {
         if (!current()) return false
+        const remote = e instanceof ApiError && e.status === 409 ? conflictProgress(e) : undefined
+        if (remote && remote.book_id === requestedBook && isOwnPut(unconfirmedPuts, remote)) {
+          const adopted = await adoptOwnPut(remote)
+          if (!current() || !adopted) return false
+          continue
+        }
         if (revision !== sentRevision) {
           try { await persistLocal() } catch (checkpointError) {
             if (checkpointError instanceof NewerReadingCheckpoint && current()) { saveError.value = '另一标签页已更新本机阅读记录，旧草稿未同步，请重新打开核对。'; return false }
@@ -601,6 +626,7 @@ function createProgressTask() { return singleFlight(async (): Promise<boolean> =
         }
         if (e instanceof ApiError && e.status === 409) { conflict.value = conflictProgress(e); uncertain.value = !conflict.value }
         else uncertain.value = !(e instanceof ApiError && e.status >= 400 && e.status < 500)
+        if (uncertain.value) rememberPut(version, data)
         const localMessage = localFault.value ? '本机记录也未保存，请保持页面打开' : '阅读位置已保存在本机'
         saveError.value = uncertain.value ? (e instanceof RequestDeadlineError ? '保存等待超时，结果尚未确认；' : '连接或响应异常，保存结果尚未确认；') + localMessage : errorText(e) + (localFault.value ? '；本机记录也未保存，请保持页面打开并重试' : '')
         return false
@@ -641,23 +667,53 @@ function flush(retryUncertain = false): Promise<boolean> {
     return false
   })
 }
-async function reviewProgress() {
-  if (!uncertain.value || reviewing.value || saving.value || loading.value || restoring.value || !baseProgress.value) return
-  const requestedBook = bookId.value, epoch = saveEpoch
-  const current = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner
+// Automatic checks stay quiet unless they settle the question.
+async function reviewProgress(automatic = false): Promise<boolean> {
+  if (!uncertain.value || reviewing.value || saving.value || loading.value || restoring.value || !baseProgress.value) return false
+  const requestedBook = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
+  const current = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner && session === getSessionGeneration()
   clearTimeout(timer); capture(); reviewing.value = true
   try {
-    try { await persistLocal() } catch { /* The explicit status below retains the local failure. */ }
-    if (!current()) return
+    try { await persistLocal() } catch (checkpointError) {
+      if (checkpointError instanceof NewerReadingCheckpoint) {
+        if (current()) saveError.value = '另一标签页已更新本机阅读记录，旧草稿未同步，请重新打开核对。'
+        return false
+      }
+      /* The explicit status below retains the local failure. */
+    }
+    if (!current()) return false
     const remote = await withDeadline(signal => api.progress(requestedBook, signal))
-    if (!current()) return
+    if (!current()) return false
     const state = remoteProgressState(baseProgress.value!, remote)
+    if (state === 'advanced' && isOwnPut(unconfirmedPuts, remote)) { const adopted = await adoptOwnPut(remote); return current() && adopted }
+    if (automatic && state === 'unchanged') return true
     if (state === 'advanced') { conflict.value = remote; saveError.value = '服务器进度版本已变化，请选择要保留的位置' }
     else saveError.value = state === 'unchanged' ? '尚未观察到新的服务器版本，原保存结果仍待确认；可重试保存或稍后再次核对' : '服务器进度数据异常，请重新打开书籍核对'
     if (localFault.value) saveError.value += '；本机记录也未保存，请保持页面打开'
-  } catch (e) { if (current()) saveError.value = e instanceof RequestDeadlineError ? '核对等待超时，保存结果仍待确认' : '暂时无法核对服务器进度，保存结果仍待确认' }
+  } catch (e) { if (current() && !automatic) saveError.value = e instanceof RequestDeadlineError ? '核对等待超时，保存结果仍待确认' : '暂时无法核对服务器进度，保存结果仍待确认' }
   finally { if (current()) reviewing.value = false }
+  return false
 }
+// An unknown PUT is never replayed blindly: read the server first, then retry on
+// the original version, which the server rejects if anything else was committed.
+const syncCheckDelays = [5_000, 15_000, 30_000, 60_000]
+let syncCheckTimer: ReturnType<typeof setTimeout> | undefined, syncChecks = 0
+function scheduleSyncCheck(delay?: number) {
+  clearTimeout(syncCheckTimer)
+  if (disposed || !uncertain.value || conflict.value) return
+  syncCheckTimer = setTimeout(() => { void runSyncCheck() }, delay ?? syncCheckDelays[Math.min(syncChecks, syncCheckDelays.length - 1)])
+}
+async function runSyncCheck() {
+  const epoch = saveEpoch
+  if (!sameSession(ownerSession) || departure?.epoch === epoch) return
+  if (navigator.onLine !== false && !reviewing.value && !saving.value && !loading.value && !restoring.value) {
+    syncChecks++
+    if (await reviewProgress(true) && !disposed && epoch === saveEpoch) await flush(true)
+    if (disposed || epoch !== saveEpoch) return
+  }
+  scheduleSyncCheck()
+}
+watch(uncertain, value => { clearTimeout(syncCheckTimer); syncChecks = 0; if (value) scheduleSyncCheck() })
 async function restorePosition(current: () => boolean = () => true) {
   await nextTick()
   if (!current() || !viewport.value) return
@@ -690,7 +746,7 @@ async function boundDeadline<T>(signal: AbortSignal, ms: number, run: (signal: A
   signal.throwIfAborted()
   try {
     return await withDeadline(async deadline => {
-      const combined = AbortSignal.any([signal, deadline])
+      const combined = anySignal([signal, deadline])
       try { const value = await run(combined); combined.throwIfAborted(); return value }
       catch (error) {
         signal.throwIfAborted(); deadline.throwIfAborted()
@@ -812,7 +868,7 @@ async function boot(refresh = false) {
   resetQuickCache()
   cancelRecoveryTasks()
   directoryQuery.value = ''
-  saveEpoch++; saveProgressTask = createProgressTask(); checkpointSnapshot = undefined; checkpointRevision = revision; departure = undefined; departurePutEpoch = undefined; localFault.value = false; saving.value = false; uncertain.value = false; reviewing.value = false
+  saveEpoch++; saveProgressTask = createProgressTask(); checkpointSnapshot = undefined; checkpointRevision = revision; departure = undefined; departurePutEpoch = undefined; unconfirmedPuts = []; localFault.value = false; saving.value = false; uncertain.value = false; reviewing.value = false
   localBeforeRemote = undefined; remotePositionWrite = undefined
   bookController.abort(); bookController = new AbortController(); controller.abort()
   const signal = bookController.signal, requestedBook = bookId.value
@@ -891,6 +947,7 @@ async function boot(refresh = false) {
   } catch (e) { if (!signal.aborted && sameSession(ownerSession)) { error.value = errorText(e); loading.value = false; restoring.value = false } }
   finally { if (!signal.aborted) booting.value = false }
 }
+const chapterSyncGrace = 600
 async function changeChapter(i: string | number, at = 0) {
   if (!baseProgress.value || conflict.value) return
   const target = Number(i)
@@ -898,14 +955,25 @@ async function changeChapter(i: string | number, at = 0) {
   if (!Number.isSafeInteger(target) || target < 0 ||
       (!knownChapter && (directoryComplete.value || target >= (book.value?.total_chapters ?? 0)))) return
   const pending = recovery.value, epoch = saveEpoch
-  if (!pending) { capture(); await flush() }
+  if (!pending) {
+    capture()
+    // The local checkpoint protects the position. A slow upload continues in the
+    // background, while a quick reply can still report a conflict before leaving.
+    await persistLocal().catch(() => undefined)
+    let grace: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([flush(), new Promise(resolve => { grace = setTimeout(resolve, chapterSyncGrace) })])
+    clearTimeout(grace)
+  }
   if (epoch !== saveEpoch || conflict.value || getSession()?.user.id !== owner) return
   drawer.value?.close()
   if (!await openChapter(target, at) || epoch !== saveEpoch || recovery.value !== pending) return
   // A reader may preview a valid chapter without discarding a missing unsynced draft.
   if (pending?.draft) return
   recovery.value = undefined
-  dirty.value = true; revision++; await flush()
+  dirty.value = true; revision++
+  // An upload of the previous chapter may still be running and share its outcome.
+  if (saving.value) await persistLocal().catch(() => undefined)
+  await flush()
 }
 async function keepMine() {
   if ((recovery.value?.draft && !recoveryDraftAvailable.value) || !conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
@@ -999,6 +1067,7 @@ async function leave() {
     if (!disposed && saveEpoch === epoch && requestedBook === bookId.value && sameSession(session)) {
       if (e instanceof ApiError && e.status === 409) { conflict.value = conflictProgress(e); uncertain.value = !conflict.value }
       else uncertain.value = !(e instanceof ApiError && e.status >= 400 && e.status < 500)
+      if (uncertain.value) rememberPut(version, data)
       saveError.value = '阅读位置已保存在本机，请核对同步结果'
     }
   }).finally(() => {
@@ -1012,6 +1081,7 @@ function online() {
   const epoch = saveEpoch, requestedBook = bookId.value
   void saveProgressTask.afterPending(() => {
     if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || getSession()?.user.id !== owner || !navigator.onLine) return Promise.resolve(false)
+    if (uncertain.value) { syncChecks = 0; scheduleSyncCheck(1_000) }
     return flush()
   })
 }
@@ -1036,7 +1106,7 @@ sessionEvents.addEventListener('change', cacheSessionChanged)
 watch(bookId, () => { resetQuickCache(); directoryQuery.value = '' }, { flush: 'sync' })
 watch(bookId, () => { void boot() }, { immediate: true })
 onBeforeUnmount(() => { sessionEvents.removeEventListener('change', cacheSessionChanged); resetQuickCache() })
-onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; stopCheckpoint(); clearTimeout(timer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
+onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; stopCheckpoint(); clearTimeout(timer); clearTimeout(syncCheckTimer); bookController.abort(); controller.abort(); window.removeEventListener('online', online) })
 </script>
 <template>
   <main class="reader" :data-theme="config.theme" :style="{ ...(config.theme === 'scroll' ? scrollPalette : {}), '--reader-family': fontAppearance.family.value, '--reader-size': config.fontSize + 'px', '--reader-line-height': lineHeight, '--reader-para-gap': paragraphGaps[paragraphGap].value, '--reader-text-indent': paragraphIndent ? '2em' : '0', '--reader-max-width': readerWidths[readerWidth].pixels + 'px', '--reader-footer-height': footerHeight ? footerHeight + 'px' : undefined }">
@@ -1073,7 +1143,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
     </div>
     <div v-if="untrustedMissingConflict" class="reader-notice"><button type="button" :disabled="recheckBusy" @click="recheckMissingConflict">重新加载目录并核对</button></div>
     <p v-if="recheckMessage" class="reader-notice" role="status">{{ recheckMessage }}</p>
-    <p v-if="uncertain && !conflict" class="reader-notice" role="status">保存结果待确认 <button :disabled="reviewing || saving || loading || restoring" @click="reviewProgress">{{ reviewing ? '正在核对…' : '核对服务器进度' }}</button></p>
+    <p v-if="uncertain && !conflict" class="reader-notice" role="status">保存结果待确认 <button :disabled="reviewing || saving || loading || restoring" @click="reviewProgress()">{{ reviewing ? '正在核对…' : '核对服务器进度' }}</button></p>
     <p v-if="cacheNotice" class="reader-notice" role="status">{{ cacheNotice }} <button type="button" @click="cacheNotice = ''">知道了</button></p>
     <p v-if="saveError" class="reader-notice" role="status">{{ saveError }}</p>
     <p v-if="config.error" class="reader-notice" role="status">{{ config.error }} <button :disabled="config.loading || config.saving" @click="config.retry">重试设置同步</button></p>

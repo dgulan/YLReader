@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -96,4 +98,33 @@ func scopeHeadersForTarget(originURL, targetURL string, headers http.Header) htt
 		return nil
 	}
 	return out
+}
+
+type scriptHeadersKey struct{}
+
+type scriptHeaders struct {
+	origin string
+	header http.Header
+}
+
+// withScriptHeaders carries the configured source headers to java.ajax/get/post.
+// They stay in the parent process and are never exposed to the script itself.
+func withScriptHeaders(ctx context.Context, origin string, header http.Header) context.Context {
+	return context.WithValue(ctx, scriptHeadersKey{}, scriptHeaders{origin: origin, header: header})
+}
+
+// ScriptRequestHeaders returns the headers for one request issued by a source
+// script. Credentials remain limited to the source origin, exactly as they are
+// for requests the engine issues itself, and a body gets a default Content-Type.
+func ScriptRequestHeaders(ctx context.Context, targetURL string, body []byte) http.Header {
+	source, _ := ctx.Value(scriptHeadersKey{}).(scriptHeaders)
+	header := scopeHeadersForTarget(source.origin, targetURL, source.header)
+	if len(body) == 0 {
+		return header
+	}
+	contentType := "application/x-www-form-urlencoded"
+	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid(trimmed) {
+		contentType = "application/json; charset=utf-8"
+	}
+	return mergeHeaders(header, http.Header{"Content-Type": {contentType}})
 }

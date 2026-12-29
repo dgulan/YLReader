@@ -59,7 +59,9 @@ func (s *Server) ImportLocalBook(w http.ResponseWriter, r *http.Request, params 
 		case s.importStage <- struct{}{}:
 			defer func() { <-s.importStage }()
 		default:
-			writeImportBudgetExceeded(w, r)
+			// Nothing was read or stored, so this is not an unconfirmed result.
+			w.Header().Set("Retry-After", "10")
+			writeErrorCode(w, r, http.StatusServiceUnavailable, "import_busy")
 			return
 		}
 		c := http.NewResponseController(w)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, onScopeDispose } from 'vue'
 import { api } from '@/api/reader'
-import { withDeadline } from '@/api/deadline'
+import { anySignal, withDeadline } from '@/api/deadline'
 import { loadSourceChoices } from '@/api/sourceChoices'
 import { errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 
@@ -86,14 +86,14 @@ async function open() {
   dialog.value?.showModal()
   blocked.value=Boolean(fence.get(at.key)); busy.value = true; initialLoading.value=true
   try {
-    const readController=new AbortController(), readSignal=AbortSignal.any([at.signal,readController.signal])
+    const readController=new AbortController(), readSignal=anySignal([at.signal,readController.signal])
     const pending=loadSourceChoices(()=>at.valid()&&!readSignal.aborted,readSignal)
     const choices=await withDeadline(signal=>{signal.addEventListener('abort',()=>readController.abort(signal.reason),{once:true});return pending})
     if (at.valid()) sources.value = choices
     const uncertain = fence.get(at.key)
     if (at.valid() && uncertain) {
       blocked.value = true
-      const toc = await withDeadline(signal => api.chapters(at.book, false, undefined, AbortSignal.any([at.signal,signal])))
+      const toc = await withDeadline(signal => api.chapters(at.book, false, undefined, anySignal([at.signal,signal])))
       if (!at.valid()) return
       const row = toc.items.find(row => row.chapter_index === at.index && !row.is_volume)
       if (row && (uncertain.kind === 'clear' ? !row.is_overridden :
@@ -123,7 +123,7 @@ async function submitOverride() {
     const payload: Model<'ChapterOverrideCreate'> = sourceId.value
       ? { chapter_url: url, source_id: sourceId.value }
       : { chapter_url: url }
-    const result = await withDeadline(signal => api.setChapterOverride(at.book, at.index, payload, AbortSignal.any([at.signal, signal])))
+    const result = await withDeadline(signal => api.setChapterOverride(at.book, at.index, payload, anySignal([at.signal, signal])))
     fence.complete(at.key,intent)
     if (!at.valid()) return
     blocked.value=false
@@ -144,7 +144,7 @@ async function clearOverride() {
   error.value = ''
   const intent = fence.begin(at.key,{kind:'clear'}); blocked.value=true
   try {
-    await withDeadline(signal => api.deleteChapterOverride(at.book, at.index, AbortSignal.any([at.signal, signal])))
+    await withDeadline(signal => api.deleteChapterOverride(at.book, at.index, anySignal([at.signal, signal])))
     fence.complete(at.key,intent)
     if (!at.valid()) return
     blocked.value=false
