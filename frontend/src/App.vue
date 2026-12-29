@@ -7,7 +7,6 @@ import { restoreSession } from '@/api/client'
 import { resolveThemeColor, syncDocumentThemeColor } from '@/utils/themeColor'
 const route = useRoute(), router = useRouter(), user = useUser()
 const readerConfig = useReaderConfig()
-watch([() => route.name, () => readerConfig.theme], ([name, theme]) => syncDocumentThemeColor(resolveThemeColor(name, theme)), { immediate: true })
 watch(() => user.user?.id, id => { if (id) void readerConfig.initialize(id) }, { immediate: true })
 const isLoginRoute = computed(() => route.name === 'login' || route.path === '/login')
 const shell = computed(() => user.signedIn && route.name !== 'reader' && !isLoginRoute.value)
@@ -17,6 +16,12 @@ const readerOwner = ref<string | null>(null)
 const readerOwnerChanged = computed(() => route.name === 'reader' && user.signedIn &&
   readerOwner.value !== null && readerOwner.value !== user.user?.id)
 const renderView = computed(() => (user.signedIn && !readerOwnerChanged.value) || isLoginRoute.value)
+const readerSurface = computed(() => route.name === 'reader' && renderView.value)
+watch([readerSurface, () => readerConfig.theme], ([active, theme]) => {
+  const color = resolveThemeColor(active ? 'reader' : undefined, theme)
+  syncDocumentThemeColor(color, undefined, { surface: active, dark: active && theme === 'night' })
+}, { immediate: true })
+onBeforeUnmount(() => syncDocumentThemeColor(resolveThemeColor(undefined, ''), undefined, { surface: false }))
 watch([() => route.name, () => user.state, () => user.user?.id], ([name, state, id]) => {
   if (name !== 'reader') { readerOwner.value = null; return }
   if (state !== 'signed-in' || !id) return

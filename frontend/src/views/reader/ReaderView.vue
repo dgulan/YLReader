@@ -1477,6 +1477,11 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   --reader-ink: #423c30;
   --reader-muted: #6e624d;
 }
+.reader[data-theme=scroll] {
+  --reader-bg: #EAE4DA;
+  --reader-ink: #313131;
+  --reader-muted: #60594F;
+}
 
 .reader button, .reader select {
   background: transparent;
