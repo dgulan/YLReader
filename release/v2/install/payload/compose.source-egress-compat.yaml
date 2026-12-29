@@ -1,0 +1,18 @@
+# Compatibility App-only source egress for Docker Engine 24.0.x / Compose 2.20+.
+# App attaches only to internal private + source_egress so default gateway is deterministic without gw_priority.
+services:
+  app:
+    networks:
+      - private
+      - source_egress
+networks:
+  source_egress:
+    driver: bridge
+    internal: false
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: ${YLREADER_V2_EGRESS_SUBNET:?explicit unused source egress subnet required}
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "true"
+      com.docker.network.bridge.enable_icc: "false"

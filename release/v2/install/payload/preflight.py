@@ -44,11 +44,31 @@ def daemon_api_version(docker,env,failure='Docker Engine API version unavailable
  check(isinstance(version,str) and re.fullmatch(r'[1-9][0-9]*\.(?:0|[1-9][0-9]*)',version) is not None,failure)
  return tuple(map(int,version.split('.')))
 
-def check_daemon_api(docker,env,require_gw_priority=False):
- # The API must support healthcheck.start_interval (Engine 25.0+).
- minimum=(1,48) if require_gw_priority else (1,44)
- failure=('Docker Engine API >= 1.48 required for source egress gw_priority' if require_gw_priority else
-          'Docker Engine API >= 1.44 required for healthcheck.start_interval')
+def find_bin(candidates, default):
+ for candidate in candidates:
+  if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+   return candidate
+ return default
+
+def find_docker_bin():
+ return find_bin(('/usr/bin/docker', '/usr/local/bin/docker', '/var/packages/ContainerManager/target/usr/bin/docker'), '/usr/bin/docker')
+
+def find_ip_bin():
+ return find_bin(('/usr/sbin/ip', '/sbin/ip', '/usr/bin/ip', '/bin/ip'), '/usr/sbin/ip')
+
+def find_openssl_bin():
+ return find_bin(('/usr/bin/openssl', '/usr/local/bin/openssl', '/bin/openssl'), '/usr/bin/openssl')
+
+def check_daemon_api(docker,env,require_gw_priority=False,compat=False):
+ # Modern mode requires Engine 25.0+ (API 1.44) or 28.0+ (API 1.48 for gw_priority).
+ # Compat mode supports Docker Engine 24.0.2+ (API 1.43, e.g. Synology DSM 7.x).
+ if compat:
+  minimum=(1,43)
+  failure='Docker Engine API >= 1.43 required (Docker >= 24.0.2)'
+ else:
+  minimum=(1,48) if require_gw_priority else (1,44)
+  failure=('Docker Engine API >= 1.48 required for source egress gw_priority' if require_gw_priority else
+           'Docker Engine API >= 1.44 required for healthcheck.start_interval')
  version=daemon_api_version(docker,env,failure)
  check(version>=minimum,failure)
  return version
@@ -57,18 +77,28 @@ def image_inspect_args(docker,env,ref,api_version=None):
  if api_version is None:api_version=daemon_api_version(docker,env)
  return docker+['image','inspect']+(['--platform','linux/amd64'] if api_version>=(1,49) else [])+[ref]
 
-def check_compose_version(docker,env,require_gw_priority=False):
- failure=('Docker Compose >= 2.33.1 required for source egress gw_priority' if require_gw_priority else
-          'Docker Compose v2 or newer required')
+def compose_version(docker,env,failure='Docker Compose v2 or newer required'):
  try:
   result=subprocess.run(docker+['compose','version','--short'],env=env,capture_output=True,timeout=20)
   check(result.returncode==0,failure)
   version=result.stdout.decode('ascii').strip()
-  match=re.fullmatch(r'v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-desktop\.[0-9]+)?(?:\+[A-Za-z0-9.-]+)?',version)
+  match=re.fullmatch(r'v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?',version)
   check(match is not None,failure)
-  check(tuple(map(int,match.groups()))>=((2,33,1) if require_gw_priority else (2,0,0)),failure)
+  return tuple(map(int,match.groups()))
  except (ValueError,OSError,subprocess.SubprocessError):
   raise SystemExit('REFUSE: '+failure) from None
+
+def check_compose_version(docker,env,require_gw_priority=False,compat=False):
+ if compat:
+  minimum=(2,20,0)
+  failure='Docker Compose >= 2.20.0 required for compatibility mode'
+ else:
+  minimum=(2,33,1) if require_gw_priority else (2,0,0)
+  failure=('Docker Compose >= 2.33.1 required for source egress gw_priority' if require_gw_priority else
+           'Docker Compose v2 or newer required')
+ version=compose_version(docker,env,failure)
+ check(version>=minimum,failure)
+ return version
 
 def check_port_available(lan,port):
  # Bind only; never listen or send traffic. Both addresses must be available concurrently.
@@ -118,36 +148,93 @@ def inspect_loaded_roles(docker,env,images,api_version=None):
   ready.append(role)
  return ready
 
-def check_healthcheck_render(model):
- # A parser which silently drops this field is not qualified.
+def check_healthcheck_render(model,compat=False):
+ # A parser which silently drops required healthcheck fields is not qualified.
  services=model.get('services') if isinstance(model,dict) else None
- check(isinstance(services,dict),'Compose healthcheck.start_interval render unavailable')
+ check(isinstance(services,dict),'Compose healthcheck render unavailable')
  for role,period,timeout,retries in (('pg','30s','2s',4),('valkey','20s','2s',3),('app','30s','4s',3)):
   service=services.get(role)
   hc=service.get('healthcheck') if isinstance(service,dict) else None
-  check(isinstance(hc,dict) and not hc.get('disable') and
-        hc.get('start_interval')=='2s' and hc.get('interval')=='15s' and
-        hc.get('start_period')==period and hc.get('timeout')==timeout and hc.get('retries')==retries,
-        'Compose must support and preserve healthcheck.start_interval and approved healthcheck settings: '+role)
+  if compat:
+   check(isinstance(hc,dict) and not hc.get('disable') and
+         not hc.get('start_interval') and hc.get('interval') in ('10s','15s') and
+         hc.get('start_period')==period and hc.get('timeout')==timeout and hc.get('retries')==retries,
+         'Compose must preserve approved compatibility healthcheck settings: '+role)
+  else:
+   check(isinstance(hc,dict) and not hc.get('disable') and
+         hc.get('start_interval')=='2s' and hc.get('interval')=='15s' and
+         hc.get('start_period')==period and hc.get('timeout')==timeout and hc.get('retries')==retries,
+         'Compose must support and preserve healthcheck.start_interval and approved healthcheck settings: '+role)
+
+def _parse_text_links(link_text,addr_text):
+ links={}
+ for line in link_text.splitlines():
+  m=re.match(r'^\s*\d+:\s+([^:@]+)(?:@[^:]+)?:\s+<([^>]*)>\s+(.*)$',line)
+  if not m:continue
+  ifname,flag_str,rest=m.groups()
+  flags=[x for x in flag_str.split(',') if x]
+  link_type='ether' if 'link/ether' in rest else ('loopback' if 'link/loopback' in rest else 'other')
+  master_m=re.search(r'\bmaster\s+(\S+)',rest)
+  kind_m=re.search(r'\b(veth|bridge|tun|tap|macvlan|ipvlan|wireguard|bond|openvswitch)\b',rest)
+  entry={'ifname':ifname,'flags':flags,'link_type':link_type,'addr_info':[]}
+  if master_m:entry['master']=master_m.group(1)
+  if kind_m:entry['linkinfo']={'info_kind':kind_m.group(1)}
+  links[ifname]=entry
+ for line in addr_text.splitlines():
+  m=re.match(r'^\s*\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)\b(.*)$',line)
+  if not m:continue
+  ifname,local_ip,prefix,rest=m.groups()
+  scope_m=re.search(r'\bscope\s+(\S+)',rest)
+  info={'local':local_ip,'prefixlen':int(prefix),'scope':scope_m.group(1) if scope_m else 'global'}
+  if 'tentative' in rest:info['tentative']=True
+  if 'deprecated' in rest:info['deprecated']=True
+  entry=links.setdefault(ifname,{'ifname':ifname,'flags':['UP'],'link_type':'ether','addr_info':[]})
+  entry['addr_info'].append(info)
+ return list(links.values())
+
+def _parse_text_routes(route_text):
+ routes=[]
+ for line in route_text.splitlines():
+  parts=line.split()
+  if not parts:continue
+  first=parts[0]
+  if first in ('local','broadcast','unreachable','blackhole','prohibit','throw'):
+   if len(parts)>1:first=parts[1]
+   else:continue
+  routes.append({'dst':first})
+ return routes
 
 def host_inputs(docker,env):
  r=subprocess.run(docker+['network','ls','-q','--no-trunc'],env=env,capture_output=True,text=True,timeout=20)
  check(r.returncode==0,'local Docker network inventory unavailable')
  ids=r.stdout.split()
- return (json_cmd(['/usr/sbin/ip','-j','-4','-details','address','show'],env),
-         json_cmd(['/usr/sbin/ip','-j','-4','route','show','table','all'],env),
-         json_cmd(docker+['network','inspect',*ids],env) if ids else [])
+ ip_bin=find_ip_bin()
+ addr_j=subprocess.run([ip_bin,'-j','-4','-details','address','show'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+ route_j=subprocess.run([ip_bin,'-j','-4','route','show','table','all'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+ if addr_j.returncode==0 and route_j.returncode==0:
+  links=json.loads(addr_j.stdout)
+  routes=json.loads(route_j.stdout)
+ else:
+  link_t=subprocess.run([ip_bin,'-o','-d','link','show'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+  if link_t.returncode!=0:
+   link_t=subprocess.run([ip_bin,'-o','link','show'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+  addr_t=subprocess.run([ip_bin,'-o','-4','addr','show'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+  route_t=subprocess.run([ip_bin,'-4','route','show'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
+  check(link_t.returncode==0 and addr_t.returncode==0 and route_t.returncode==0,'local network inventory unavailable')
+  links=_parse_text_links(link_t.stdout.decode('utf-8','replace'),addr_t.stdout.decode('utf-8','replace'))
+  routes=_parse_text_routes(route_t.stdout.decode('utf-8','replace'))
+ return (links,routes,json_cmd(docker+['network','inspect',*ids],env) if ids else [])
 
 def direct_routing_guard():
  # The live daemon may have started with an alternate configuration; an
  # operator must also verify the effective policy and upstream boundary.
- path=pathlib.Path('/etc/docker/daemon.json')
- if path.exists():
-  check(not json.loads(path.read_text()).get('allow-direct-routing',False),'daemon config enables direct routing')
+ for path in (pathlib.Path('/etc/docker/daemon.json'), pathlib.Path('/var/packages/ContainerManager/etc/dockerd.json')):
+  if path.exists():
+   check(not json.loads(path.read_text()).get('allow-direct-routing',False),'daemon config enables direct routing')
  seen=0
  for pid in pathlib.Path('/proc').glob('[0-9]*'):
   try:
-   if (pid/'comm').read_text().strip()!='dockerd':continue
+   if (pid/'comm').read_text().strip() not in ('dockerd','synodockerd'):continue
    args=(pid/'cmdline').read_bytes().decode().split('\0')
   except (FileNotFoundError,ProcessLookupError):continue
   if not args or not args[0]:continue
@@ -199,7 +286,7 @@ def check_tls(tls,names,env):
   v=path.stat()
   check(v.st_uid==10001 and v.st_mode&0o400 or v.st_gid==10001 and v.st_mode&0o040 or path!=files[-1] and v.st_mode&0o004,'TLS file not readable by App UID/GID')
  def openssl(*args):
-  ret=subprocess.run(['/usr/bin/openssl',*args],env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=10)
+  ret=subprocess.run([find_openssl_bin(),*args],env=env,stdin=subprocess.DEVNULL,capture_output=True,timeout=10)
   check(ret.returncode==0,'TLS identity, trust or key check failed')
   return ret.stdout
  entries={e.strip() for e in ' '.join(openssl('x509','-in',leaf,'-noout','-ext','subjectAltName').decode().splitlines()[1:]).split(',')}
@@ -250,6 +337,7 @@ def config():
  except ValueError as exc:raise SystemExit('REFUSE: '+str(exc)) from None
  enabled=source=='enabled'
  dual=access=='dual'
+ compat=values.get('YLREADER_V2_COMPAT_MODE','modern')=='compat'
  for k in ['YLREADER_PG_BOOTSTRAP_PASSWORD','YLREADER_MIGRATOR_PASSWORD','YLREADER_APP_PASSWORD','YLREADER_VALKEY_PASSWORD','YLREADER_SEED_PASSWORD']:
   check(len(values[k])>=24 and re.fullmatch('[A-Za-z0-9_-]+',values[k]) is not None,'use at least 24 URL-safe characters for '+k)
  seed=values['YLREADER_SEED_PASSWORD']
@@ -288,28 +376,35 @@ def config():
  expected={'app':'ghcr.io/dgulan/ylreader','worker':'ghcr.io/dgulan/ylreader-worker','pg':'docker.io/library/postgres','valkey':'docker.io/valkey/valkey'}
  for role,image in ids.items():
   check(re.fullmatch(re.escape(expected[role])+'@sha256:[0-9a-f]{64}',image['ref']) is not None,'floating or wrong image: '+role)
- docker=['/usr/bin/docker','--host','unix:///var/run/docker.sock']
- env={'PATH':'/usr/bin:/bin','HOME':str(pathlib.Path.home()),'COMPOSE_DISABLE_ENV_FILE':'1','LC_ALL':'C.UTF-8'}
+ docker=[find_docker_bin(),'--host','unix:///var/run/docker.sock']
+ env={'PATH':'/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin','HOME':str(pathlib.Path.home()),'COMPOSE_DISABLE_ENV_FILE':'1','LC_ALL':'C.UTF-8'}
  chain=sum((['-f',str(root/f)] for f in plan),[])
  cmd=docker+['compose','--project-name',a.project_name,'--env-file',str(f)]+chain+['config','--format','json']
- api_version=check_daemon_api(docker,env,enabled)
- check_compose_version(docker,env,enabled)
- cmp=json_cmd(cmd,env,'effective Compose render unavailable (Compose must support healthcheck.start_interval)')
- check_healthcheck_render(cmp)
+ api_version=check_daemon_api(docker,env,enabled,compat=compat)
+ check_compose_version(docker,env,enabled,compat=compat)
+ cmp=json_cmd(cmd,env,'effective Compose render unavailable')
+ check_healthcheck_render(cmp,compat=compat)
  roles={'app':'app','migrate':'app','worker1':'worker','worker2':'worker','permissions':'pg','pg':'pg','valkey':'valkey'}
  check(set(cmp['services'])==set(roles),'service topology changed')
  nets=cmp['networks']
- wanted={'private','loopback_edge'}|({'source_egress'} if enabled else set())
+ if compat:
+  wanted={'private','source_egress'} if enabled else {'private','loopback_edge'}
+ else:
+  wanted={'private','loopback_edge'}|({'source_egress'} if enabled else set())
  check(set(nets)==wanted,'network set mismatch')
  for name,n in nets.items():
   check(n.get('name')==a.project_name+'_'+name and not n.get('external') and not n.get('enable_ipv6'),'network ownership or IPv6 mismatch')
  private=nets['private']
  check(private.get('internal') is True and private.get('driver','bridge')=='bridge' and not private.get('driver_opts') and private['ipam']['config']==[{'subnet':str(net)}],'private data network mismatch')
- edge=nets['loopback_edge']
- check(edge.get('driver')=='bridge' and not edge.get('internal') and edge.get('driver_opts')=={'com.docker.network.bridge.host_binding_ipv4':'127.0.0.1','com.docker.network.bridge.enable_ip_masquerade':'false','com.docker.network.bridge.enable_icc':'false'},'loopback edge isolation mismatch')
+ if 'loopback_edge' in nets:
+  edge=nets['loopback_edge']
+  check(edge.get('driver')=='bridge' and not edge.get('internal') and edge.get('driver_opts')=={'com.docker.network.bridge.host_binding_ipv4':'127.0.0.1','com.docker.network.bridge.enable_ip_masquerade':'false','com.docker.network.bridge.enable_icc':'false'},'loopback edge isolation mismatch')
  if enabled:
   e=nets['source_egress']
-  check(e.get('driver')=='bridge' and e.get('internal') is not True and e['ipam']['config']==[{'subnet':str(egress)}] and e.get('driver_opts')=={'com.docker.network.bridge.enable_ip_masquerade':'true','com.docker.network.bridge.enable_icc':'false','com.docker.network.bridge.gateway_mode_ipv4':'nat'},'source egress settings mismatch')
+  expected_egress_opts={'com.docker.network.bridge.enable_ip_masquerade':'true','com.docker.network.bridge.enable_icc':'false'}
+  if not compat:
+   expected_egress_opts['com.docker.network.bridge.gateway_mode_ipv4']='nat'
+  check(e.get('driver')=='bridge' and e.get('internal') is not True and e['ipam']['config']==[{'subnet':str(egress)}] and e.get('driver_opts')==expected_egress_opts,'source egress settings mismatch')
  for k,s in cmp['services'].items():
   check(s['image']==ids[roles[k]]['ref'],'image digest mismatch: '+k)
   check(s.get('pull_policy')=='never' and not s.get('build') and not s.get('privileged'),'unexpected automatic pull/build or privileged service')
@@ -344,7 +439,11 @@ def config():
  actual_tls=[v for v in ap.get('volumes',[]) if v.get('target') in ('/tls','/public-tls')]
  check(len(actual_tls)==len(tls_mounts) and all(v.get('type')=='bind' and v.get('read_only') is True and v.get('source')==tls_mounts.get(v['target']) for v in actual_tls),'TLS mounts not exactly approved')
  actual={k:(v or {}).get('gw_priority',0) for k,v in cmp['services']['app']['networks'].items()}
- check(actual==({'private':-1,'loopback_edge':0,'source_egress':100} if enabled else {'private':0,'loopback_edge':0}),'App network attachments or gw_priority mismatch')
+ if compat:
+  expected_app_nets={'private':0,'source_egress':0} if enabled else {'private':0,'loopback_edge':0}
+ else:
+  expected_app_nets={'private':-1,'loopback_edge':0,'source_egress':100} if enabled else {'private':0,'loopback_edge':0}
+ check(actual==expected_app_nets,'App network attachments or gw_priority mismatch')
  check_tls(pathlib.Path(values['YLREADER_V2_TLS_DIR']),(lan_name,'127.0.0.1'),env)
  if dual:
   check_tls(pathlib.Path(values['YLREADER_V2_PUBLIC_TLS_DIR']),(public_host,),env)

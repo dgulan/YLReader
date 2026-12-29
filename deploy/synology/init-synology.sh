@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# YLReader V2 — 群晖 Container Manager GUI 项目目录初始化脚本
+# 用法：sudo bash init-synology.sh <NAS局域网IP> [HTTPS端口，默认18443] [项目目录，默认当前目录]
+set -euo pipefail
+umask 077
+
+if [[ $# -lt 1 || $# -gt 3 ]]; then
+  echo "用法：sudo bash $0 <NAS局域网IP> [HTTPS端口，默认18443] [项目目录，默认当前目录]" >&2
+  exit 2
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  echo "请使用 root / sudo 执行（需要为容器 UID/GID 10001 设置 TLS 证书权限）。" >&2
+  exit 1
+fi
+
+LAN_IP="$1"
+PORT="${2:-18443}"
+TARGET_DIR="${3:-$(pwd -P)}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+
+if ! [[ $LAN_IP =~ ^(10\.([0-9]{1,3}\.){2}[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
+  echo "错误：请提供合法的局域网 RFC1918 IPv4 地址（例如 192.168.1.10 或 172.16.1.5）。" >&2
+  exit 1
+fi
+
+if ! [[ $PORT =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
+  echo "错误：端口必须为 1–65535 的整数。" >&2
+  exit 1
+fi
+
+mkdir -p "$TARGET_DIR"
+TARGET_DIR="$(cd -- "$TARGET_DIR" && pwd -P)"
+
+if [[ -e "$TARGET_DIR/.env" ]]; then
+  echo "拒绝覆盖：目标目录已存在 $TARGET_DIR/.env。请先备份或更换空目录。" >&2
+  exit 1
+fi
+
+if [[ "$SCRIPT_DIR" != "$TARGET_DIR" ]]; then
+  cp "$SCRIPT_DIR/docker-compose.yml" "$TARGET_DIR/docker-compose.yml"
+  cp "$SCRIPT_DIR/bootstrap-postgres.sh" "$TARGET_DIR/bootstrap-postgres.sh"
+fi
+chmod 0644 "$TARGET_DIR/bootstrap-postgres.sh"
+
+OPENSSL_BIN="$(command -v openssl || echo /usr/bin/openssl)"
+if [[ ! -x "$OPENSSL_BIN" ]]; then
+  echo "错误：未找到 openssl 命令。" >&2
+  exit 1
+fi
+
+CA_DIR="$TARGET_DIR/private-ca"
+TLS_DIR="$TARGET_DIR/tls"
+mkdir -p -m 0700 "$CA_DIR"
+mkdir -p -m 0750 "$TLS_DIR"
+
+if [[ ! -f "$TLS_DIR/fullchain.pem" ]]; then
+  "$OPENSSL_BIN" req -x509 -newkey rsa:3072 -nodes -days 3650 \
+    -subj "/CN=YLReader Private LAN CA" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    -keyout "$CA_DIR/ca.key" -out "$TLS_DIR/ca.pem" >/dev/null 2>&1
+
+  "$OPENSSL_BIN" req -new -newkey rsa:2048 -nodes \
+    -subj "/CN=YLReader LAN" \
+    -keyout "$TLS_DIR/key.pem" -out "$CA_DIR/leaf.csr" >/dev/null 2>&1
+
+  cat >"$CA_DIR/leaf.ext" <<EOF
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=IP:${LAN_IP},IP:127.0.0.1
+EOF
+
+  "$OPENSSL_BIN" x509 -req -in "$CA_DIR/leaf.csr" \
+    -CA "$TLS_DIR/ca.pem" -CAkey "$CA_DIR/ca.key" \
+    -set_serial "0x$("$OPENSSL_BIN" rand -hex 16)" -days 825 -sha256 \
+    -extfile "$CA_DIR/leaf.ext" -out "$TLS_DIR/fullchain.pem" >/dev/null 2>&1
+
+  chmod 0600 "$CA_DIR/ca.key"
+fi
+
+chown :10001 "$TLS_DIR" "$TLS_DIR/key.pem" "$TLS_DIR/fullchain.pem" "$TLS_DIR/ca.pem"
+chmod 0750 "$TLS_DIR"
+chmod 0640 "$TLS_DIR/key.pem" "$TLS_DIR/fullchain.pem" "$TLS_DIR/ca.pem"
+
+gen_secret() {
+  "$OPENSSL_BIN" rand -base64 36 | tr '+/' '-_' | tr -d '=\n' | head -c 36
+}
+
+gen_seed_password() {
+  local raw
+  while true; do
+    raw="$(gen_secret)"
+    if [[ "$raw" =~ [A-Z] && "$raw" =~ [a-z] && "$raw" =~ [0-9] ]]; then
+      printf '%s\n' "$raw"
+      return
+    fi
+  done
+}
+
+ORIGIN="https://${LAN_IP}"
+if [[ "$PORT" != "443" ]]; then
+  ORIGIN="https://${LAN_IP}:${PORT}"
+fi
+
+PG_PASS="$(gen_secret)"
+MIG_PASS="$(gen_secret)"
+APP_PASS="$(gen_secret)"
+VALKEY_PASS="$(gen_secret)"
+HEADER_KEY="$("$OPENSSL_BIN" rand -base64 32)"
+SEED_PASS="$(gen_seed_password)"
+
+cat >"$TARGET_DIR/.env" <<EOF
+YLREADER_APP_IMAGE=ghcr.io/dgulan/ylreader:v2.0.0
+YLREADER_WORKER_IMAGE=ghcr.io/dgulan/ylreader-worker:v2.0.0
+YLREADER_PG_IMAGE=docker.io/library/postgres:16.16
+YLREADER_VALKEY_IMAGE=docker.io/valkey/valkey:8.1.13
+YLREADER_V2_LAN_BIND_IP=${LAN_IP}
+YLREADER_V2_HTTPS_PORT=${PORT}
+YLREADER_V2_ORIGIN=${ORIGIN}
+YLREADER_V2_TLS_DIR=./tls
+YLREADER_V2_SUBNET=172.30.88.0/24
+YLREADER_V2_PG_IP=172.30.88.10
+YLREADER_V2_VALKEY_IP=172.30.88.11
+YLREADER_V2_EGRESS_SUBNET=172.30.89.0/24
+YLREADER_SEED_USER=admin
+YLREADER_PG_BOOTSTRAP_PASSWORD=${PG_PASS}
+YLREADER_MIGRATOR_PASSWORD=${MIG_PASS}
+YLREADER_APP_PASSWORD=${APP_PASS}
+YLREADER_VALKEY_PASSWORD=${VALKEY_PASS}
+YLREADER_HEADER_KEY=${HEADER_KEY}
+YLREADER_SEED_PASSWORD=${SEED_PASS}
+EOF
+chmod 0600 "$TARGET_DIR/.env"
+
+cat <<EOF
+
+初始化完成！
+- 项目目录：${TARGET_DIR}
+- 访问地址：${ORIGIN}
+- 初始管理员：admin
+- 查看初始密码（请勿外泄）：grep '^YLREADER_SEED_PASSWORD=' ${TARGET_DIR}/.env
+- 客户端待信任 CA 证书：${TLS_DIR}/ca.pem
+
+下一步（群晖 Container Manager GUI 导入）：
+1. 打开 DSM「Container Manager」→「项目」→「新增」；
+2. 项目名称填：ylreader-v2；
+3. 路径选择：${TARGET_DIR}（会自动识别现有的 docker-compose.yml）；
+4. 一路下一步并点击「完成」，等待镜像拉取与服务启动完成（约 1–2 分钟）；
+5. 将 ${TLS_DIR}/ca.pem 传到手机/电脑并开启信任，打开 ${ORIGIN} 登录。
+EOF

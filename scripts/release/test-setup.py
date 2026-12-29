@@ -143,13 +143,42 @@ class SetupTest(unittest.TestCase):
                 self.assertIn("本地已就绪 4/4",out)
                 print("SETUP_MATRIX_PASS",version,source)
     def test_batch7_y016_setup_refuses_low_api(self):
-        for version,source in (("1.43","disabled"),("1.47","enabled")):
+        for version,source in (("1.42","disabled"),("1.42","enabled")):
             with self.subTest(api=version,source=source):
                 code,_,values,out=self.run_eu3_fixture("quick",[],api_version=version,source_mode=source)
                 self.assertEqual(code,1,out)
                 self.assertIsNone(values)
-                self.assertIn("Docker Engine 不满足要求",out)
+                self.assertIn("Docker Engine 版本过低",out)
                 print("SETUP_MATRIX_REFUSE",version,source)
+    def test_synology_sa6400_compat_mode_setup(self):
+        for version,source in (("1.43","enabled"),("1.43","disabled"),("1.47","enabled")):
+            with self.subTest(api=version,source=source):
+                code,_,values,out=self.run_eu3_fixture("quick",["y"],api_version=version,source_mode=source)
+                self.assertEqual(code,0,out)
+                self.assertEqual(values["YLREADER_V2_COMPAT_MODE"],"compat")
+                self.assertEqual(values["YLREADER_V2_SOURCE_MODE"],source)
+                self.assertIn("兼容模式",out)
+    def test_synology_compose_version_and_text_ip_fallback(self):
+        for ver,ok in (("v2.20.1-6047-g6817716",True),("2.20.0",True),("2.19.9",False),("1.29.2",False)):
+            with patch.object(setup.preflight.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout=(ver+"\n").encode())):
+                if ok:
+                    setup.preflight.check_compose_version(["docker"],{},True,compat=True)
+                else:
+                    with self.assertRaisesRegex(SystemExit,"Docker Compose >= 2.20.0"):
+                        setup.preflight.check_compose_version(["docker"],{},True,compat=True)
+        link_text=(
+            "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN mode DEFAULT group default\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00\n"
+            "2: ovs_eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default\\    link/ether aa:bb:cc:dd:ee:ff brd ff:ff:ff:ff:ff:ff openvswitch\n"
+        )
+        addr_text=(
+            "1: lo    inet 127.0.0.1/8 scope host lo\n"
+            "2: ovs_eth0    inet 192.168.1.50/24 brd 192.168.1.255 scope global ovs_eth0\n"
+        )
+        route_text="default via 192.168.1.1 dev ovs_eth0\n192.168.1.0/24 dev ovs_eth0 proto kernel scope link src 192.168.1.50\n"
+        links=setup.preflight._parse_text_links(link_text,addr_text)
+        routes=setup.preflight._parse_text_routes(route_text)
+        self.assertEqual(setup.lan_candidates(links,[]),["192.168.1.50"])
+        self.assertIn({"dst":"192.168.1.0/24"},routes)
     def test_batch7_y041_pull_retry(self):
         code,_,_,_=self.run_eu3_fixture("quick",["y"],missing=("app","worker"),fail_pull=True)
         self.assertEqual(code,1)
@@ -260,7 +289,7 @@ class SetupTest(unittest.TestCase):
             out=io.StringIO(); stack.enter_context(contextlib.redirect_stdout(out)); stack.enter_context(contextlib.redirect_stderr(out))
             code=setup.cli()
             if api_version:
-                version_probe.assert_called_once()
+                self.assertGreaterEqual(version_probe.call_count,1)
                 self.assertEqual(version_probe.call_args.args[0],setup.DOCKER+["version","--format","{{json .Server.APIVersion}}"])
             self.assertEqual(list(answers),list(unused_answers),"unexpected unused answers")
             values=None
@@ -1040,10 +1069,10 @@ d(){
 
 
 class PayloadLockTest(unittest.TestCase):
-    def test_payload_lock_all_19_source_bytes_and_git_modes(self):
+    def test_payload_lock_all_23_source_bytes_and_git_modes(self):
         repo = ROOT.parents[3]
         rows = (ROOT.parent / "locks/payload-sha256.tsv").read_text().splitlines()
-        self.assertEqual(len(rows), 20)
+        self.assertEqual(len(rows), 23)
         names = set()
         for row in rows:
             digest, mode, name, path = row.split("\t")
