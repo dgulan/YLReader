@@ -30,8 +30,9 @@ import (
 
 // 正文抓取预算与缓存策略。
 const (
-	maxContentPages    = 20
-	contentBudget      = 10 * time.Second
+	maxContentPages      = 20
+	maxContentTotalBytes = 16 << 20
+	contentBudget        = 10 * time.Second
 	paginatedBudget    = 60 * time.Second
 	contentPageDelay   = 150 * time.Millisecond
 	contentCacheTTL    = 7 * 24 * time.Hour
@@ -493,6 +494,7 @@ func (s *ContentService) fetchContentWithHeaders(ctx context.Context, rules cont
 	engine := parser.New(s.sb)
 	visited := make(map[string]bool, maxContentPages)
 	parts := make([]string, 0, maxContentPages)
+	totalBytes := 0
 	pageURL := contentPageURL(startURL)
 	var firstPage *url.URL
 	var prevBase, nextChapterURL string
@@ -554,6 +556,14 @@ func (s *ContentService) fetchContentWithHeaders(ctx context.Context, rules cont
 			return "", fmt.Errorf("%w: empty content page", sandbox.ErrRuleExecution)
 		}
 		if strings.TrimSpace(text) != "" {
+			sep := 0
+			if len(parts) > 0 {
+				sep = 1
+			}
+			if len(text) > maxContentTotalBytes-sep || totalBytes > maxContentTotalBytes-len(text)-sep {
+				return "", sandbox.ErrSandboxOutputLimit
+			}
+			totalBytes += len(text) + sep
 			parts = append(parts, text)
 		}
 		next, err := engine.EvalNextURL(ctx, rules.NextContentURL, body)

@@ -439,6 +439,14 @@ func boundedJobWrite(ctx context.Context, q transactionPool, write func(context.
 	return tx.Commit(ctx)
 }
 
+// StopAccepting stops workers from claiming new jobs immediately while
+// in-flight work prepares to drain under Shutdown.
+func (wp *WorkerPool) StopAccepting() {
+	wp.mu.Lock()
+	wp.stopping = true
+	wp.mu.Unlock()
+}
+
 func (wp *WorkerPool) Shutdown(ctx context.Context) {
 	wp.mu.Lock()
 	wp.stopping = true

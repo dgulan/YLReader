@@ -4,10 +4,17 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"time"
+)
+
+const (
+	maxRESPLineBytes  = 64 << 10
+	maxRESPBulkBytes  = 32 << 20
+	maxRESPArrayItems = 100_000
 )
 
 // Redis 是最小 RESP 客户端，仅实现正文缓存所需的 GET / SETEX。
@@ -52,21 +59,14 @@ func (r *Redis) Get(ctx context.Context, key string) ([]byte, error) {
 	case '-':
 		return nil, fmt.Errorf("redis: %s", line[1:])
 	case '$':
-		n, err := strconv.Atoi(line[1:])
+		data, ok, err := readBulkBytes(br, line[1:])
 		if err != nil {
-			return nil, fmt.Errorf("redis: bad bulk length %q", line[1:])
-		}
-		if n < 0 {
-			return nil, ErrMiss
-		}
-		buf := make([]byte, n+2)
-		if _, err := readFull(br, buf); err != nil {
 			return nil, err
 		}
-		if buf[n] != '\r' || buf[n+1] != '\n' {
-			return nil, fmt.Errorf("redis: malformed bulk terminator")
+		if !ok {
+			return nil, ErrMiss
 		}
-		return buf[:n], nil
+		return data, nil
 	default:
 		return nil, fmt.Errorf("redis: unexpected reply %q", line)
 	}
@@ -127,7 +127,10 @@ func (r *Redis) Keys(ctx context.Context, pattern string) ([]string, error) {
 		if n < 0 {
 			return nil, nil
 		}
-		out := make([]string, 0, n)
+		if n > maxRESPArrayItems {
+			return nil, fmt.Errorf("redis: array length %d exceeds limit %d", n, maxRESPArrayItems)
+		}
+		out := make([]string, 0, min(n, 1024))
 		for i := 0; i < n; i++ {
 			v, err := readBulk(br)
 			if err != nil {
@@ -203,6 +206,27 @@ func (r *Redis) Delete(ctx context.Context, keys ...string) (int64, error) {
 	return strconv.ParseInt(line[1:], 10, 64)
 }
 
+func readBulkBytes(br *bufio.Reader, rawLen string) ([]byte, bool, error) {
+	n, err := strconv.Atoi(rawLen)
+	if err != nil {
+		return nil, false, fmt.Errorf("redis: bad bulk length %q", rawLen)
+	}
+	if n < 0 {
+		return nil, false, nil
+	}
+	if n > maxRESPBulkBytes {
+		return nil, false, fmt.Errorf("redis: bulk length %d exceeds limit %d", n, maxRESPBulkBytes)
+	}
+	buf := make([]byte, n+2)
+	if _, err := readFull(br, buf); err != nil {
+		return nil, false, err
+	}
+	if buf[n] != '\r' || buf[n+1] != '\n' {
+		return nil, false, fmt.Errorf("redis: malformed bulk terminator")
+	}
+	return buf[:n], true, nil
+}
+
 func readBulk(br *bufio.Reader) (string, error) {
 	line, err := readLine(br)
 	if err != nil {
@@ -214,21 +238,14 @@ func readBulk(br *bufio.Reader) (string, error) {
 	if line[0] != '$' {
 		return "", fmt.Errorf("redis: unexpected bulk reply %q", line)
 	}
-	n, err := strconv.Atoi(line[1:])
+	data, ok, err := readBulkBytes(br, line[1:])
 	if err != nil {
-		return "", fmt.Errorf("redis: bad bulk length %q", line[1:])
-	}
-	if n < 0 {
-		return "", nil
-	}
-	buf := make([]byte, n+2)
-	if _, err := readFull(br, buf); err != nil {
 		return "", err
 	}
-	if buf[n] != '\r' || buf[n+1] != '\n' {
-		return "", fmt.Errorf("redis: malformed bulk terminator")
+	if !ok {
+		return "", nil
 	}
-	return string(buf[:n]), nil
+	return string(data), nil
 }
 
 func (r *Redis) dial(ctx context.Context) (net.Conn, error) {
@@ -285,14 +302,24 @@ func (r *Redis) dial(ctx context.Context) (net.Conn, error) {
 func bufReader(conn net.Conn) *bufio.Reader { return bufio.NewReaderSize(conn, 64*1024) }
 
 func readLine(br *bufio.Reader) (string, error) {
-	line, err := br.ReadString('\n')
-	if err != nil {
-		return "", err
+	var buf []byte
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(chunk) > maxRESPLineBytes-len(buf) {
+			return "", fmt.Errorf("redis: line exceeds %d bytes", maxRESPLineBytes)
+		}
+		buf = append(buf, chunk...)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return "", err
+		}
 	}
-	if len(line) < 3 || line[len(line)-2] != '\r' {
-		return "", fmt.Errorf("redis: malformed line %q", line)
+	if len(buf) < 3 || buf[len(buf)-2] != '\r' {
+		return "", fmt.Errorf("redis: malformed line %q", string(buf))
 	}
-	return line[:len(line)-2], nil
+	return string(buf[:len(buf)-2]), nil
 }
 
 func readFull(br *bufio.Reader, buf []byte) (int, error) {

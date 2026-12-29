@@ -278,20 +278,37 @@ func evalListNodesRegex(rule, content string) ([]RuleNode, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRuleSyntax, err)
 	}
+	limit := regexMatchLimit(re)
 	if re.NumSubexp() == 0 {
-		matches := re.FindAllString(content, -1)
+		matches := re.FindAllString(content, limit+1)
+		if len(matches) > limit {
+			return nil, sandbox.ErrSandboxOutputLimit
+		}
 		out := make([]RuleNode, len(matches))
+		totalBytes := 0
 		for i, match := range matches {
+			if len(match) > maxParsedOutputBytes-totalBytes {
+				return nil, sandbox.ErrSandboxOutputLimit
+			}
+			totalBytes += len(match)
 			out[i] = RuleNode{Kind: NodeText, text: match}
 		}
 		return out, nil
 	}
-	matches := re.FindAllStringSubmatchIndex(content, -1)
+	matches := re.FindAllStringSubmatchIndex(content, limit+1)
+	if len(matches) > limit {
+		return nil, sandbox.ErrSandboxOutputLimit
+	}
 	out := make([]RuleNode, len(matches))
+	totalBytes := 0
 	for i, m := range matches {
 		var value string
 		if m[2] >= 0 {
 			value = content[m[2]:m[3]]
+			if len(value) > maxParsedOutputBytes-totalBytes {
+				return nil, sandbox.ErrSandboxOutputLimit
+			}
+			totalBytes += len(value)
 		}
 		out[i] = RuleNode{Kind: NodeText, text: value}
 	}
@@ -302,18 +319,29 @@ func evalListNodesRegex(rule, content string) ([]RuleNode, error) {
 // 复用 M1a 的 EvalList 全套管线（|| / && / %% / ## / makeUp / @put / @get）；
 // 仅对 CSS 的显式 @getter 与 JSON 的纯 @js: 做必要的预处理。
 func (e *Engine) EvalField(ctx context.Context, node RuleNode, rule string) (string, error) {
-	value, err := e.evalField(ctx, node, rule, firstNonEmpty, false)
+	value, err := e.evalField(ctx, node, rule, func(list []string) (string, error) {
+		return firstNonEmpty(list), nil
+	}, false)
 	return strings.TrimSpace(value), err
 }
 
 // EvalContent keeps all matched paragraphs in document order.
 func (e *Engine) EvalContent(ctx context.Context, node RuleNode, rule string) (string, error) {
-	return e.evalField(ctx, node, rule, joinContent, node.Kind == NodeHTML)
+	return e.evalField(ctx, node, rule, func(list []string) (string, error) {
+		return joinContentBounded(list, maxParsedOutputBytes)
+	}, node.Kind == NodeHTML)
 }
 
 func joinContent(list []string) string {
+	out, err := joinContentBounded(list, int(^uint(0)>>1))
+	if err != nil {
+		panic("strings: Join output length overflow")
+	}
+	return out
+}
+
+func joinContentBounded(list []string, maxBytes int) (string, error) {
 	// Avoid collecting a second slice just to trim and skip empty paragraphs.
-	const maxInt = int(^uint(0) >> 1)
 	var first string
 	var size, count int
 	for _, paragraph := range list {
@@ -327,14 +355,14 @@ func joinContent(list []string) string {
 		} else {
 			sep = 1
 		}
-		if size > maxInt-len(paragraph)-sep {
-			panic("strings: Join output length overflow")
+		if len(paragraph) > maxBytes-sep || size > maxBytes-len(paragraph)-sep {
+			return "", sandbox.ErrSandboxOutputLimit
 		}
 		size += len(paragraph) + sep
 		count++
 	}
 	if count < 2 {
-		return first
+		return first, nil
 	}
 	var b strings.Builder
 	b.Grow(size)
@@ -346,10 +374,10 @@ func joinContent(list []string) string {
 			b.WriteString(paragraph)
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
-func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, combine func([]string) string, htmlContent bool) (string, error) {
+func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, combine func([]string) (string, error), htmlContent bool) (string, error) {
 	rule = strings.TrimSpace(rule)
 	if rule == "" {
 		return "", nil
@@ -428,7 +456,10 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 			if err != nil {
 				return "", err
 			}
-			val := combine(list)
+			val, err := combine(list)
+			if err != nil {
+				return "", err
+			}
 			if repl != "" {
 				if out := applyReplace([]string{val}, repl, replacement, first); len(out) > 0 {
 					val = out[0]
@@ -436,7 +467,10 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 			}
 			return strings.TrimSpace(val), nil
 		case getter != "" && getter != "text" && selector != "" && simpleAttrRe.MatchString(getter):
-			val := extractGetter(node, selector, getter, htmlContent)
+			val, err := extractGetter(node, selector, getter, htmlContent)
+			if err != nil {
+				return "", err
+			}
 			if repl != "" {
 				if out := applyReplace([]string{val}, repl, replacement, first); len(out) > 0 {
 					val = out[0]
@@ -451,7 +485,7 @@ func (e *Engine) evalField(ctx context.Context, node RuleNode, rule string, comb
 	if err != nil {
 		return "", err
 	}
-	return combine(list), nil
+	return combine(list)
 }
 
 // jsonPlainPath 匹配可安全补 `$.` 前缀的简单路径规则。
@@ -461,19 +495,19 @@ var jsonPlainPath = regexp.MustCompile(`^[A-Za-z0-9_.\[\]-]+$`)
 var simpleAttrRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 
 // extractGetter 在节点上按 selector 查找子节点并提取 getter 值。
-func extractGetter(node RuleNode, selector, getter string, htmlContent bool) string {
+func extractGetter(node RuleNode, selector, getter string, htmlContent bool) (string, error) {
 	if node.Kind != NodeHTML || node.docNode == nil {
-		return ""
+		return "", nil
 	}
 	if selector == "" {
 		if v := node.Attr(getter); v != "" {
-			return v
+			return v, nil
 		}
-		return ""
+		return "", nil
 	}
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(node.OuterHTML()))
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	sel := doc.Selection
 	for _, part := range splitSelectorChain(selector) {
@@ -484,13 +518,16 @@ func extractGetter(node RuleNode, selector, getter string, htmlContent bool) str
 		sel = selectElements(sel, part)
 	}
 	if sel.Length() == 0 {
-		return ""
+		return "", nil
 	}
-	out := getResultLast(sel, getter)
+	out, err := getResultLastBounded(sel, getter, maxParsedOutputBytes)
+	if err != nil {
+		return "", err
+	}
 	if htmlContent {
-		return joinContent(out)
+		return joinContentBounded(out, maxParsedOutputBytes)
 	}
-	return firstNonEmpty(out)
+	return firstNonEmpty(out), nil
 }
 
 // firstNonEmpty 返回列表中首个非空串。

@@ -35,6 +35,11 @@ func isCoverImageRequest(ctx context.Context) bool {
 	return ok
 }
 
+// IsCoverImageRequest reports whether ctx is tagged for the fast cover bucket.
+func IsCoverImageRequest(ctx context.Context) bool {
+	return isCoverImageRequest(ctx)
+}
+
 var ErrRateLimit = errors.New("fetcher: domain admission unavailable")
 
 // AdmissionStore atomically consumes a slot if available. Zero means admitted;

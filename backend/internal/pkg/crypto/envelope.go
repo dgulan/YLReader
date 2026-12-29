@@ -91,16 +91,21 @@ func NewKeyring(current string, keys map[string][]byte) (*Keyring, error) {
 func LoadKeyringFromEnv() (*Keyring, error) {
 	const prefix = "YREADER_HEADER_KEY_"
 	keys := make(map[string][]byte)
+	seen := make(map[string]string)
 	for _, kv := range os.Environ() {
 		name, value, _ := strings.Cut(kv, "=")
 		if !strings.HasPrefix(name, prefix) || name == prefix+"KID" {
 			continue
 		}
 		kid := strings.ToLower(strings.TrimPrefix(name, prefix))
+		if prev, dup := seen[kid]; dup {
+			return nil, fmt.Errorf("crypto: duplicate key id %q (%s and %s)", kid, prev, name)
+		}
 		raw, err := base64.StdEncoding.DecodeString(value)
 		if err != nil {
 			return nil, fmt.Errorf("crypto: decode %s: %w", name, err)
 		}
+		seen[kid] = name
 		keys[kid] = raw
 	}
 	if len(keys) == 0 {
