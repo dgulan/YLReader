@@ -166,7 +166,7 @@ func (r *JobRepository) ClaimByID(ctx context.Context, q Querier, jobID uuid.UUI
 	return scanJob(q.QueryRow(ctx, `UPDATE jobs
 		SET status = 'running', worker_id = $2, started_at = now(),
 		expires_at = now() + ($3::bigint * interval '1 millisecond'), attempts = attempts + 1
-		WHERE id = $1 AND status = 'queued' AND attempts < 32767
+		WHERE id = $1 AND status = 'queued' AND (expires_at IS NULL OR expires_at <= now()) AND attempts < 32767
 		RETURNING `+jobColumns, jobID, worker, leaseTTL.Milliseconds()))
 }
 

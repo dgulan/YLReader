@@ -37,8 +37,8 @@ func (s *Server) ImportLocalBook(w http.ResponseWriter, r *http.Request, params 
 
 	const maxImportTitleRunes = 512
 	const maxImportAuthorRunes = 128
-	if (params.Title != nil && utf8.RuneCountInString(*params.Title) > maxImportTitleRunes) ||
-		(params.Author != nil && utf8.RuneCountInString(*params.Author) > maxImportAuthorRunes) {
+	if (params.Title != nil && (utf8.RuneCountInString(*params.Title) > maxImportTitleRunes || strings.IndexByte(*params.Title, 0) >= 0)) ||
+		(params.Author != nil && (utf8.RuneCountInString(*params.Author) > maxImportAuthorRunes || strings.IndexByte(*params.Author, 0) >= 0)) {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}

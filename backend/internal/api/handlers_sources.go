@@ -135,21 +135,21 @@ func (s *Server) UpdateSource(w http.ResponseWriter, r *http.Request, sourceId S
 		writeError(w, r, err)
 		return
 	}
+	if cur.BookSourceType == 3 {
+		writeError(w, r, repository.ErrNotFound)
+		return
+	}
+	if int64(req.Version) != cur.Version {
+		writeError(w, r, repository.ErrVersionConflict)
+		return
+	}
 	if req.BookSourceUrl != nil {
 		if err := validateSourceURL(*req.BookSourceUrl); err != nil {
 			writeError(w, r, err)
 			return
 		}
 	}
-	if cur.BookSourceType == 3 {
-		writeError(w, r, repository.ErrNotFound)
-		return
-	}
 	if invalidPublicSourceType(req.BookSourceType) || invalidSourceWeight(req.Weight) {
-		if int64(req.Version) != cur.Version {
-			writeError(w, r, repository.ErrVersionConflict)
-			return
-		}
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}

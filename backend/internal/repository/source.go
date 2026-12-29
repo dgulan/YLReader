@@ -64,7 +64,14 @@ func sealSourceHeaderValue(s *BookSource) (json.RawMessage, error) {
 		return nil, fmt.Errorf("%w: header must be a JSON object", ErrInvalidArgument)
 	}
 	ring := crypto.DefaultKeyring()
-	if ring == nil || len(s.Header) == 0 {
+	if ring == nil {
+		raw := defaultJSON(s.Header)
+		if hasReservedEnvelopeKey(raw) {
+			return nil, fmt.Errorf("%w: reserved header key %q", ErrInvalidArgument, crypto.EnvelopeKey)
+		}
+		return raw, nil
+	}
+	if len(s.Header) == 0 {
 		return defaultJSON(s.Header), nil
 	}
 	if !json.Valid(s.Header) {
@@ -134,6 +141,15 @@ func sourceHeaderObject(raw []byte) bool {
 	}
 	var fields map[string]json.RawMessage
 	return json.Unmarshal(raw, &fields) == nil && fields != nil
+}
+
+func hasReservedEnvelopeKey(raw []byte) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	_, reserved := fields[crypto.EnvelopeKey]
+	return reserved
 }
 
 // openSourceHeader 把信封还原为明文；未加密的历史行原样返回（迁移前兼容），

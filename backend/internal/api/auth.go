@@ -93,7 +93,13 @@ func (s *Server) AuthMiddleware(next http.Handler) http.Handler {
 		}
 		uid, tv, err := s.Auth.Authenticate(r.Context(), strings.TrimLeft(credential, " "))
 		if err != nil {
-			writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
+			if errors.Is(err, service.ErrInvalidCredentials) ||
+				errors.Is(err, service.ErrUnauthorized) ||
+				errors.Is(err, service.ErrSessionExpired) {
+				writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			writeErrorCode(w, r, http.StatusServiceUnavailable, "service_unavailable")
 			return
 		}
 		ctx := context.WithValue(r.Context(), ctxUserID, uid)
