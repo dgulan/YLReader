@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { Model } from '@/api/client'
-import { loadChapter, preloadChapters, type ChapterRequest } from './chapterLoading'
+import { loadChapter, matchesChapter, preloadChapters, type ChapterRequest } from './chapterLoading'
 
 const content = { content: '原书正文😀' } as Model<'ChapterContent'>
 function deferred<T>() {
@@ -32,6 +32,15 @@ describe('chapter request ownership and cancellation', () => {
     controller.abort(); pending.resolve(content)
     await expect(result).rejects.toMatchObject({ name: 'AbortError' })
     expect(io.write).not.toHaveBeenCalled(); expect(io.read).not.toHaveBeenCalled()
+  })
+  it('skips stale local bodies after a mutation but allows the server to reuse its trial fetch', async () => {
+    const { request, io } = fixture()
+    const update = { ...request, preferCache: true, skipLocal: true }
+    await loadChapter(update, io)
+    expect(io.fetch).toHaveBeenCalledWith(request.bookId, request.index, request.signal, undefined)
+    io.fetch.mockRejectedValue(new TypeError('offline'))
+    await expect(loadChapter(update, io)).rejects.toThrow('offline')
+    expect(io.read).not.toHaveBeenCalled()
   })
   it('uses only the matching offline cache for network errors', async () => {
     const { request, io } = fixture()
@@ -147,5 +156,48 @@ describe('FM-1 realtime directory mismatch', () => {
     io.fetch.mockRejectedValue(new TypeError('offline'))
     const checked = { ...request, preferCache: true, matches: () => false }
     await expect(loadChapter(checked, io)).rejects.toThrow('当前章节未缓存')
+  })
+})
+
+describe('effective chapter identity', () => {
+  const chapter: Model<'Chapter'> = { id: 1, chapter_index: 5, title: '五', normalized_title: '5',
+    is_volume: false, is_overridden: false, sort_order: 5, word_count: 1, url: 'https://a.invalid/5' }
+  const toc: Model<'ChapterList'> = { book_id: 'book-a', source_id: 'a', source_version: 2, total: 1, items: [chapter] }
+  const active = { ...chapter, is_overridden: true, override_status: 'active' as const,
+    override_source_id: 'b', override_source_version: 7, override_url: 'https://b.invalid/5' }
+  const primary = { ...content, chapter, source_id: 'a', source_version: 2, is_overridden: false }
+  const alternate = { ...primary, chapter: active, is_overridden: true, source_id: 'b', source_version: 7 }
+
+  it('writes the override once and reuses it offline only for the same target and source revision', async () => {
+    const { request, io } = fixture()
+    const matches = (body: Model<'ChapterContent'>) => matchesChapter({ ...toc, items: [active] }, 5, body)
+    io.fetch.mockResolvedValue(alternate)
+    await loadChapter({ ...request, matches }, io)
+    expect(io.write).toHaveBeenCalledOnce()
+    io.read.mockResolvedValue(alternate)
+    io.fetch.mockRejectedValue(new TypeError('offline'))
+    expect((await loadChapter({ ...request, matches }, io)).cached).toBe(true)
+    expect(matches({ ...alternate, chapter })).toBe(false)
+    expect(matches({ ...alternate, chapter: { ...active, override_url: 'https://b.invalid/old' } })).toBe(false)
+    expect(matches({ ...alternate, source_version: 6 })).toBe(false)
+  })
+
+  it('handles stale records from both old and current directories as inactive', () => {
+    for (const is_overridden of [true, false]) {
+      const stale = { ...toc, items: [{ ...active, is_overridden, override_status: 'stale' as const }] }
+      expect(matchesChapter(stale, 5, primary)).toBe(true)
+      expect(matchesChapter(stale, 5, alternate)).toBe(false)
+    }
+  })
+
+  it('rejects old rule versions even when the book version and logical URL have not changed', async () => {
+    const { request, io } = fixture()
+    io.read.mockResolvedValue({ ...primary, source_version: 1, content: 'old' })
+    io.fetch.mockResolvedValue(primary)
+    const matches = (body: Model<'ChapterContent'>) => matchesChapter(toc, 5, body)
+    expect(await loadChapter({ ...request, preferCache: true, matches }, io)).toMatchObject({ result: primary, cached: false })
+    expect(io.fetch).toHaveBeenCalledOnce()
+    expect(matches({ ...primary, source_version: undefined })).toBe(false)
+    expect(matchesChapter({ ...toc, source_version: undefined }, 5, { ...primary, source_version: undefined })).toBe(true)
   })
 })

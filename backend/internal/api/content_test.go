@@ -39,11 +39,17 @@ func contentRulesJSON(list, name, url, volume, nextToc, contentRule, nextContent
 
 type chapterContentResp struct {
 	Chapter struct {
-		Id           int64  `json:"id"`
-		Title        string `json:"title"`
-		ChapterIndex *int   `json:"chapter_index"`
-		IsVolume     bool   `json:"is_volume"`
+		DisplayTitle          *string    `json:"display_title"`
+		OverrideURL           *string    `json:"override_url"`
+		OverrideSourceID      *uuid.UUID `json:"override_source_id"`
+		OverrideSourceVersion *int64     `json:"override_source_version"`
+		OverrideStatus        *string    `json:"override_status"`
+		Id                    int64      `json:"id"`
+		Title                 string     `json:"title"`
+		ChapterIndex          *int       `json:"chapter_index"`
+		IsVolume              bool       `json:"is_volume"`
 	} `json:"chapter"`
+	SourceVersion         *int64      `json:"source_version"`
 	Content               string      `json:"content"`
 	Cached                bool        `json:"cached"`
 	WordCount             int         `json:"word_count"`
@@ -122,8 +128,18 @@ func TestContentActiveSourcePaginationAndReplace(t *testing.T) {
 		t.Fatalf("seed replace rule: %v", err)
 	}
 
+	if _, err := pool.Exec(t.Context(), `
+        INSERT INTO replace_rules (user_id,name,pattern,replacement,scope,is_enabled,order_index)
+        VALUES ($1,'chapter title','^第','卷','title',true,1),
+               ($1,'both','^卷','节','all',true,2), ($1,'off','节','错','title',false,3)`, userID); err != nil {
+		t.Fatal(err)
+	}
 	var bookID uuid.UUID
 	seedBookWithTOC(t, base, token, &bookID, src, bookURL, "正文测试书")
+	_, toc := getChapters(t, base, token, bookID.String(), "")
+	if len(toc.Items) == 0 || toc.Items[0].DisplayTitle == nil || !strings.HasPrefix(*toc.Items[0].DisplayTitle, "节") {
+		t.Fatalf("missing TOC title: %+v", toc)
+	}
 
 	status, resp := getContent(t, base, token, bookID.String(), "?chapter_index=0")
 	if status != http.StatusOK {
@@ -134,6 +150,9 @@ func TestContentActiveSourcePaginationAndReplace(t *testing.T) {
 	}
 	if resp.IsOverridden == nil || *resp.IsOverridden {
 		t.Fatalf("is_overridden = %v, want false", resp.IsOverridden)
+	}
+	if resp.Chapter.DisplayTitle == nil || *resp.Chapter.DisplayTitle != *toc.Items[0].DisplayTitle || !strings.HasPrefix(resp.Chapter.Title, "第") {
+		t.Fatalf("wrong display or persisted title: %+v", resp.Chapter)
 	}
 	if resp.Chapter.Title == "" || resp.Chapter.ChapterIndex == nil || *resp.Chapter.ChapterIndex != 0 {
 		t.Fatalf("nested chapter = %+v", resp.Chapter)
@@ -248,15 +267,26 @@ func TestContentOverrideRouting(t *testing.T) {
 		t.Fatalf("set override status %d: %s", st, raw)
 	}
 
+	before := mock.Count()
 	status, resp := getContent(t, base, token, bookID.String(), "?chapter_index=1")
 	if status != http.StatusOK {
 		t.Fatalf("content status %d", status)
+	}
+	if !resp.Cached || mock.Count() != before {
+		t.Fatal("override trial body was fetched twice")
 	}
 	if resp.IsOverridden == nil || !*resp.IsOverridden {
 		t.Fatalf("is_overridden = %v, want true", resp.IsOverridden)
 	}
 	if resp.SourceID == nil || *resp.SourceID != s2 {
 		t.Fatalf("source_id = %v, want %s", resp.SourceID, s2)
+	}
+	if resp.Chapter.OverrideURL == nil || *resp.Chapter.OverrideURL != s2c1 ||
+		resp.Chapter.OverrideSourceID == nil || *resp.Chapter.OverrideSourceID != s2 ||
+		resp.Chapter.OverrideStatus == nil || *resp.Chapter.OverrideStatus != "active" ||
+		resp.SourceVersion == nil || resp.Chapter.OverrideSourceVersion == nil ||
+		*resp.SourceVersion != *resp.Chapter.OverrideSourceVersion {
+		t.Fatalf("missing effective override identity: %+v", resp.Chapter)
 	}
 	if !contains(resp.Content, "S2 覆盖正文") {
 		t.Fatalf("content should come from S2: %q", resp.Content)
@@ -291,6 +321,17 @@ func TestContentOverrideRouting(t *testing.T) {
 	}
 	if resp0.NextChapterIndex == nil || *resp0.NextChapterIndex != 1 {
 		t.Fatalf("chapter0 next = %v, want 1", resp0.NextChapterIndex)
+	}
+	// Editing only B must change the override revision, independently of A.
+	if _, err := pool.Exec(t.Context(), `UPDATE book_sources SET rules = rules || '{"revisionFixture":true}'::jsonb WHERE id=$1`, s2); err != nil {
+		t.Fatal(err)
+	}
+	_, updated := getChapters(t, base, token, bookID.String(), "")
+	_, nextBody := getContent(t, base, token, bookID.String(), "?chapter_index=1")
+	if len(updated.Items) != 2 || updated.SourceVersion == nil || resp0.SourceVersion == nil || *updated.SourceVersion != *resp0.SourceVersion ||
+		updated.Items[1].OverrideSourceVersion == nil || nextBody.SourceVersion == nil ||
+		*updated.Items[1].OverrideSourceVersion != *nextBody.SourceVersion || *nextBody.SourceVersion <= *resp.SourceVersion {
+		t.Fatalf("source revisions did not follow effective source: %+v", updated)
 	}
 }
 
@@ -327,10 +368,10 @@ func TestContentParamValidation(t *testing.T) {
 	if st, _ := doJSON(t, http.MethodGet, base+"/books/"+bookID.String()+"/content?chapter_index=-1", token, nil); st != http.StatusBadRequest {
 		t.Fatalf("negative index status=%d", st)
 	}
-	if st, _ := doJSON(t, http.MethodGet, base+"/books/"+bookID.String()+"/content?chapter_index=0&source_id="+s2.String(), token, nil); st != http.StatusBadRequest {
+	if st, raw := doJSON(t, http.MethodGet, base+"/books/"+bookID.String()+"/content?chapter_index=0&source_id="+s2.String(), token, nil); st != http.StatusBadRequest || errorCode(t, raw) != "validation_error" {
 		t.Fatalf("explicit source_id status=%d", st)
 	}
-	if st, _ := doJSON(t, http.MethodGet, base+"/books/"+bookID.String()+"/content?chapter_index=0&prefetch=true", token, nil); st != http.StatusBadRequest {
+	if st, raw := doJSON(t, http.MethodGet, base+"/books/"+bookID.String()+"/content?chapter_index=0&prefetch=true", token, nil); st != http.StatusBadRequest || errorCode(t, raw) != "validation_error" {
 		t.Fatalf("prefetch status=%d", st)
 	}
 	// 越界索引 → 404。

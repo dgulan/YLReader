@@ -5,9 +5,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"yreader/backend/internal/api/browsercontract"
 	"yreader/backend/internal/repository"
 )
 
@@ -65,5 +67,19 @@ func TestIdempotencyKeyContract(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != 400 {
 		t.Fatal("duplicate keys must be rejected")
+	}
+}
+
+func TestV2ContentQueryContract(t *testing.T) {
+	params := reflect.TypeOf(browsercontract.GetChapterContentParams{})
+	for _, rejected := range []string{"SourceId", "Prefetch"} {
+		if _, ok := params.FieldByName(rejected); ok {
+			t.Fatalf("unsupported query advertised by V2: %s", rejected)
+		}
+	}
+	for _, allowed := range []string{"ChapterIndex", "ChapterId", "Refresh"} {
+		if _, ok := params.FieldByName(allowed); !ok {
+			t.Fatalf("missing V2 content query: %s", allowed)
+		}
 	}
 }

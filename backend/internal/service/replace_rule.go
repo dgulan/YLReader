@@ -153,3 +153,58 @@ func (s *ReplaceRuleService) Update(ctx context.Context, userID, ruleID uuid.UUI
 func (s *ReplaceRuleService) Delete(ctx context.Context, userID, ruleID uuid.UUID) error {
 	return s.repo.Delete(ctx, s.pool, userID, ruleID)
 }
+
+// Compile the title rules once per directory. Body rules keep the repository's
+// stable (order_index, id) ordering and are the only input to body fingerprints.
+type titleRule struct {
+	pattern     *regexp.Regexp
+	replacement string
+}
+
+func readingRules(ctx context.Context, q repository.Querier, userID uuid.UUID) ([]*repository.ReplaceRule, []titleRule, error) {
+	enabled := true
+	rules, err := repository.NewReplaceRuleRepository().List(ctx, q, userID, &enabled)
+	if err != nil {
+		return nil, nil, err
+	}
+	// ListEnabledForContent uses an empty (non-nil) slice. Match its cache
+	// fingerprint when no body rule applies, including after an override trial.
+	body := make([]*repository.ReplaceRule, 0, len(rules))
+	var titles []titleRule
+	for _, rule := range rules {
+		if rule.Scope == "content" || rule.Scope == "all" {
+			body = append(body, rule)
+		}
+		if rule.Scope != "title" && rule.Scope != "all" {
+			continue
+		}
+		if rule.Pattern == "" || len(rule.Pattern) > maxReplacePatternBytes || len(rule.Replacement) > maxReplaceReplacementBytes {
+			continue
+		}
+		re, err := regexp.Compile(rule.Pattern)
+		if err == nil {
+			titles = append(titles, titleRule{re, rule.Replacement})
+		}
+	}
+	return body, titles, nil
+}
+
+const maxDisplayTitleBytes = 4096
+
+// Display only. Never rewrite stored titles, relocation keys or chapter URLs.
+func displayTitle(raw string, rules []titleRule) *string {
+	if len(rules) == 0 || len(raw) > maxDisplayTitleBytes {
+		return nil
+	}
+	title := raw
+	for _, rule := range rules {
+		next, matched, capped := replaceBounded(rule.pattern, title, rule.replacement, maxDisplayTitleBytes)
+		if matched && !capped {
+			title = next
+		}
+	}
+	if title == raw || strings.TrimSpace(title) == "" {
+		return nil
+	}
+	return &title
+}

@@ -160,7 +160,11 @@ describe('TestR2SparseReaderRecovery', () => {
     if (!advanced) await vi.waitFor(() => expect(save.mock.calls[0]?.[2]).toBe(7))
     await vi.waitFor(async () => expect(await db.positions.get(key)).toMatchObject({ index: 10, offset: 6, dirty: advanced, base: { version: advanced ? 7 : 8 } }))
     await vi.waitFor(() => expect(content.mock.calls[0]?.[1]).toBe(10))
-    if (advanced) { expect(host!.textContent).toContain('进度有冲突'); expect(save).not.toHaveBeenCalled() }
+    if (advanced) {
+      // The request starts before the position and conflict state are restored.
+      await vi.waitFor(() => expect(host!.textContent).toContain('进度有冲突'))
+      expect(save).not.toHaveBeenCalled()
+    }
   })
   it.each([{ reportedTotal: 3, tocOffline: false }, { reportedTotal: 2, tocOffline: true }])('keeps old in-range recovery when the roster is not known to be complete', async opts => {
     const { content } = await setup({ initial: pos(1, 4, 4), ...opts, indices: [0, 1], extras: [{ ...row(9), is_volume: true, chapter_index: undefined }] })

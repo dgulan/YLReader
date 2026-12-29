@@ -92,6 +92,8 @@ services:
     entrypoint: ["/migrator"]
     command: ["schema-v2", "up", "--production-confirm-db=ylreader_v2"]
     environment:
+      # Fresh, dedicated database only. Replays preserve an operator's REVOKE.
+      YLREADER_V2_FRESH_USERNAME_ACL: "1"
       DATABASE_URL: postgres://ylreader_migrator:${YLREADER_MIGRATOR_PASSWORD:?}@${YLREADER_V2_PG_IP:-172.30.88.10}:5432/ylreader_v2?sslmode=disable
     networks:
       - private

@@ -377,7 +377,7 @@ def main():
         api_version=preflight.check_daemon_api(DOCKER,env(),enabled)
         preflight.check_compose_version(DOCKER,env(),enabled)
         print("✓ Docker Engine API "+("≥ 1.48" if enabled else "≥ 1.44"))
-        print("✓ Docker Compose "+("≥ 2.33.1" if enabled else "v2 或更新版本"))
+        print("✓ Docker Compose "+("≥ 2.33.1" if enabled else "≥ 2.20.2"))
     except (SystemExit,OSError,ValueError,TypeError,subprocess.SubprocessError):
         compat=True
         api_version=doctor("Docker Engine API ≥ 1.43（兼容模式：适配群晖 DSM 7.x / Docker 24.0.2+）",
@@ -385,7 +385,7 @@ def main():
                "Docker Engine 版本过低；至少需要 Docker 24.0.2 (API 1.43)，现代模式需 28.0+ (API 1.48)")
         doctor("Docker Compose ≥ 2.20.0（兼容模式）",
                lambda: preflight.check_compose_version(DOCKER,env(),enabled,compat=True),
-               "Compose 版本不合格；兼容模式需 Compose >= 2.20.0，现代模式需 >= 2.33.1")
+               "Compose 版本不合格；兼容模式需 Compose >= 2.20.0，现代模式开启出网需 >= 2.33.1，关闭需 >= 2.20.2")
     doctor("Docker 直连路由安全检查",preflight.direct_routing_guard,
            "无法确认 Docker 直连路由安全，请检查 daemon 配置与防火墙")
     links,routes,nets=doctor("宿主机与 Docker 网络盘点",lambda: preflight.host_inputs(DOCKER,env()),

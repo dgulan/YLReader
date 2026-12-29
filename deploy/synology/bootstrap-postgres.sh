@@ -3,7 +3,7 @@
 set -eu
 for secret in "$YLREADER_MIGRATOR_PASSWORD" "$YLREADER_APP_PASSWORD"; do
   case "$secret" in ''|*[!a-zA-Z0-9_-]*) echo 'Invalid generated database secret' >&2; exit 1;; esac
-  test "${#secret}" -ge 24 || { echo 'Database secret too short' >&2; exit 1;; }
+  test "${#secret}" -ge 24 || { echo 'Database secret too short' >&2; exit 1; }
 done
 psql -X -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
   -v "m=$YLREADER_MIGRATOR_PASSWORD" -v "a=$YLREADER_APP_PASSWORD" -v "db=$POSTGRES_DB" <<'SQL'

@@ -49,3 +49,9 @@ it('keeps literal title matches but never interprets invalid or unsafe chapter n
     expect(directoryEntries(sparseRows,q,false).some(r=>r.id===122||r.id===6||r.id===0)).toBe(false)
   }
 })
+
+it('searches the projected title and marks stale overrides without changing the logical title', () => {
+  const row = { ...sparseRows[1]!, display_title: '新标题', override_status: 'stale' as const }
+  expect(directoryEntries([row], '新标题', false)[0]?.label).toBe('新标题（覆盖已失效）')
+  expect(row.title).toBe('开篇')
+})

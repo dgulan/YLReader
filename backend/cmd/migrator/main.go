@@ -367,7 +367,14 @@ func runSchemaV2(args []string) error {
 	defer pool.Close()
 
 	if sub == "up" {
-		if err = migration.UpV2(ctx, pool); err != nil {
+		up := migration.UpV2
+		if os.Getenv("YLREADER_V2_FRESH_USERNAME_ACL") == "1" {
+			if confirmDB != "ylreader_v2" {
+				return fmt.Errorf("fresh username ACL requires explicit ylreader_v2 confirmation")
+			}
+			up = migration.UpV2WithFreshUsernameACL
+		}
+		if err = up(ctx, pool); err != nil {
 			return fmt.Errorf("v2 schema migration failed: %w", err)
 		}
 	}

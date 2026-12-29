@@ -16,7 +16,7 @@ import ChapterOverrideDialog from './ChapterOverrideDialog.vue'
 import { bookmarkExcerpt } from './bookmarks'
 import { visibleOffset, readingTop, utf16Offset, codePointLength, chapterFraction } from './position'
 import { isOwnPut, reconcileProgress, remoteProgressState, resolveDraftChapter, type UnconfirmedPut } from './progress'
-import { loadChapter, preloadChapters, type ChapterRequest } from './chapterLoading'
+import { loadChapter, matchesChapter, preloadChapters, type ChapterRequest } from './chapterLoading'
 import { loadBookBootstrap } from './bookBootstrap'
 import { singleFlight, watchPageCheckpoint } from './checkpoint'
 import { anySignal, throwIfAborted, withDeadline, RequestDeadlineError } from '@/api/deadline'
@@ -282,7 +282,8 @@ function onDirectoryClose() {
 let generation = 0, revision = 0, saveEpoch = 0, disposed = false, timer: ReturnType<typeof setTimeout> | undefined, controller = new AbortController()
 let bookController = new AbortController()
 let failedChapter: { index: number; offset: number } | undefined
-let activeChapter: {index:number;offset:number;options:{refresh?:boolean;preferCache?:boolean}} | undefined
+type ChapterOptions = Pick<ChapterRequest, 'refresh' | 'preferCache' | 'skipLocal'>
+let activeChapter: {index:number;offset:number;options:ChapterOptions} | undefined
 let localBeforeRemote: { index: number; offset: number } | undefined
 let remotePositionWrite: Promise<void> | undefined
 let checkpointSnapshot: LocalPosition | undefined
@@ -301,7 +302,7 @@ const bookmarks = ref<InstanceType<typeof BookmarksPanel>>()
 const overrideDialog = ref<InstanceType<typeof ChapterOverrideDialog>>()
 async function openBookmarks() {
   clearTimeout(timer); capture(true); void flush()
-  const at = content.value && !error.value ? { chapter_index: index.value, char_offset: offset.value, chapter_title: title.value, excerpt: bookmarkExcerpt(content.value.content, offset.value) } : undefined
+  const at = content.value && !error.value ? { chapter_index: index.value, char_offset: offset.value, chapter_title: content.value.chapter.title, excerpt: bookmarkExcerpt(content.value.content, offset.value) } : undefined
   await bookmarks.value?.open(at, bookmarkTrigger.value)
 }
 async function visitBookmark(mark: Model<'Bookmark'>) { await changeChapter(mark.chapter_index, mark.char_offset) }
@@ -311,14 +312,16 @@ async function overrideUpdated(targetIndex: number) {
   controller.abort()
   try { await deleteChapter(owner, requested, targetIndex) } catch { /* Best-effort cache invalidation. */ }
   if(disposed||saveEpoch!==epoch||requested!==bookId.value||!sameSession(ownerSession))return
-  if (index.value !== targetIndex || !await openChapter(targetIndex, offset.value, { refresh: true }) ||
+  if (index.value !== targetIndex || !await openChapter(targetIndex, offset.value, { skipLocal: true }) ||
       !metadata || disposed || saveEpoch !== epoch || requested !== bookId.value || !sameSession(ownerSession) ||
       content.value?.chapter.chapter_index !== targetIndex || !toc.value) return
   const result=content.value, chapter=result.chapter
   const rawToc=toRaw(toc.value)
   const updated={...rawToc, items:rawToc.items.map(row=>row.chapter_index===targetIndex && !row.is_volume ? {
     ...row, is_overridden:result.is_overridden, override_source_id:result.is_overridden ? (chapter.override_source_id ?? result.source_id) : undefined,
-    override_url:result.is_overridden ? chapter.override_url : undefined,
+    override_url:chapter.override_url, override_status:chapter.override_status,
+    override_source_version:chapter.override_source_version,
+    override_source_name:chapter.override_source_name ?? (result.is_overridden && result.source_id === row.override_source_id ? row.override_source_name : undefined),
   } : row)}
   toc.value=updated
   const key=bookKey(owner,requested)
@@ -480,7 +483,16 @@ function jumpOnlyMatch(event: KeyboardEvent) {
   const entry = entries.value.find(row => typeof row.id === 'number' && !row.disabled)
   if (entry && typeof entry.id === 'number') { event.preventDefault(); void changeChapter(entry.id) }
 }
-const title = computed(() => content.value?.chapter.title ?? '正在打开…')
+const title = computed(() => {
+  const chapter = content.value?.chapter
+  const row = toc.value?.items.find(c => !c.is_volume && c.chapter_index === index.value)
+  if (row && chapter && row.url === chapter.url) return row.display_title ?? chapter.title
+  return chapter?.display_title ?? chapter?.title ?? '正在打开…'
+})
+const staleOverride = computed(() => {
+  const row = toc.value?.items.find(c => c.chapter_index === index.value && !c.is_volume)
+  return !content.value?.is_overridden && (row ? row.override_status : content.value?.chapter.override_status) === 'stale'
+})
 const chapterDetails = computed(() => {
   const details = [offline.value ? '离线缓存' : '正文']
   if (!/^\s*第\s*[0-9０-９零〇一二三四五六七八九十百千万两]+\s*[章回节]/u.test(title.value)) {
@@ -489,6 +501,7 @@ const chapterDetails = computed(() => {
   const chapter = content.value
   if (chapter && chapter.word_count > 0) details.push(`${chapter.word_count} 字`)
   if (chapter?.is_overridden) details.push('已单章换源')
+  else if (staleOverride.value) details.push('单章覆盖已失效')
   return details.join(' · ')
 })
 const status = computed(() => conflict.value ? '进度有冲突' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
@@ -805,21 +818,11 @@ async function boundDeadline<T>(signal: AbortSignal, ms: number, run: (signal: A
   } catch (error) { throwIfAborted(signal); throw error }
 }
 function fetchChapter(request: ChapterRequest) {
-  // Compare against this request's own live directory row, not the current
-  // visible chapter. Missing/offline rows cannot prove a cached copy stale.
-  const matches = (cached: Model<'ChapterContent'>) => {
-    const row = liveDirectory.value && toc.value?.items.find(c => c.chapter_index === request.index && !c.is_volume)
-    if (!row) return true
-    if (row.url && cached.chapter?.url && cached.chapter.url !== row.url) return false
-    if (Boolean(cached.is_overridden) !== Boolean(row.is_overridden)) return false
-    return !row.is_overridden || (
-      (!row.override_source_id || cached.source_id === row.override_source_id) &&
-      (!row.override_url || cached.chapter?.override_url === row.override_url)
-    )
-  }
+  const matches = (body: Model<'ChapterContent'>) =>
+    matchesChapter(liveDirectory.value || toc.value?.source_version != null ? toc.value : undefined, request.index, body)
   const check = readingCacheValidity(request.owner, request.bookId, request.signal)
   return loadChapter({ ...request, matches }, { fetch: async (id, index, signal, refresh) => {
-    const cached = !refresh && await getChapter(request.owner, id, index, request.context).then(c => Boolean(c && matches(c)), () => false)
+    const cached = !refresh && !request.skipLocal && await getChapter(request.owner, id, index, request.context).then(c => Boolean(c && matches(c)), () => false)
     check()
     return boundDeadline(signal, cached ? 2_500 : 15_000, sig => api.content(id, index, sig, refresh))
   }, read: getChapter, write: putChapter,
@@ -828,10 +831,10 @@ function fetchChapter(request: ChapterRequest) {
 }
 const rulesVersion = ref('')
 function activeChapterContext(b: Model<'Book'>) { return chapterContext(b, rulesVersion.value) }
-async function openChapter(i: number, at = 0, options: { refresh?: boolean; preferCache?: boolean } = {}) {
+async function openChapter(i: number, at = 0, options: ChapterOptions = {}) {
   if (!book.value) return false
   controller.abort(); controller = new AbortController(); const signal = controller.signal, serial = ++generation
-  const request = { owner, bookId: bookId.value, context: activeChapterContext(book.value), index: i, signal, refresh: options.refresh, preferCache: options.preferCache ?? !options.refresh }, total = book.value.total_chapters
+  const request = { owner, bookId: bookId.value, context: activeChapterContext(book.value), index: i, signal, refresh: options.refresh, skipLocal: options.skipLocal, preferCache: options.preferCache ?? !options.refresh }, total = book.value.total_chapters
   const current = () => !signal.aborted && serial === generation && sameSession(ownerSession)
   activeChapter={index:i,offset:at,options}
   loading.value = true; restoring.value = true; error.value = ''; failedChapter = undefined
@@ -846,12 +849,7 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean; pref
         if (!current()) return false
         toc.value = refreshed
         liveDirectory.value = true
-        const row = refreshed.items.find(c => c.chapter_index === i && !c.is_volume)
-        const nowMatches = !row || (
-          (!row.url || !loaded.result.chapter?.url || loaded.result.chapter.url === row.url) &&
-          Boolean(loaded.result.is_overridden) === Boolean(row.is_overridden)
-        )
-        if (nowMatches) {
+        if (matchesChapter(refreshed, i, loaded.result)) {
           await putChapter(request.owner, request.bookId, i, request.context, loaded.result).catch(() => undefined)
         } else {
           saveError.value = '目录已更新，请重新从目录选择本章'
@@ -891,7 +889,7 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean; pref
       // Prune before neighbors can stall, retaining known sparse positions.
       void retainWindow(request.owner, request.bookId, i, keep).catch(() => undefined)
       void preloadChapters(neighbors, signal, async index => {
-        if (current()) await fetchChapter({ ...request, index, refresh: false, preferCache: true })
+        if (current()) await fetchChapter({ ...request, index, refresh: false, skipLocal: false, preferCache: true })
       })
     }
     return true
@@ -1300,7 +1298,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       <VirtualList :style="{ height: 'min(24vh, 12rem)' }" :items="previewRows" :selected="previewIndex" label="预览可读章节" @select="previewChapter" />
       <p v-if="previewLoading" role="status">正在载入预览…</p>
       <p v-if="previewError" role="alert">{{ previewError }} <button v-if="previewIndex != null" type="button" @click="previewChapter(previewIndex)">重试预览</button></p>
-      <h3 v-if="previewContent">{{ previewContent.chapter.title }}</h3>
+      <h3 v-if="previewContent">{{ previewContent.chapter.display_title ?? previewContent.chapter.title }}</h3>
       <pre v-if="previewContent">{{ previewContent.content }}</pre>
     </section>
     <section ref="viewport" class="reader-viewport" :aria-busy="booting || loading || restoring" aria-label="章节阅读区" tabindex="0" @scroll="scroll" @touchstart.passive="onTouchStart" @touchend.passive="onTouchEnd" @click="onReaderTap">
@@ -1418,7 +1416,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
     </footer>
     <SourceSwitcher ref="switcher" :book-id="bookId" :active-source="book?.active_source_id" :active-book-url="book?.active_book_url" :book-name="book?.name" :book-author="book?.author" :active-latest-chapter="book?.latest_chapter_title" :active-total-chapters="book?.total_chapters" @switched="switched" />
     <BookmarksPanel ref="bookmarks" :book-id="bookId" :total="book?.total_chapters ?? 0" :readable-indices="readableChapterIndices" :directory-complete="directoryComplete" @navigate="visitBookmark" />
-    <ChapterOverrideDialog ref="overrideDialog" :book-id="bookId" :chapter-index="index" :chapter-title="title" :is-overridden="Boolean(content?.is_overridden)" @updated="overrideUpdated" />
+    <ChapterOverrideDialog ref="overrideDialog" :book-id="bookId" :chapter-index="index" :chapter-title="title" :is-overridden="Boolean(content?.is_overridden)" :stale="staleOverride" @updated="overrideUpdated" />
     <dialog id="reader-directory" ref="drawer" class="toc-dialog" aria-labelledby="toc-title" @close="onDirectoryClose">
       <div class="toc-heading"><h2 id="toc-title">章节目录</h2><button type="button" autofocus @click="drawer?.close()">关闭</button></div>
       <div class="toc-search-row">

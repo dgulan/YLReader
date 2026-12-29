@@ -466,8 +466,8 @@ export interface paths {
          */
         post: operations["setChapterOverride"];
         /**
-         * 重置单章覆盖（移除覆盖并清理该章 override 缓存，恢复原激活源）
-         * @description 删除单章覆盖并恢复该章节使用书籍活跃源。
+         * 重置单章覆盖并恢复激活书源
+         * @description 幂等删除覆盖记录，恢复激活书源。服务端不逐键删除旧正文，按来源和目标 URL 校验命中并按 TTL 过期。
          */
         delete: operations["deleteChapterOverride"];
         options?: never;
@@ -486,7 +486,7 @@ export interface paths {
         };
         /**
          * 章节正文（`chapter_index` 与 `chapter_id` 二选一）
-         * @description 按 chapter_index 或 chapter_id 读取正文，两者必须且只能提供一个；返回实际来源与相邻章节。
+         * @description 按 chapter_index 或 chapter_id 读取正文，二者必须且只能提供一个。服务端自动选择来源。显式 source_id 或 prefetch=true 返回 400 validation_error。批量预热使用 POST /books/{bookId}/cache。
          */
         get: operations["getChapterContent"];
         put?: never;
@@ -651,7 +651,7 @@ export interface paths {
         };
         /**
          * 替换规则列表
-         * @description 返回当前用户正文替换规则及执行顺序。
+         * @description 返回当前用户替换规则及执行顺序。title 作用于章节展示标题，content 作用于正文，all 作用于两者。
          */
         get: operations["listReplaceRules"];
         put?: never;
@@ -1241,6 +1241,8 @@ export interface components {
             /** @description 目录展示顺序（含卷名） */
             sort_order: number;
             title: string;
+            /** @description 标题规则生效后的展示文本。缺省时使用 title，进度定位仍使用原始标题。 */
+            display_title?: string;
             normalized_title: string;
             url: string;
             is_volume: boolean;
@@ -1252,10 +1254,18 @@ export interface components {
             is_overridden: boolean;
             /** Format: uuid */
             override_source_id?: string | null;
+            /**
+             * Format: int64
+             * @description 覆盖书源的配置版本
+             */
+            override_source_version?: number;
             override_source_name?: string | null;
             /** Format: uri */
             override_url?: string | null;
-            /** @enum {string|null} */
+            /**
+             * @description 仅 active 时 is_overridden 为真。stale 保留记录供清除，正文使用激活书源。
+             * @enum {string|null}
+             */
             override_status?: "active" | "stale" | null;
         };
         ChapterList: {
@@ -1263,6 +1273,11 @@ export interface components {
             book_id: string;
             /** Format: uuid */
             source_id: string;
+            /**
+             * Format: int64
+             * @description 目录书源的配置版本
+             */
+            source_version?: number;
             /** @description 可读章节数（不含卷名行） */
             total: number;
             /** Format: date-time */
@@ -1273,6 +1288,11 @@ export interface components {
         ChapterContent: {
             chapter: components["schemas"]["Chapter"];
             content: string;
+            /**
+             * Format: int64
+             * @description 实际在线正文书源的配置版本
+             */
+            source_version?: number;
             prev_chapter_index?: number | null;
             next_chapter_index?: number | null;
             cached: boolean;
@@ -2810,9 +2830,6 @@ export interface operations {
                 chapter_index?: number;
                 /** @description chapter_index 与 chapter_id 必须提供且仅提供其一；都缺失或都提供时返回 400 validation_error。 */
                 chapter_id?: number;
-                source_id?: string;
-                /** @description 预热下一章（不返回正文） */
-                prefetch?: boolean;
                 /** @description 跳过在线章节正文缓存，重新抓取完整章节，成功后更新缓存。 */
                 refresh?: boolean;
             };

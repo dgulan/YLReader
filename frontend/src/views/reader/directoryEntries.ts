@@ -19,7 +19,7 @@ export function directoryEntries(chapters: Model<'ChapterList'>['items'], query:
   const targetChapterIndex = chapterNumber === null ? null : chapterNumber - 1
   const entries = chapters.map(chapter => ({
     id: chapter.is_volume ? 'v:' + chapter.id : chapter.chapter_index!,
-    label: chapter.title,
+    label: (chapter.display_title ?? chapter.title) + (chapter.override_status === 'stale' ? '（覆盖已失效）' : ''),
     disabled: chapter.is_volume,
   }))
   const volumes: (typeof entries)[] = [[]]

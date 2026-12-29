@@ -3,10 +3,15 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"yreader/backend/internal/engine/fetcher"
 	"yreader/backend/internal/engine/sandbox"
@@ -40,5 +45,45 @@ func TestContentServicePreservesParagraphs(t *testing.T) {
 				t.Fatalf("content=%q, requests=%d, error=%v, want %q from one request", got, f.calls, err, tc.want)
 			}
 		})
+	}
+}
+
+type localRuleFailurePool struct {
+	transactionPool
+	err error
+}
+
+func (p localRuleFailurePool) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, p.err
+}
+
+type localRuleStorage struct{ noopStorage }
+
+func (localRuleStorage) Get(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("raw fixture")), nil
+}
+
+func TestLocalRulesFailureNeverReturnsUnprocessedContent(t *testing.T) {
+	failure := errors.New("rule query unavailable")
+	svc := ContentService{pool: localRuleFailurePool{err: failure}, storage: localRuleStorage{}, rules: repository.NewReplaceRuleRepository()}
+	src, idx := uuid.New(), int32(1)
+	got, err := svc.getLocalContent(t.Context(), uuid.New(), &repository.Book{ID: uuid.New(), ActiveSourceID: &src}, &repository.Chapter{ChapterIndex: &idx})
+	if got != nil || !errors.Is(err, failure) {
+		t.Fatalf("unexpected response %+v %v", got, err)
+	}
+}
+
+func TestDisplayTitleKeepsLogicalFallbackAndBounds(t *testing.T) {
+	ordered := []titleRule{{regexp.MustCompile(`^第([0-9]+)章`), `卷${1}`}, {regexp.MustCompile("卷"), "节"}}
+	if title := displayTitle("第10章 山", ordered); title == nil || *title != "节10 山" {
+		t.Fatalf("ordered capture replacement: %v", title)
+	}
+	for _, fn := range []titleRule{
+		{regexp.MustCompile(".+"), " "},
+		{regexp.MustCompile("山"), strings.Repeat("山", 300)},
+	} {
+		if displayTitle(strings.Repeat("山", 8), []titleRule{fn}) != nil {
+			t.Fatal("empty/oversized projection replaced the original")
+		}
 	}
 }

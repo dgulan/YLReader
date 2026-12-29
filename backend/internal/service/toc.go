@@ -35,24 +35,25 @@ const (
 
 // ChapterListView 是 /chapters 的服务层返回。
 type ChapterListView struct {
-	BookID      uuid.UUID
-	SourceID    uuid.UUID
-	Total       int
-	RefreshedAt *time.Time
-	Items       []*repository.TOCChapter
+	SourceVersion int64
+	BookID        uuid.UUID
+	SourceID      uuid.UUID
+	Total         int
+	RefreshedAt   *time.Time
+	Items         []*repository.TOCChapter
 }
 
 // TOCService 编排目录的抓取、差异入库与读取。
 type TOCService struct {
-	pool      transactionPool
-	books     *repository.BookRepository
-	mappings  *repository.MappingRepository
-	chapters  *repository.ChapterRepository
-	overrides *repository.OverrideRepository
-	sources   *repository.SourceRepository
-	ft        Fetcher
-	sb        *sandbox.Sandbox
-	health    *SourceHealthService
+	pool         transactionPool
+	books        *repository.BookRepository
+	mappings     *repository.MappingRepository
+	chapters     *repository.ChapterRepository
+	overrides    *repository.OverrideRepository
+	sources      *repository.SourceRepository
+	ft           Fetcher
+	sb           *sandbox.Sandbox
+	health       *SourceHealthService
 	sleep        func(ctx context.Context, d time.Duration) error
 	now          func() time.Time
 	budget       time.Duration // 多页目录总预算；零值取 tocBudget
@@ -147,12 +148,39 @@ func (s *TOCService) GetChapters(ctx context.Context, userID, bookID uuid.UUID, 
 		}
 	}
 
+	_, titles, err := readingRules(ctx, s.pool, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(titles) != 0 {
+		remaining := 8 << 20 // Cap additional directory response bytes.
+		for _, row := range items {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if row.IsVolume {
+				continue
+			}
+			if title := displayTitle(row.Title, titles); title != nil {
+				remaining -= len(*title)
+				if remaining < 0 {
+					break
+				}
+				row.DisplayTitle = title
+			}
+		}
+	}
+	var sourceVersion int64
+	if online {
+		sourceVersion = src.Version
+	}
 	return &ChapterListView{
-		BookID:      bookID,
-		SourceID:    src.ID,
-		Total:       total,
-		RefreshedAt: refreshedAt,
-		Items:       items,
+		BookID:        bookID,
+		SourceID:      src.ID,
+		SourceVersion: sourceVersion,
+		Total:         total,
+		RefreshedAt:   refreshedAt,
+		Items:         items,
 	}, nil
 }
 

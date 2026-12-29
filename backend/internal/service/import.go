@@ -548,7 +548,10 @@ func (s *ImportService) cleanupBook(userID, bookID uuid.UUID) {
 				"prefix":  prefix,
 			})
 			if merr == nil {
-				if _, jerr := jobs.Create(ctx, s.pool, userID, "full_cache", raw); jerr != nil {
+				// DeletePrefix may have exhausted its entire budget.
+				enqueueCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+				defer stop()
+				if _, jerr := jobs.Create(enqueueCtx, s.pool, userID, "full_cache", raw); jerr != nil {
 					s.warn("enqueue local book cleanup job failed", "book_id", bookID, "err", jerr)
 				} else if s.notifyJobs != nil {
 					s.notifyJobs()

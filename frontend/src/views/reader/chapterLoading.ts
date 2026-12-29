@@ -2,6 +2,21 @@ import type { Model } from '@/api/client'
 import { readingCacheValidity } from '@/db/chapters'
 import { canReadOffline, isOnlineSourceDomainError } from './offline'
 
+// Older offline snapshots have no source revision. Once a live directory
+// supplies it, a body without the same revision must be fetched again.
+export function matchesChapter(toc: Model<'ChapterList'> | undefined, index: number, body: Model<'ChapterContent'>) {
+  const row = toc?.items.find(c => c.chapter_index === index && !c.is_volume)
+  if (!toc || !row) return true
+  if (row.url && body.chapter?.url && row.url !== body.chapter.url) return false
+  const active = row.override_status ? row.override_status === 'active' : Boolean(row.is_overridden)
+  if (active !== Boolean(body.is_overridden)) return false
+  const version = active ? row.override_source_version : toc.source_version
+  if (version != null && version !== body.source_version) return false
+  if (!active) return !toc.source_id || !body.source_id || toc.source_id === body.source_id
+  return (!row.override_source_id || row.override_source_id === body.source_id) &&
+    (!row.override_url || row.override_url === body.chapter?.override_url)
+}
+
 export interface ChapterRequest {
   readonly owner: string
   readonly bookId: string
@@ -10,6 +25,7 @@ export interface ChapterRequest {
   readonly signal: AbortSignal
   readonly refresh?: boolean
   readonly preferCache?: boolean
+  readonly skipLocal?: boolean
   readonly matches?: (cached: Model<'ChapterContent'>) => boolean
 }
 interface ChapterIO {
@@ -20,10 +36,10 @@ interface ChapterIO {
 }
 export async function loadChapter(request: ChapterRequest, io: ChapterIO) {
   // Destructure before awaiting even if a caller passes a reactive object.
-  const { owner, bookId, context, index, signal, refresh, preferCache, matches } = request
+  const { owner, bookId, context, index, signal, refresh, preferCache, skipLocal, matches } = request
   const check = readingCacheValidity(owner, bookId, signal)
   check()
-  if (!refresh && preferCache) {
+  if (!refresh && !skipLocal && preferCache) {
     const cached = await io.read(owner, bookId, index, context).catch(() => undefined)
     check()
     if (cached && (!matches || matches(cached))) return { result: cached, cached: true }
@@ -32,7 +48,7 @@ export async function loadChapter(request: ChapterRequest, io: ChapterIO) {
   try { result = await io.fetch(bookId, index, signal, refresh) }
   catch (error) {
     check()
-    if (refresh || !canReadOffline(error)) throw error
+    if (refresh || skipLocal || !canReadOffline(error)) throw error
     const cached = await io.read(owner, bookId, index, context).catch(() => {
       check()
       throw new Error('本机章节缓存不可用，请联网后重试')

@@ -6,7 +6,9 @@ import (
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
+	"yreader/backend/internal/api/browsercontract"
 	"yreader/backend/internal/repository"
+	"yreader/backend/internal/service"
 )
 
 // GetChapterContent 处理 GET /books/{bookId}/content（operationId getChapterContent）。
@@ -14,7 +16,7 @@ import (
 // M2c 边界：
 //   - chapter_index / chapter_id 严格二选一；
 //   - source_id 由 active/override 自动决定，显式传入一律 400；
-//   - prefetch 属 M3 能力，当前 400。
+//   - prefetch=true 返回 400，预热走独立的 cache 接口。
 func (s *Server) GetChapterContent(w http.ResponseWriter, r *http.Request, bookId BookId, params GetChapterContentParams) {
 	if params.SourceId != nil {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
@@ -68,8 +70,9 @@ func (s *Server) GetChapterContent(w http.ResponseWriter, r *http.Request, bookI
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, ChapterContent{
-		Chapter:               toAPIChapterPlain(view.Chapter),
+	writeJSON(w, http.StatusOK, browsercontract.ChapterContent{
+		SourceVersion:         positiveVersion(view.SourceVersion),
+		Chapter:               contentChapter(view),
 		Content:               view.Content,
 		Cached:                view.Cached,
 		WordCount:             view.WordCount,
@@ -82,30 +85,18 @@ func (s *Server) GetChapterContent(w http.ResponseWriter, r *http.Request, bookI
 	})
 }
 
-// toAPIChapterPlain 把活跃源逻辑章节转为契约 Chapter；
-// 覆盖相关字段保持默认（is_overridden=false、override_*=null），以顶层 ChapterContent 为准。
-func toAPIChapterPlain(c *repository.Chapter) Chapter {
-	var idx *int
-	if c.ChapterIndex != nil {
-		v := int(*c.ChapterIndex)
-		idx = &v
+// Keep the logical chapter URL and navigation on the active catalogue.
+// Only an effective override shares the response's source version.
+func contentChapter(v *service.ChapterContentView) browsercontract.Chapter {
+	row := repository.TOCChapter{Chapter: *v.Chapter, IsOverridden: v.IsOverridden}
+	if o := v.Override; o != nil {
+		status := string(o.Status)
+		row.OverrideStatus = &status
+		row.OverrideURL = &o.ChapterURL
+		row.OverrideSourceID = &o.SourceID
+		if v.IsOverridden {
+			row.OverrideSourceVersion = positiveVersion(v.SourceVersion)
+		}
 	}
-	notOverridden := false
-	out := Chapter{
-		ChapterIndex:    idx,
-		Id:              c.ID,
-		IsOverridden:    &notOverridden,
-		IsVolume:        c.IsVolume,
-		NormalizedTitle: c.NormalizedTitle,
-		SortOrder:       int(c.SortOrder),
-		Title:           c.Title,
-		Url:             c.URL,
-		WordCount:       int(c.WordCount),
-		PublishedAt:     c.PublishedAt,
-	}
-	if c.IsVIP {
-		vip := true
-		out.IsVip = &vip
-	}
-	return out
+	return toAPIChapter(&row)
 }

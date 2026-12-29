@@ -14,6 +14,7 @@ const props = defineProps<{
   chapterIndex: number
   chapterTitle: string
   isOverridden: boolean
+  stale?: boolean
 }>()
 
 const emit = defineEmits<{ updated: [chapterIndex: number] }>()
@@ -96,7 +97,7 @@ async function open() {
       const toc = await withDeadline(signal => api.chapters(at.book, false, undefined, anySignal([at.signal,signal])))
       if (!at.valid()) return
       const row = toc.items.find(row => row.chapter_index === at.index && !row.is_volume)
-      if (row && (uncertain.kind === 'clear' ? !row.is_overridden :
+      if (row && (uncertain.kind === 'clear' ? !row.is_overridden && !row.override_status :
           row.is_overridden && row.override_url === uncertain.url && (!uncertain.source || row.override_source_id === uncertain.source))) {
         fence.complete(at.key,uncertain); const index=at.index; close(); emit('updated',index)
       } else error.value = unresolved
@@ -175,7 +176,8 @@ defineExpose({ open })
       <button type="button" autofocus :disabled="busy && !initialLoading" @click="close">关闭</button>
     </header>
     <p class="override-meta">当前第 {{ chapterIndex + 1 }} 章：{{ chapterTitle }}</p>
-    <p v-if="isOverridden" class="override-badge">本章当前正在使用单章源覆盖</p>
+    <p v-if="stale" class="override-badge">单章覆盖已失效，当前使用原书源</p>
+    <p v-else-if="isOverridden" class="override-badge">本章当前正在使用单章源覆盖</p>
     <p v-if="error" role="alert">{{ error }}</p>
 
     <form class="override-form" @submit.prevent="submitOverride">
@@ -198,7 +200,7 @@ defineExpose({ open })
       </label>
       <div class="override-actions">
         <button type="submit" :disabled="busy || blocked">{{ busy ? '正在试抓…' : '试抓并应用覆盖' }}</button>
-        <button v-if="isOverridden" type="button" :disabled="busy || blocked" @click="clearOverride">清除本章覆盖</button>
+        <button v-if="isOverridden || stale" type="button" :disabled="busy || blocked" @click="clearOverride">清除本章覆盖</button>
       </div>
     </form>
 

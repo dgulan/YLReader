@@ -28,6 +28,7 @@ import install_plan
 
 ORIGINAL_INSPECT=setup.preflight.inspect_loaded_roles
 ORIGINAL_CHECK=setup.preflight.check_daemon_api
+ORIGINAL_COMPOSE=setup.preflight.check_compose_version
 
 def image_reply(test,cmd,ids,version,bad=None):
     role=next(r for r,v in ids.items() if v["ref"]==cmd[-1])
@@ -44,6 +45,21 @@ def image_reply(test,cmd,ids,version,bad=None):
     return SimpleNamespace(returncode=0,stdout=json.dumps([entry]).encode())
 
 class SetupTest(unittest.TestCase):
+    def test_synology_postgres_init_hook(self):
+        hook = ROOT.parents[3] / "deploy/synology/bootstrap-postgres.sh"
+        self.assertEqual(hook.read_bytes(), (ROOT.parents[1] / "bootstrap-postgres.sh").read_bytes())
+        for shell in ("sh", "bash"):
+            subprocess.run([shell, "-n", hook], check=True)
+            for secret, ok in (("a"*24, True), ("b"*23, False), ("!"*24, False)):
+                with self.subTest(shell=shell, valid=ok):
+                    # PostgreSQL sources non-executable hooks. Stub psql, never contact a database.
+                    result = subprocess.run([shell, "-c", 'psql() { cat; }; . "$1"', shell, hook],
+                        env={"YLREADER_MIGRATOR_PASSWORD":"m"*24, "YLREADER_APP_PASSWORD":secret,
+                             "POSTGRES_USER":"fixture", "POSTGRES_DB":"ylreader_v2"},
+                        capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
+                    self.assertEqual("CREATE ROLE ylreader_app" in result.stdout, ok)
+
     def test_r2_ops04_missing_requires_exact_ref_and_exit_one(self):
         ref="fixture.invalid/app@sha256:"+"a"*64
         for template in ("Error: No such image: {}", "Error response from daemon: No such image: {}",
@@ -150,6 +166,28 @@ class SetupTest(unittest.TestCase):
                 self.assertIsNone(values)
                 self.assertIn("Docker Engine 版本过低",out)
                 print("SETUP_MATRIX_REFUSE",version,source)
+    def test_disabled_egress_still_needs_start_interval(self):
+        for api in ("1.44","1.48"):
+            for version, mode in [((2,20,1),"compat"), ((2,20,2),"modern")]:
+                with self.subTest(api=api, compose=version):
+                    code,_,values,out=self.run_eu3_fixture("quick",["y"],api_version=api,
+                        compose_version=version,source_mode="disabled")
+                    self.assertEqual(code,0,out)
+                    self.assertEqual(values.get("YLREADER_V2_COMPAT_MODE","modern"),mode)
+
+    def test_synology_gui_maintenance_contract(self):
+        gui = ROOT.parents[3] / "deploy/synology"
+        doc = (gui / "README.md").read_text()
+        self.assertNotIn("清理并重新构建", doc)
+        for instruction in ("禁止使用", "备份", "up -d", "username-acl-enable", "--instance="):
+            self.assertIn(instruction, doc)
+        config = json.loads(subprocess.check_output(["docker","compose","--env-file",str(gui/".env.example"),
+            "-f",str(gui/"docker-compose.yml"),"config","--format","json"]))
+        services = config["services"]
+        self.assertEqual(services["migrate"]["environment"]["YLREADER_V2_FRESH_USERNAME_ACL"],"1")
+        self.assertNotIn("YLREADER_V2_FRESH_USERNAME_ACL",services["app"]["environment"])
+        self.assertEqual(services["app"]["depends_on"]["migrate"]["condition"],"service_completed_successfully")
+
     def test_synology_sa6400_compat_mode_setup(self):
         for version,source in (("1.43","enabled"),("1.43","disabled"),("1.47","enabled")):
             with self.subTest(api=version,source=source):
@@ -232,7 +270,7 @@ class SetupTest(unittest.TestCase):
                         setup.ask_public_origin()
                 self.assertEqual(prompt.call_count,len(replies))
 
-    def run_eu3_fixture(self, mode, replies, *, busy=(), tls_check=None, real_certs=False, api_version=None, missing=(), fail_pull=False, loopback_only=False, source_mode="enabled", unused_answers=()):
+    def run_eu3_fixture(self, mode, replies, *, busy=(), tls_check=None, real_certs=False, api_version=None, compose_version=None, missing=(), fail_pull=False, loopback_only=False, source_mode="enabled", unused_answers=()):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
             base=Path(tmp); pkg=base/"pkg"; pkg.mkdir()
             shutil.copyfile(ROOT/"env.example",pkg/"env.example")
@@ -250,6 +288,9 @@ class SetupTest(unittest.TestCase):
                 stack.enter_context(patch.object(setup.preflight,name,return_value=value))
             stack.enter_context(patch.object(setup.preflight,"check_port_available",side_effect=lambda lan,port: port not in busy and not (loopback_only and port==19443)))
             stack.enter_context(patch.object(setup.preflight,"check_bind_port_available",side_effect=lambda lan,port: port not in busy,create=True))
+            if compose_version:
+                stack.enter_context(patch.object(setup.preflight,"check_compose_version",side_effect=ORIGINAL_COMPOSE))
+                stack.enter_context(patch.object(setup.preflight,"compose_version",return_value=compose_version))
             if api_version:
                 stack.enter_context(patch.object(setup.preflight,"check_daemon_api",side_effect=ORIGINAL_CHECK))
                 # Real image-role inspection, with a fake daemon that rejects unsupported flags.
