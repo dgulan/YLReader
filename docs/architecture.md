@@ -1,18 +1,17 @@
-# YLReader 系统架构与书源沙箱设计
+# YLReader v2 系统架构与书源沙箱设计
 
-> 状态：Frozen v1.5（契约设计冻结；产品仍在开发，发布验收未完成，见 contract-freeze-v1.5.md）
-> 对应交付物：本文件、[schema.sql](schema.sql)、[openapi.yaml](openapi.yaml)
-> 上游依据：[summary.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/summary.md) 与 6 份单仓研究报告
-> 范围：M1 书源解析核心（优先）、M2 阅读器与书架、M3 本地书库与外围同步的**契约边界**；不含实现代码。
+> 状态：YLReader v2.0 GA（纯 V2 生产实现基线）
+> 权威交付物：本文件、[docs/schema.sql](schema.sql)（与 `backend/internal/migration/v2_001_initial.sql` 逐字节同步）、[docs/openapi-v2-candidate.yaml](openapi-v2-candidate.yaml)（V2 契约权威；[docs/openapi.yaml](openapi.yaml) 为既有业务路由定义，后续计划合并）
+> 相关文档：[v2/requirements.md](v2/requirements.md)、[v2/maintenance.md](v2/maintenance.md)、[v2/known-issues.md](v2/known-issues.md)
 
 ---
 
-## 0. 阅读指南与冻结规则
+## 0. 阅读指南与架构约束
 
-1. 本文件中的 **MUST / MUST NOT / SHOULD** 与 RFC 2119 同义，可直接转成 Stage 4 的验收用例。
-2. 所有表名/列名以 [schema.sql](schema.sql) 为唯一权威；所有 HTTP 路径/字段以 [openapi.yaml](openapi.yaml) 为唯一权威。三份文件冲突时，**DDL 与 OpenAPI 优先于本文叙述**，并回改本文。
-3. 契约冻结后，任何字段改名、错误码新增、超时默认值调整都必须走「契约变更」流程：修改三份文件 + 在本文件 §12 追加 ADR。
-4. 文中出现的参考仓库路径仅作**行为出处**，不构成实现依赖；净室声明见 [summary.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/research/summary.md) §6。
+1. 本文件中的 **MUST / MUST NOT / SHOULD** 与 RFC 2119 同义，直接对应代码实现与回归测试基线。
+2. 所有表名/列名以 [docs/schema.sql](schema.sql)（即 `backend/internal/migration/v2_001_initial.sql`）为唯一权威；所有 V2 HTTP 认证与业务字段以 [docs/openapi-v2-candidate.yaml](openapi-v2-candidate.yaml) 为权威。文档与实现或契约冲突时，**DDL 与 OpenAPI 优先于本文叙述**，并回改本文。
+3. 任何接口破坏性变更、错误码新增或安全边界调整都必须同步更新 OpenAPI/Schema、通过 `scripts/release/ci-v2.sh` 门禁，并在本文件 §12 记录 ADR。
+4. YLReader 为净室独立实现，兼容 Legado 书源规则生态，不复制外部项目源码。
 
 ### 0.1 一页纸决策摘要
 
@@ -37,40 +36,42 @@ flowchart LR
         IDB[("IndexedDB<br/>当前章 + 前后 3~5 章")]
     end
 
-    subgraph App["Go 单体应用（可水平扩展）"]
-        API["HTTP API<br/>chi + 中间件"]
-        SVC["Service 层<br/>用例/事务/幂等"]
-        ENG["Engine<br/>parser / sandbox / fetcher"]
-        REPO["Repository<br/>pgx + Redis"]
-        WORK["后台 Worker<br/>jobs 队列"]
+    subgraph App["Go 主应用（cmd/server，原生 HTTPS）"]
+        API["HTTP API + BrowserAuth<br/>chi + 同源 Cookie 会话"]
+        SVC["Service 层<br/>用例/事务/并发控制"]
+        ENG["Engine<br/>parser / fetcher / remote sandbox client"]
+        REPO["Repository<br/>pgx + Valkey"]
+        WORK["后台 WorkerPool<br/>DB jobs 队列"]
     end
 
-    PG[("PostgreSQL 16+<br/>权威业务数据")]
-    REDIS[("Redis 7<br/>缓存/限流/队列")]
-    STORE[("StorageProvider<br/>LocalFS 或 S3")]
+    SB["隔离沙箱 Worker×2<br/>cmd/sandboxworker<br/>network_mode: none"]
+    PG[("PostgreSQL 16.16<br/>双角色隔离权威数据")]
+    VALKEY[("Valkey 8.1.13<br/>缓存/限流/V2准入绑定")]
+    STORE[("StorageProvider<br/>LocalFS 卷 + 维护租约")]
 
     R --> API
     A --> API
     R <--> IDB
     API --> SVC --> ENG
+    ENG -- "私有 Unix Socket" --> SB
     SVC --> REPO --> PG
-    SVC --> REPO --> REDIS
+    SVC --> REPO --> VALKEY
     WORK --> SVC
-    ENG --> STORE
-    R -- "章节正文缓存" --> STORE
+    SVC --> STORE
 ```
 
-**部署基线**
+**部署基线（见 `compose.v2.yaml`）**
 
 | 组件 | 形态 | 说明 |
 |---|---|---|
-| `backend` | 单容器，`cmd/server` | 同时提供 API 与后台 Worker（Stage 4 可通过 `WORKER_ENABLED` 拆分） |
-| PostgreSQL 16+ | 外部服务 | 唯一权威存储；JSONB + GIN + pg_trgm |
-| Redis | 外部服务 | 搜索/目录缓存、域名限流令牌、任务队列；**不是**权威存储 |
-| StorageProvider | LocalFS 或 S3 | 章节正文、封面、字体、备份包；DB 只存 `object_key` |
-| 浏览器 CDN | 无 | 静态资源由同一 Go 进程提供，避免额外部署面 |
+| `app` | `FROM scratch` 容器（`cmd/server`，UID `10001`） | 提供原生 HTTPS API、内嵌前端 SPA、后台 `WorkerPool` 与回环运维端口 `OPS_ADDR`（默认 `127.0.0.1:9090`） |
+| `worker1` / `worker2` | 无网络 `FROM scratch` 容器（`cmd/sandboxworker`） | `network_mode: none` + 只读根文件系统，经 `0700` 目录内 `0600` Unix socket 执行书源 JS，出网经主进程 SSRF 防护代理 |
+| `migrate` | 一次性初始化容器（`cmd/migrator schema-v2 up`） | 使用库属主 `ylreader_migrator` 执行幂等建表与账本校验 |
+| `pg` | PostgreSQL 16.16 | 唯一权威存储；JSONB + GIN + `pg_trgm`；运行期仅开放低权限角色 `ylreader_app` |
+| `valkey` | Valkey 8.1.13（`VALKEY_URL`） | 正文缓存（TTL 7 天）、域名级出网限流及 V2 实例准入连续性绑定；**不是**业务权威存储 |
+| `StorageProvider` | LocalFS 持久卷 | 本地上传书源正文（EPUB/TXT）、封面与备份控制面；启动时持有排他维护租约防止与离线备份冲突 |
 
-**MUST NOT**：书源引擎不得直接依赖 `database/sql`、Redis 客户端或 `net/http` 的默认全局客户端；`engine` 只接受 `fetcher.Fetcher` 与 `storage.Provider` 接口注入。
+**MUST NOT**：书源引擎不得直接依赖 `database/sql`、Valkey 客户端或 `net/http` 的默认全局客户端；`engine` 只接受 `fetcher.Fetcher` 接口注入。
 
 ---
 
@@ -96,19 +97,26 @@ api (handler/middleware)
 4. `engine` 是**纯函数式**的：输入 `(SourceSpec, RequestContext, Fetcher)`，输出 `(Result, []StepTrace, error)`；不读数据库、不写日志到 DB、不持有全局可变状态。
 5. 跨层错误必须用 `errors.Is/As` 判定 sentinel（§5.3），禁止字符串匹配。
 
-### 2.2 目录映射（Stage 3 直接落地）
+### 2.2 目录映射
 
 ```text
-backend/internal/
-├── api/            # handler、middleware、路由、错误映射
-├── service/        # books、sources、search、reader、progress、jobs、auth
-├── repository/     # pg/、redis/、tx.go
-├── pkg/storage/    # Provider 接口 + localfs/ + s3/
-├── pkg/textnorm/   # 书名/章节名归一化（唯一实现）
-└── engine/
-    ├── parser/     # rule_split.go、css.go、xpath.go、jsonpath.go、regex.go
-    ├── sandbox/    # pool.go、runtime.go、bridge_java.go、template_fastpath.go、errors.go
-    └── fetcher/    # client.go、ssrf.go、charset.go、ratelimit.go、retry.go
+backend/
+├── cmd/
+│   ├── server/         # V2 HTTPS 主服务、TLS 热加载、静态资源托管、--v2-ready-probe / --v2-reset-password
+│   ├── migrator/       # schema-v2 迁移校验与 import-legado-sources CLI
+│   ├── backup/         # V2 Format 2 加密备份/恢复/完整性检查 CLI
+│   └── sandboxworker/  # 无网络隔离 JS 沙箱 Worker 进程
+└── internal/
+    ├── api/            # HTTP Handlers、BrowserAuth/BrowserEntrance、中间件、错误映射
+    ├── backup/         # Format 2 归档封装与恢复验证
+    ├── service/        # books、sources、search、toc、content、progress、jobs、browser_session/accounts
+    ├── repository/     # PostgreSQL 数据访问层（pgx）
+    ├── migration/      # v2_001_initial.sql、V2 账本/触发器校验、维护租约
+    ├── pkg/            # cache(Valkey/Memory)、crypto(AES-256-GCM 信封)、storage(LocalFS)、textnorm
+    └── engine/
+        ├── parser/     # 规则拆分、CSS / XPath / JSONPath / regex 求值器
+        ├── sandbox/    # goja 执行器、远程 Unix Socket 隔离客户端、{{ }} fast-path
+        └── fetcher/    # HTTP 客户端、DialContext SSRF 防护、编码识别、域名限流
 ```
 
 ---
@@ -163,7 +171,7 @@ type RuleStep struct {
 
 ### 3.3 JS 沙箱（goja）：执行隔离与资源约束
 
-2026-11-14 设计修订（ADR-020）：本节以 [sandbox-resource-design-2026-11-14.md](sandbox-resource-design-2026-11-14.md) 为执行契约，替代原 Runtime 池化方案。每次求值新建独立 Runtime，避免全局变量、词法声明、原型与桥接修改跨调用残留；只有不可变 Program 可缓存共享。
+设计修订（ADR-020 / ADR-021）：本节替代原 Runtime 池化方案，每次求值新建独立 Runtime，避免全局变量、词法声明、原型与桥接修改跨调用残留；只有不可变 Program 可缓存共享。生产环境由无网络独立容器 `cmd/sandboxworker` 执行，具体实现见 [backend/internal/engine/sandbox/](../backend/internal/engine/sandbox/)。
 
 #### 3.3.1 超时与准入
 
@@ -473,8 +481,8 @@ WHERE rules::text ILIKE '%ruleToc%'
 |---|---|
 | `jobs` | 完成 30 天后归档/删除（`expires_at`） |
 | `source_failures` | `expires_at` 到期后由清理任务删除；`resolved_at` 仅作审计 |
-| `auth_sessions` | 过期或吊销 7 天后删除 |
-| `books` 删除 | 级联 DB 行 + 异步清理对象存储前缀 `chapter/{book_id}/` |
+| `browser_sessions` | 过期或已吊销会话由 `BrowserSessions.RunPruning` 每 5 分钟后台自动清理 |
+| `books` 删除 | 级联 DB 行 + 清理本地对象存储前缀 `local/{book_id}/` |
 
 ### 4.6 章节级源覆盖（Chapter-level Source Override）
 
@@ -529,13 +537,13 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 
 | 项 | 约定 |
 |---|---|
-| Base | `/api/v1`；健康检查在 `/healthz`、`/readyz`（不带版本） |
-| 认证 | `Authorization: Bearer <access_jwt>`；access 15 分钟，refresh 30 天且轮换；`token_version` 不匹配立即 401 |
-| 内容类型 | 请求/响应 `application/json; charset=utf-8` |
+| Base | `/api/v1`；存活与就绪探针在 `/healthz`、`/readyz`（同时兼容 `/api/v1/healthz`、`/api/v1/readyz`） |
+| 认证（V2 唯一路径） | 同源 HTTPS 浏览器会话：`__Host-ylreader_sid` Cookie（`Secure; HttpOnly; SameSite=Lax; Path=/`），非安全方法必须校验同源 `Origin`/`Referer` + `X-YLReader-CSRF: 1`；除 `GET /auth/me` 与 `POST /auth/login` 外，均须携带 `X-YLReader-Account`（及可选 `X-YLReader-Session`）防止多标签页切号串台；**绝不接受** Bearer Token 或 URL query 凭据 |
+| 内容类型 | 请求/响应 `application/json; charset=utf-8`（本地书导入为 `application/octet-stream`，搜索流为 `application/x-ndjson`） |
 | 命名 | JSON 一律 `snake_case`（与 DB 对齐，减少映射歧义） |
 | 分页 | `page`（1 起）+ `page_size`（默认 20，最大 100）；响应 `{items,total,page,page_size}` |
-| 幂等 | 创建类 POST 接口预留 Idempotency-Key 头；仅校验格式（8–128 字符）并记录日志，当前批次不做 24h 强去重，防重依赖业务端点自身规则（如 POST /books/{bookId}/cache 的咨询锁原子防重与在途任务拦截） |
-| 并发 | 进度写用 `If-Match`；书源/书籍更新用 `If-Unmodified-Since` 或 `version` 字段（二选一，OpenAPI 以 `version` 为准） |
+| 幂等 | 创建类 POST 接口预留 `Idempotency-Key` 头（8–128 字符格式校验与日志记录）；业务防重依赖端点自身原子机制（如 `POST /books/{bookId}/cache` 的咨询锁与在途任务拦截） |
+| 并发 | 进度写用 `If-Match`；书源/书籍更新使用 `version` 乐观锁字段 |
 | 时间 | 全部 RFC 3339 UTC（`2026-01-01T00:00:00Z`） |
 | 请求追踪 | 响应头 `X-Request-Id`；错误体带 `request_id` |
 
@@ -543,7 +551,8 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 
 | 分组 | 方法与路径 | 说明 |
 |---|---|---|
-| 认证 | `POST /auth/login`、`POST /auth/refresh`、`POST /auth/logout`、`GET /auth/me` | JWT + refresh 轮换 |
+| 认证与会话 | `POST /auth/login`、`POST /auth/logout`、`GET /auth/me`、`GET/DELETE /auth/sessions`、`DELETE /auth/sessions/{deviceSessionId}` | V2 同源 Cookie 会话登录/登出/多设备会话管理（`POST /auth/refresh` 固定返回 `404`） |
+| 账号管理 | `POST /auth/password`、`POST /auth/username`、`POST /auth/credentials`、`GET/POST /auth/users`、`PATCH /auth/users/{userId}` | 本人密码/用户名修改与管理员用户管理 |
 | 书源 | `GET/POST /sources`、`GET/PUT/DELETE /sources/{id}` | 列表分页/过滤；写操作带 `version` |
 | 书源 | `POST /sources/import`、`GET /sources/export` | Legado JSON 导入导出（`dry_run`） |
 | 书源 | `POST /sources/{id}/debug` | 规则调试：返回逐级 `StepTrace` |
@@ -578,8 +587,9 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 | `code` | HTTP | 触发条件 | 是否熔断书源 |
 |---|---|---|---|
 | `validation_error` | 400 | 参数/JSON 结构错误 | 否 |
-| `unauthorized` | 401 | 无 token / token 过期 / `token_version` 不匹配 | 否 |
-| `forbidden` | 403 | 越权访问他人资源 | 否 |
+| `unauthorized` | 401 | 无有效 V2 会话 Cookie / 会话已过期或被吊销 / 账号已禁用 | 否 |
+| `forbidden` | 403 | 越权访问他人资源或跨源写请求未通过 CSRF/Origin 校验 | 否 |
+| `session_account_changed` | 409 | 请求头 `X-YLReader-Account`/`X-YLReader-Session` 与当前 Cookie 所属账号/会话不一致 | 否 |
 | `not_found` | 404 | 资源不存在 | 否 |
 | `conflict` | 409 | 唯一键/状态冲突（非进度） | 否 |
 | `progress_conflict` | 409 | `If-Match` 版本不匹配 | 否 |
@@ -658,27 +668,23 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 
 ### 5.5 OpenAPI 与实现的映射
 
-- `openapi.yaml` 是**唯一**的路径/字段权威；Stage 4 用 `oapi-codegen` 生成 Go 类型，禁止手写重复 DTO。
-- `api` 层只做：绑定 → 校验（`go-playground/validator`）→ 调 service → `errors.Is` 映射错误码 → 写响应。
-- 所有列表接口必须返回 `ETag` 或 `updated_at`，供前端条件请求；写接口返回新 `version`。
+- [docs/openapi-v2-candidate.yaml](openapi-v2-candidate.yaml) 是 V2 认证与前后端契约的权威来源；CI（`scripts/release/ci-v2.sh api`）用 `oapi-codegen` 与 `openapi-typescript` 逐字节校验 `backend/internal/api/browsercontract/generated.gen.go` 与 `frontend/src/api/schemaV2.d.ts`。
+- 业务路由适配器仍由 [docs/openapi.yaml](openapi.yaml) 生成 `backend/internal/api/generated.gen.go`（计划后续合并为单一 OpenAPI 文件）。
+- `api` 层只做：参数绑定 → 校验 → 调 service → `errors.Is` 映射错误码 → 写响应。
 
 ---
 
 ## 6. 缓存、异步任务与一致性
 
-### 6.1 Redis 用途与 key 规范
+### 6.1 Valkey（Redis 协议兼容）用途与边界
 
-| Key | 类型 | TTL | 说明 |
-|---|---|---|---|
-| `search:{user_id}:{sha1(keyword+source_ids)}` | string(JSON) | 300s | 搜索结果快照；书源更新/删除时按 user 前缀清理 |
-| `toc:{book_id}:{source_id}` | string(JSON) | 900s | 目录快照；`refresh=true` 或追更任务成功即删 |
-| `source:health:{source_id}` | hash | 600s | 熔断窗口内的失败计数（DB `source_failures` 为权威） |
-| `rate:source:{source_id}` | string(令牌桶) | 动态 | `concurrent_rate` 窗口限速 |
-| `rate:host:{host}` | string(令牌桶) | 动态 | 域名级保护，默认 10 rps/域名 |
-| `idem:{user_id}:{key}` | string | 24h | POST 幂等键 → 响应快照（预留 key 规范：当前批次未启用强幂等，见 §5.1） |
-| `lock:book:{book_id}` | string(SET NX PX) | 30s | 同书并发刷新目录/换源的短锁（DB 事务仍是最终一致） |
+生产环境通过 `VALKEY_URL` 连接 Valkey 8.1.13（开发模式未配置时回退进程内内存实现）：
 
-**MUST**：Redis 只做缓存与限流，**不得**作为任何业务数据的唯一副本；Redis 整体丢失后系统必须能从 PG 重建。
+- **正文缓存**：`yreader:cache:content:<book_id>:<source_id>:<chapter_index>`，TTL 7 天，仅 `Get` / `SetEX`（见 §6.3）。
+- **域名级出网限流**：`fetcher.NewDomainLimiter` 基于共享限流存储实现按目标域名限速。
+- **V2 准入连续性绑定**：启动时通过 `BindV2Admission(instance_id, pristine)` 绑定数据库实例 ID，防止误连旧实例缓存或跨实例串库；`/readyz` 探针同步校验 `CheckV2Admission`。
+
+**MUST**：Valkey 只做缓存、限流与准入保护，**不得**作为任何业务数据的唯一副本；Valkey 重启或清空后业务数据仍以 PostgreSQL 为唯一权威。
 
 ### 6.2 异步任务（DB 队列，非 Redis 队列）
 
@@ -742,17 +748,17 @@ RETURNING *;
 
 | 面 | 控制 |
 |---|---|
-| 认证 | 密码 Argon2id（m=64MiB,t=3,p=2）；JWT HS256（32B 密钥，`kid` 支持轮换）；refresh 轮换 + 复用检测（旧 token 再用 → 吊销全家族） |
-| 授权 | 所有查询强制 `user_id = $current_user`；`admin` 仅额外可管理用户，不跨租户读书。`GET /content` 在读取应用层正文缓存、`StorageProvider` 对象或发起任何网络回源之前，必须在 Service 首层执行 `books.Get(ctx, pool, user_id, book_id)` 完成书籍归属校验（SQL `WHERE user_id = $1 AND id = $2`），校验通过前不加载正文内容；该结论仅覆盖本端点调用链，不构成全系统安全审计 |
-| 传输 | 仅 HTTPS（反代终止）；HSTS；Cookie（若有）`Secure; HttpOnly; SameSite=Lax` |
-| SSRF | §3.5；`blocked_private_address` 记安全审计（user/source/host/IP/时间） |
-| 沙箱 | §3.3；白名单桥接；无文件/进程/反射 |
-| 日志 | header/query/cookie/token 一律脱敏；`HttpLogSanitizer` 四类规则（Authorization、Cookie、token=、password=） |
+| 认证 | 密码 Argon2id（`m=64MiB,t=3,p=2`）；V2 同源 HTTPS 会话 Cookie（`__Host-ylreader_sid`，数据库仅存 SHA-256 摘要，永不落盘明文令牌），配合登录并发/账号/IP 限流预算与恒定时间防枚举校验 |
+| CSRF 与切号隔离 | 所有非安全 HTTP 方法校验 `Origin`/`Referer` 精确匹配配置的 V2 Origin + `X-YLReader-CSRF: 1`；受保护端点校验 `X-YLReader-Account` / `X-YLReader-Session` 防多标签页串号 |
+| 授权 | 所有查询强制 `user_id = $current_user`；`admin` 仅可管理账号，不跨租户读取书籍。`GET /content` 在读取缓存、对象存储或网络回源前，必须在 Service 首层执行 `books.Get(ctx, pool, user_id, book_id)` 校验归属 |
+| 传输 | 主服务原生 TLS 1.2+（支持证书热加载，禁用 Session Tickets）；支持主入口与可选公网入口双监听 |
+| SSRF | §3.5；`blocked_private_address` 记安全审计与 Prometheus 指标 |
+| 沙箱 | §3.3；生产环境由无网络独立容器 `cmd/sandboxworker` 经 Unix socket 隔离执行，无文件/进程/反射权限 |
+| 数据库与运维隔离 | PostgreSQL 双角色最小权限隔离（`ylreader_migrator` vs `ylreader_app`）；`/metrics` 与 `/debug/pprof/*` 仅绑定回环 `OPS_ADDR` |
+| 日志 | header/query/cookie/token 一律脱敏，仅记录路由模板路径与安全摘要 |
 | 导入 | Legado JSON 仅当数据解析；限制 32 MiB / 5000 源；**导入不执行任何规则**；未知键透传 |
-| 密钥 | 环境变量/Secret 注入；DB 中不存明文密码、refresh token（只存哈希） |
-| 反爬合规 | 遵守目标站 robots 与限流；`User-Agent` 可配置；不实现验证码破解 |
-
-**已闭环（v1.4）**：书源 header 中的 Cookie/token 由 Service 在写库前用 AES-256-GCM 信封加密（信封格式 `v1:<kid>:<base64(nonce||ct||tag)>`，AAD=`user_id|source_id`），Repository 读路径透明解密；dry_run 不加密不落库，历史明文由 `cmd/migrate-header` 分批迁移（幂等、可断点续跑）。对应 DEF-SEC-01 与 ADR-010。
+| 密钥 | 环境变量注入；书源 `header` 由应用层 AES-256-GCM 信封加密（`v1:<kid>:<base64(nonce||ct||tag)>`，AAD=`user_id\|source_id`，`YREADER_HEADER_KEY_<KID>`），Repository 读路径透明解密；非 `development` 环境缺失密钥拒绝启动 |
+| 反爬合规 | 遵守目标站限流；`User-Agent` 可配置；不实现验证码破解 |
 
 ---
 
@@ -785,8 +791,8 @@ RETURNING *;
 | `yreader_jobs_total` | counter | `type`,`status` |
 | `yreader_progress_conflicts_total` | counter | — |
 
-`/metrics` 端点挂载于顶层路由（免 JWT 鉴权，由反代限制内网访问），不纳入 OpenAPI 公开 `operationId`；
-`/debug/pprof/*` 仅在 `PPROF_ENABLED=true` 时挂载，同样不纳入 `operationId`。
+`/metrics` 仅挂载于回环运维路由 `OpsHandler`（`OPS_ADDR`，默认 `127.0.0.1:9090`，启动时校验必须为回环地址），公开 HTTPS 入口对该路径恒返回 `404`，不纳入 OpenAPI 公开 `operationId`；
+`/debug/pprof/*` 仅在 `PPROF_ENABLED=true` 时挂载于 `OpsHandler`，同样不纳入 `operationId`。
 
 ### 8.3 日志字段（结构化 JSON）
 
@@ -911,75 +917,29 @@ RETURNING *;
 
 换源继续使用并发搜索的 NDJSON 响应。`scan=true` 增加逐源探测进度，结果随每个源完成即推送，浏览器断开时取消剩余探测。候选的目录地址来自源规则或已有书籍抓取地址，通过备用源绑定保存独立目录地址。默认 JSON 响应和默认流式事件兼容既有客户端。
 
-### 12.1 ADR-013 架构决策：废弃 chapter_cache 物理表（方案 A）
+### 12.1 ADR-013 架构决策：废弃 `chapter_cache` 物理表（方案 A）
 
-- **状态**：已裁定（项目方批准日期 **2026-11-11**）；A1 完成契约文本修订；**A2 物理清理未授权**。
-- **背景（A0 事实核查，2026-11-11/12）**：`docs/schema.sql` 曾定义 `chapter_cache` 表及索引，`§6.3` 矩阵也按该表描述；但当前 HEAD 的实现把正文缓存写入缓存抽象层（key `yreader:cache:content:<book_id>:<source_id>:<chapter_index>`，TTL 7 天），该表在当前代码库中**无任何写入路径**。由于仓库历史始于 Stage 4 压缩初始提交 `89f9b18`，M2c–S5-2 期间的实际实现过程无法完整回溯。`A0-核查.md` 记录：表存在、0 行、两条自身外向 FK（`→ books` / `→ book_sources`，均 `ON DELETE CASCADE`）、无入向 FK、无视图/触发器/函数依赖、Go 代码 0 引用；仓库无迁移框架，`docs/schema.sql` 为唯一升级入口（情形 B）。
-- **决策**：采用**方案 A**——废弃物理表。正文缓存统一由 `pkg/cache`（Redis / 内存）承载，本地书正文由 `StorageProvider` 承载；不再保留「Redis + 物理表」双缓存。
-- **契约影响（A1 已完成）**：ER 图删除 `chapter_cache` 关系；§4.5 删除该表保留策略；§4.6.5 改为「读取顺序与缓存隔离规则」（含 Override 对缓存的真实影响）；§6.3 矩阵按实际能力（仅 TTL）重写覆盖行；§7 授权条目改为「`GET /content` 归属校验先于缓存/对象存储/网络回源」；`docs/schema.sql` 已移除原建表与索引，不包含物理 DROP；物理清理由单独授权的 A2 迁移承担。
-- **未覆盖事项**：A0 不等于物理迁移；A2 的 `DROP TABLE` 需单独授权，且**不得在任何持久数据库（`yreader`、`yreader_test`、`yreader_m3a`、`yreader_smoke` 等）执行**；`DEF-CODE-09` 状态保持「已裁定 (v1.5, ADR-013 方案 A)，待迁移实施」，不得标为已闭环。
-- **环境边界**：dev / staging / prod 由项目方声明为 `ENV_ABSENT`（未独立部署），该定性不代表已核查过不存在的独立实例；本次核查范围仅限本机 `test`（`yreader_test`）与源码。
+- **状态**：已在 V2 基线（`v2_001_initial.sql` / [docs/schema.sql](schema.sql)）彻底落实；V2 数据库从未创建 `chapter_cache` 物理表。
+- **决策**：正文缓存统一由 `pkg/cache`（Valkey / 内存，key `yreader:cache:content:<book_id>:<source_id>:<chapter_index>`，TTL 7 天）承载，本地书正文由 `StorageProvider` 承载；不再维护双套缓存。
+
+### 12.2 V2 架构演进补充记录（ADR-017 – ADR-023）
+
+- **ADR-017（版本化数据库迁移，V2 演进）**：V2 统一使用 `backend/internal/migration/v2_001_initial.sql` 与 `cmd/migrator schema-v2 check|up`；借助事务、咨询锁与校验和账本验证完整性，拒绝接管非空未知库，应用运行期不自动迁移。
+- **ADR-018（同步导入预算与超时）**：本地书导入默认超时 90s（`LOCAL_IMPORT_TIMEOUT` 可配 `1s–10m`），超时返回 `504/import_timeout` 与 `Retry-After: 10`，V2 启用有界暂存信号量控制临时盘峰值。
+- **ADR-019（V2 Format 2 加密备份与恢复）**：`cmd/backup` 仅保留 V2 Format 2 完整认证加密归档（`age`/X25519），要求在实例维护租约下执行，恢复仅允许空库目标与最小权限角色，详见 [docs/v2/maintenance.md](v2/maintenance.md)。
+- **ADR-020 / ADR-021（沙箱资源边界与无网络隔离 Worker）**：不再复用可变 goja Runtime，单次执行有界输入/输出与并发预算；生产环境强制通过无网络容器 `cmd/sandboxworker` 经私有 Unix socket 隔离执行，出网请求由主进程 SSRF 代理转发。
+- **ADR-022（书籍简介回填与换源扫描）**：`PATCH /books/{id}` 支持 `refresh_intro` 在简介为空时按书籍版本回填简介（不覆盖已有简介、不占用写事务）；并发搜索支持 NDJSON `scan=true` 逐源流式探测并在客户端断开时及时取消。
+- **ADR-023（纯 V2 浏览器会话认证与遗留清理）**：移除所有 V1 JWT Bearer 认证、V1 迁移路径与历史服务端模式；`cmd/server` 仅运行 V2 同源 HTTPS Cookie 会话模型，详见 [docs/v2/requirements.md](v2/requirements.md)。
 
 ---
 
-## 13. 风险与未决项
+## 13. 风险与持续关注项
 
 | # | 风险 | 缓解 |
 |---|---|---|
-| R1 | Legado 规则边角语义（`$n` 非正则分组、`getStringList` 按 `\n` 切分、`Entities.unescape`）实现偏差 | 黄金测试集 + 与 `changshengyu_reader-dev` 行为对拍（只对拍输出，不复制代码） |
-| R2 | goja 与 Rhino 的 JS 差异（ES 版本、`importClass`） | 白名单桥接 + 明确 422；不支持的能力进 `unsupported_features` 报告 |
-| R3 | trigram 模糊匹配对「第1章」类同质标题失效 | 距离窗口 + 同分取最近；低置信度提示；允许手动选章 |
-| R4 | 书源 header 明文存储 | 已闭环（v1.4）：应用层 AES-256-GCM 信封 + 密钥轮换 + 分批迁移（DEF-SEC-01 / ADR-010） |
-| R5 | 单进程 Worker 与 API 争抢资源 | `WORKER_ENABLED` 拆分 + 独立并发上限 |
-| R6 | `rules` JSONB 被误用于检索 | §4.3 CI Lint + EXPLAIN 断言 |
-| R7 | 参考仓库许可证/来源风险 | 净室：只对拍行为，不复制代码；`warpdotsys` 反编译来源仅作黑盒 |
-
-### 13.1 已拍板确认（Stage 2 冻结时生效）
-
-1. **正文内联 `trace_id`**：保留（正文接口返回 `trace_id`，便于用户反馈）。
-2. **搜索 SSE**：MVP **不上**，用同步聚合（先返回者优先，SSE 延后）。
-3. **书源分组**：MVP 用 `book_source_group` 文本列，**不拆表**；Stage 4 视需求再评估。
-
-### 13.2 章节级源覆盖（v1.1 拍板）
-
-已拍板，详见 §4.6。
-
-
-
-### ADR-015：v1.5 冻结前一致性复核（2026-11-12）
-
-本轮只澄清现有边界，不签发冻结：OpenAPI 总述按 §5.1 明确幂等键尚无 24h 强去重；通用 schema 不执行 chapter_cache 物理删除。access token 的契约仍为 15 分钟，实现 30 分钟属于待修复差异，不通过改文档延长契约。书架内嵌 Progress 必须满足同一 Progress schema，不能作为不完整摘要返回。完整差异、验证范围及冻结清单见 [v1.5-contract-review.md](v1.5-contract-review.md)。
-
-后续实现跟进：access TTL 已按既定契约统一为 15 分钟；`v_bookshelf` 末尾追加 `progress_char_offset` 与 `progress_version`，仓库与 DTO 同步传递。该视图升级不涉及物理删除，已有库必须先迁移后运行新版。实现验证状态见复核报告，仍不签发冻结。
-
-### ADR-016：设计冻结与产品发布验收分离
-
-2026-11-12，本轮采用现有 OpenAPI API 版本 1.0.0、设计修订号 v1.5；前端测试基线为 strict TypeScript、构建、Vitest 业务单测及 Playwright 主流程测试，按契约/实现/验证分组组织变更，未经明确要求不创建 Git 提交。
-
-研究报告、DDL 与 API 经一致性复核、集成/race、容器及升级验证后冻结设计，作为前端开发基线。前文“必须等 S6-4 发布终审才冻结”的进度约定由本决策替代，以遵守 AGENTS.md 的设计先于实现顺序；设计冻结不代表 Stage 6 封板。BookCreate.name 按既有实现设为必填，客户端提供搜索结果或用户输入名称；readyz 描述按实际 PG 与可选 Redis 探针修正。43 个操作说明补齐，不增加端点。
-
-A2 物理删除仍未授权，S3、旧版迁移 CLI、前端完整功能、CI 首次运行证据等保持独立待办，不伪装为已完成。冻结范围和证据见 contract-freeze-v1.5.md；后续破坏性变更仍须走契约变更流程。
-
-### ADR-017：版本化数据库迁移（2026-11-13）
-
-Frozen v1.5 修订 1：新增迁移账本、内嵌基线及只读版本校验，详见 [migration-design.md](migration-design.md)。迁移使用事务与咨询锁，校验和漂移/未知版本拒绝；启动不自动升级。API 操作与响应不变，生产迁移及旧版数据导入保持独立延期。
-
-### ADR-018：同步导入预算与超时（2026-11-13）
-
-Frozen v1.5 修订 2：默认 90s 保持不变，提供 LOCAL_IMPORT_TIMEOUT（1s–10m），超时返回 504/import_timeout 和 Retry-After: 10，结果可能未确认，不自动重试。详见 [import-budget-design.md](import-budget-design.md)。DDL 和迁移基线不变，异步及续传另行设计。
-
-## ADR-019：LocalFS 隔离备份恢复设计（Frozen v1.5 修订 3）
-
-2026-11-13：冻结 LocalFS 隔离实验 CLI 设计 v1，见 [backup-restore-design.md](backup-restore-design.md) 和 [backup-contract-freeze-v1.md](backup-contract-freeze-v1.md)。采用 age v1/X25519 的完整认证封装、可信基线建库与依赖有序数据加载；新空目标、受限角色、私有暂存和严格物理路径隔离。恢复计划及操作状态由独立 JSON Schema 定义，generation/CAS、取消检查点和崩溃终结规则先于业务实现。
-
-本修订仅冻结设计，不代表恢复工具已实现或通过完整数据演练。API 1.0.0 的 43 个操作不变；数据库版本 1、权威 DDL 和已发布迁移校验和不变，因此不新增迁移。实例/操作元数据由独立配置和 StorageProvider 控制区承载，不写入业务表。现有在线 API 与 Worker 行为不变；S3、生产写目标、旧版导入 CLI 及最终发布继续作为独立门禁。
-
-### ADR-020：沙箱执行资源边界（2026-11-14）
-
-不再复用可变 Runtime，以避免跨调用状态残留；超时监视延伸到 result getter 和最终转换，加入输入/导出预算及有界准入。完整契约见 sandbox-resource-design-2026-11-14.md。内存硬隔离先由无网络独立实验工具验证，尚未切换生产 worker；代价是 Runtime 重建成本和饱和时拒绝，须记录微基准与兼容性回归。公开 API、数据库版本/DDL、研究及备份冻结格式不变。
-
-### ADR-021：独立沙箱 worker 与父进程出网代理（2026-11-14）
-
-内部协议先行，详见 sandbox-worker-design-2026-11-14.md。预配置 Linux/cgroup v2 无网络 worker，经0700私有目录中的0600 Unix socket接入；API 不持 Docker socket，worker 启动验证 OS 隔离约束。启用 YREADER_SANDBOX_SOCKETS 时使用有界双向帧和原始父 context 代理 HTTP，崩溃/取消不自动重放执行；不配置则维持现有模式，配置后不可用绝不回退。独立 worker watchdog 和部署系统重启共同回收失控进程。
-
-新增可选接入和独立命令，不等于本轮部署。readyz 在该依赖被配置时增加既有 checks map 的 sandbox 项（兼容现有 additionalProperties），只更新接口说明，不改变操作数、响应结构、错误枚举、DDL 或数据库版本。完整资源峰值、长正文、时区、p95/吞吐、最终多架构镜像和编排发布门禁仍单独验收，见 sandbox-worker-operations-2026-11-14.md 和 [sandbox-worker-verification-2026-11-14.md](https://github.com/dgulan/YLReader/blob/v2.0.0-rc.12/docs/sandbox-worker-verification-2026-11-14.md)。
+| R1 | Legado 规则边角语义（`$n` 非正则分组、`getStringList` 按 `\n` 切分、`Entities.unescape`）实现偏差 | 持续扩充黄金测试集与回归测试 |
+| R2 | goja 与 Rhino 的 JS 差异（ES 版本、`importClass`） | 白名单桥接 + 明确 `422 unsupported_rule` |
+| R3 | trigram 模糊匹配对「第1章」类同质标题失效 | 距离窗口 + 同分取最近 + 允许手动选章 |
+| R4 | 书源 header 凭据保护 | 已闭环：应用层 AES-256-GCM 信封加密 + `YREADER_HEADER_KEY_<KID>` 轮换（ADR-010） |
+| R5 | `rules` JSONB 被误用于非索引检索 | §4.3 规范与查询审查 |
+| R6 | 双份 OpenAPI 规范维护成本 | V2 契约以 `openapi-v2-candidate.yaml` 为准，后续计划合并 `openapi.yaml` 消除冗余 |
