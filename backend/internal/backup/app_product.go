@@ -321,7 +321,7 @@ func AppRestore(ctx context.Context, o V2Options) (V2Report, error) {
 	pending := func(stage string) (V2Report, error) {
 		return blank, fmt.Errorf("%w: stopped at %s", ErrV2Pending, stage)
 	}
-	tx, e := v2Begin(ctx, c)
+	tx, e := v2BeginRestore(ctx, c)
 	if e != nil {
 		return blank, e
 	}
@@ -349,7 +349,7 @@ func AppRestore(ctx context.Context, o V2Options) (V2Report, error) {
 	if e = verifyLibrary(ctx, root, ledgerFile, m.LibraryID); e != nil {
 		return pending("independent library is missing, different, damaged or has unsafe paths")
 	}
-	stage, e := v2Begin(ctx, c)
+	stage, e := v2BeginRestore(ctx, c)
 	if e != nil {
 		return pending("database stage setup")
 	}

@@ -177,6 +177,43 @@ func v2Preflight(ctx context.Context, c *pgx.Conn, pin string) (migration.V2Iden
 	return id, nil
 }
 
+func v2RestoreLockSQL() string {
+	tab := make([]string, 0, len(v2Tables)+3)
+	tab = append(tab, "public.product_database_identity")
+	for _, t := range v2Tables {
+		tab = append(tab, "public."+t.name)
+	}
+	tab = append(tab, "public.browser_sessions", "public.jobs")
+	return "LOCK TABLE " + strings.Join(tab, ",") + " IN EXCLUSIVE MODE NOWAIT"
+}
+
+func v2BeginRestore(ctx context.Context, c *pgx.Conn) (pgx.Tx, error) {
+	tx, e := c.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if e != nil {
+		return nil, e
+	}
+	// Use utility SET LOCAL statements + LOCK TABLE before any SELECT so the
+	// Repeatable Read snapshot is established strictly after exclusive table
+	// locks are held on product_database_identity and all target tables.
+	for _, stmt := range []string{
+		`SET LOCAL search_path = pg_catalog, public`,
+		`SET LOCAL lock_timeout = '2s'`,
+		`SET LOCAL statement_timeout = '90s'`,
+		`SET LOCAL TimeZone = 'UTC'`,
+		`SET LOCAL DateStyle = 'ISO, YMD'`,
+	} {
+		if _, e = tx.Exec(ctx, stmt); e != nil {
+			v2Rollback(tx)
+			return nil, e
+		}
+	}
+	if _, e = tx.Exec(ctx, v2RestoreLockSQL()); e != nil {
+		v2Rollback(tx)
+		return nil, ErrV2Target
+	}
+	return tx, nil
+}
+
 func v2Begin(ctx context.Context, c *pgx.Conn) (pgx.Tx, error) {
 	tx, e := c.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if e != nil {
@@ -350,6 +387,14 @@ func v2Capture(ctx context.Context, c *pgx.Conn, tx pgx.Tx, p *v2Payload, ring *
 		}
 		if called {
 			n++
+		}
+		table := "chapters"
+		if s == "source_failures_id_seq" {
+			table = "source_failures"
+		}
+		var maxID int64
+		if tx.QueryRow(ctx, "SELECT coalesce(max(id),0) FROM public."+table).Scan(&maxID) != nil || n <= maxID {
+			return ErrV2Format
 		}
 		p.meta.Sequences[s] = n
 	}

@@ -226,54 +226,115 @@ func (l *LocalFS) Exists(ctx context.Context, key string) (bool, error) {
 }
 
 // DeletePrefix 递归删除前缀下的所有对象与空目录。
+// 绑定根目录句柄逐级 Lstat 校验，拒绝任何符号链接（含悬空链接）以防止越界删除或清理假成功。
 func (l *LocalFS) DeletePrefix(ctx context.Context, prefix string) error {
-	cleanPrefix := strings.TrimSuffix(prefix, "/") + "/"
-	if err := validateKey(strings.TrimSuffix(cleanPrefix, "/")); err != nil {
+	rel := strings.TrimSuffix(prefix, "/")
+	if err := validateKey(rel); err != nil {
 		return err
 	}
-	dir, err := l.path(strings.TrimSuffix(cleanPrefix, "/"))
-	if err != nil {
+	rel = filepath.ToSlash(filepath.Clean(rel))
+	if err := ctx.Err(); err != nil {
 		return err
+	}
+	root, err := os.OpenRoot(l.root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("storage: open root: %w", err)
+	}
+	defer root.Close()
+
+	// Walk every ancestor component via Lstat so neither an intermediate
+	// symlink nor a dangling leaf symlink can be followed or treated as absent.
+	parts := strings.Split(rel, "/")
+	cur := ""
+	var leafInfo os.FileInfo
+	for _, part := range parts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = cur + "/" + part
+		}
+		info, lerr := root.Lstat(cur)
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("storage: lstat %s: %w", cur, lerr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("storage: symlink rejected at %s", cur)
+		}
+		leafInfo = info
+	}
+	if leafInfo == nil {
+		return nil
+	}
+	if !leafInfo.IsDir() {
+		if err := root.Remove(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("storage: remove %s: %w", rel, err)
+		}
+		return nil
+	}
+	return deleteRootTree(ctx, root, rel)
+}
+
+func deleteRootTree(ctx context.Context, root *os.Root, relDir string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := root.Open(relDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("storage: open dir %s: %w", relDir, err)
+	}
+	entries, readErr := f.ReadDir(-1)
+	closeErr := f.Close()
+	if readErr != nil {
+		if errors.Is(readErr, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("storage: readdir %s: %w", relDir, readErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("storage: close dir %s: %w", relDir, closeErr)
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		childRel := relDir + "/" + entry.Name()
+		info, lerr := root.Lstat(childRel)
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("storage: lstat %s: %w", childRel, lerr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("storage: symlink rejected at %s", childRel)
+		}
+		if info.IsDir() {
+			if err := deleteRootTree(ctx, root, childRel); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := root.Remove(childRel); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("storage: remove %s: %w", childRel, err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
-		return nil
-	}
-
-	var dirs []string
-	walkErr := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		if d.IsDir() {
-			dirs = append(dirs, p)
-			return nil
-		}
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	})
-	if walkErr != nil {
-		return walkErr
-	}
-	// 自底向上删除目录（含空目录）；根目录本身也删除。
-	// 传播非 ErrNotExist 的真实目录删除错误，保留合法幂等语义且不扩大删除作用域。
-	for i := len(dirs) - 1; i >= 0; i-- {
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
-		}
-		if rerr := os.Remove(dirs[i]); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			return fmt.Errorf("storage: remove dir %s: %w", dirs[i], rerr)
-		}
+	if err := root.Remove(relDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("storage: remove dir %s: %w", relDir, err)
 	}
 	return nil
 }

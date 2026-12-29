@@ -13,14 +13,42 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 sha256sum -c SHA256SUMS
 source ./compose-chain.sh
 chain_init "$1" "$private_env"
-app=$(c ps --all --quiet app)
-[[ $app =~ ^[a-f0-9]{12,64}$ ]] || { echo 'Cannot uniquely identify existing App' >&2; exit 1; }
-installed=$(d container inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$app")
 expected=$(IFS=,; echo "${labels[*]}")
-[[ $installed == "$expected" ]] || { echo 'Refusing to alter the installed Compose chain' >&2; exit 1; }
-hash=$(c config --hash app)
-active=$(d container inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$app")
-[[ $active =~ ^[a-f0-9]{64}$ && $hash == "app $active" ]] || { echo 'App config diverged; needs a separately validated migration' >&2; exit 1; }
+cfg_dir=$(dirname -- "$private_env")
+mutating=0
+case $3 in
+  stop-app|start-app|recreate-app|stop|start|uninstall) mutating=1 ;;
+esac
+if (( mutating )); then
+  if declare -F acquire_project_lock >/dev/null; then
+    acquire_project_lock
+  fi
+  if [[ -e "$cfg_dir/.upgrade-state.json" || -L "$cfg_dir/.upgrade-state.json" ]]; then
+    echo 'Pending upgrade state exists; complete or roll back the upgrade before running maintenance changes' >&2
+    exit 1
+  fi
+fi
+app=$(c ps --all --quiet app)
+partial_install=0
+if [[ $app =~ ^[a-f0-9]{12,64}$ ]]; then
+  installed=$(d container inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$app")
+  [[ $installed == "$expected" ]] || { echo 'Refusing to alter the installed Compose chain' >&2; exit 1; }
+  hash=$(c config --hash app)
+  active=$(d container inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$app")
+  [[ $active =~ ^[a-f0-9]{64}$ && $hash == "app $active" ]] || { echo 'App config diverged; needs a separately validated migration' >&2; exit 1; }
+elif (( !mutating )) && [[ -z $app ]]; then
+  ids=$(d container ls -a --quiet --filter "label=com.docker.compose.project=$project")
+  [[ -n $ids ]] || { echo 'Cannot uniquely identify existing App' >&2; exit 1; }
+  while IFS= read -r id; do
+    [[ -n $id ]] || continue
+    [[ $id =~ ^[a-f0-9]{12,64}$ ]] || { echo 'Invalid project container identity' >&2; exit 1; }
+    installed=$(d container inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$id")
+    [[ $installed == "$expected" ]] || { echo 'Refusing to inspect a mismatched Compose chain' >&2; exit 1; }
+  done <<< "$ids"
+  partial_install=1
+else
+  echo 'Cannot uniquely identify existing App' >&2; exit 1
+fi
 wait_healthy(){
   local id=$1 service=$2 deadline=$((SECONDS+90)) state
   while (( SECONDS<deadline )); do
@@ -39,8 +67,12 @@ existing_id(){
   printf '%s\n' "$id"
 }
 case $3 in
-  status) c ps --all ;;
+  status)
+    if (( partial_install )); then echo 'Partial install detected (App container missing); showing read-only status.' >&2; fi
+    c ps --all
+    ;;
   diagnose)
+    if (( partial_install )); then echo 'Partial install detected (App container missing); showing read-only diagnostics.' >&2; fi
     printf 'Chain: %s\n' "$expected"
     # Project service status only; omit command lines and environment values.
     c ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}'

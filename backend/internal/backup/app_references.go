@@ -86,7 +86,7 @@ func validateNoPendingStorageCleanups(ctx context.Context, tx pgx.Tx) error {
 		WHERE type = 'full_cache'
 		  AND COALESCE(payload->>'op', '') = 'cleanup_local_book'
 		  AND status <> 'succeeded'`).Scan(&pending); err != nil {
-		return ErrPendingStorageCleanup
+		return err
 	}
 	if pending > 0 {
 		return ErrPendingStorageCleanup

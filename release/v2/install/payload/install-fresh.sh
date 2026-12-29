@@ -12,6 +12,7 @@ sha256sum -c SHA256SUMS
 : "${YLREADER_INSTALL_SHA256:?Set the independently verified install ZIP SHA256}"
 source ./compose-chain.sh
 chain_init "$1" "$private_env"
+acquire_project_lock
 fresh_project_guard
 python3 preflight.py --env-file "$cfg" --archive "$zip" --sha256 "$YLREADER_INSTALL_SHA256" --check-loaded --project-name "$project"
 c up -d --no-build --pull never --wait --wait-timeout 90 pg
