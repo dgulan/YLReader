@@ -32,7 +32,8 @@ var (
 	ErrV2Auth    = errors.New("v2 backup authentication failed")
 	ErrV2Format  = errors.New("v2 backup format, inventory or budget rejected")
 	ErrV2Target  = errors.New("v2 backup target is not the confirmed compatible isolated instance")
-	ErrV2Pending = errors.New("v2 restore did not confirm completion; inspect the pending isolated target, never reset its marker")
+	ErrV2Pending             = errors.New("v2 restore did not confirm completion; inspect the pending isolated target, never reset its marker")
+	ErrPendingStorageCleanup = errors.New("pending local book file cleanup exists; allow background cleanup to finish before taking a fresh library snapshot and backup")
 	v2ObjectName = regexp.MustCompile(`^local/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/([0-9]+\.txt|cover\.(jpg|jpeg|png|gif|webp|avif|bmp|ico))$`)
 )
 

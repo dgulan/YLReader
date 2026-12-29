@@ -20,7 +20,7 @@ export function sourceImportBody(data: string, dry_run: boolean, conflict_mode: 
 }
 
 export const api = {
-  replaceRules: () => request<Model<'ReplaceRule'>[]>('/replace-rules'),
+  replaceRules: (signal?: AbortSignal) => request<Model<'ReplaceRule'>[]>('/replace-rules', { signal }),
   createReplaceRule: (data: Model<'ReplaceRuleCreate'>) => request<Model<'ReplaceRule'>>('/replace-rules', { method: 'POST', ...jsonBody(data) }),
   updateReplaceRule: (ruleId: string, data: Model<'ReplaceRuleUpdate'>) => request<Model<'ReplaceRule'>>(`/replace-rules/${id(ruleId)}`, { method: 'PUT', ...jsonBody(data) }),
   deleteReplaceRule: (ruleId: string) => request<void>(`/replace-rules/${id(ruleId)}`, { method: 'DELETE' }),
