@@ -263,6 +263,33 @@ func (s *Server) BookCover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	writeCoverResponse(w, body, contentType)
+}
+
+// SearchCover 处理 GET /search/cover：为搜索结果提供受控同源封面预览代理，规避 HTTPS 混合内容拦截与防盗链。
+// 要求登录态与用户所属的已启用 source_id；不在冻结的 OpenAPI 操作集内，作为受保护资源路由直接挂载。
+func (s *Server) SearchCover(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	sourceID, err := uuid.Parse(strings.TrimSpace(q.Get("source_id")))
+	if err != nil {
+		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+		return
+	}
+	rawURL := strings.TrimSpace(q.Get("url"))
+	rawBookURL := strings.TrimSpace(q.Get("book_url"))
+	if rawURL == "" || len(rawURL) > 2048 || len(rawBookURL) > 2048 {
+		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+		return
+	}
+	body, contentType, err := s.Books.FetchSearchCover(r.Context(), userIDFrom(r.Context()), sourceID, rawURL, rawBookURL)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeCoverResponse(w, body, contentType)
+}
+
+func writeCoverResponse(w http.ResponseWriter, body []byte, contentType string) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 	w.Header().Set("Cache-Control", "private, no-store")

@@ -1,9 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getSession, getSessionGeneration, sessionEvents } from '@/api/client'
-import { cachedBookCover, coverBase, invalidateBookCover, loadBookCover, prioritizeBookCover, retainBookCover } from './coverCache'
+import {
+  cachedBookCover,
+  cachedSearchCover,
+  coverBase,
+  invalidateBookCover,
+  loadBookCover,
+  loadSearchCover,
+  prioritizeBookCover,
+  prioritizeSearchCover,
+  retainBookCover,
+  retainSearchCover,
+} from './coverCache'
 
-const props = defineProps<{ title: string; bookId?: string; revision?: number; shelfOwner?: string; url?: string | null; base?: string | null; local?: boolean }>()
+const props = defineProps<{ title: string; bookId?: string; sourceId?: string | null; revision?: number; shelfOwner?: string; url?: string | null; base?: string | null; local?: boolean }>()
 const host = ref<HTMLElement>(), visible = ref(false), src = ref('')
 const imageReady = ref(false)
 watch(src, () => { imageReady.value = false }, { flush: 'sync' })
@@ -32,9 +43,11 @@ onMounted(() => {
         viewportObserver = new IntersectionObserver(views => {
           if (!views.some(view => view.isIntersecting)) return
           foreground = true
-          const id = props.bookId, user = owner.value, raw = props.url || (props.local && id ? 'local:imported-cover' : '')
+          const id = props.bookId, source = props.sourceId, user = owner.value, raw = props.url || (props.local && id ? 'local:imported-cover' : '')
           if (id && user && raw && (props.shelfOwner === undefined || props.shelfOwner === user)) {
             prioritizeBookCover(user, id, raw, coverBase(raw, props.base), props.revision)
+          } else if (!id && source && user && props.url) {
+            prioritizeSearchCover(user, source, props.url, props.base ?? '')
           }
           viewportObserver?.disconnect()
         })
@@ -67,11 +80,15 @@ function onImageError(event: Event) {
   if ((event.currentTarget as HTMLImageElement).getAttribute('src') !== src.value) return
   src.value = ''
 }
-watch(() => [visible.value, props.bookId, props.url, owner.value, props.base, props.shelfOwner, props.local, generation.value, props.revision] as const, async ([shown, id, raw, user, base, shelfOwner, local, startGeneration, revision], _, cleanup) => {
+watch(() => [visible.value, props.bookId, props.sourceId, props.url, owner.value, props.base, props.shelfOwner, props.local, generation.value, props.revision] as const, async ([shown, id, sourceId, raw, user, base, shelfOwner, local, startGeneration, revision], _, cleanup) => {
   const coverKey = raw || (local && id ? 'local:imported-cover' : '')
   const context = coverBase(coverKey, base)
+  const searchBase = base ?? ''
   const identity = id && user && coverKey && (shelfOwner === undefined || shelfOwner === user)
-    ? JSON.stringify([user, startGeneration, id, coverKey, context, revision]) : ''
+    ? JSON.stringify([user, startGeneration, id, coverKey, context, revision])
+    : !id && sourceId && user && raw
+      ? JSON.stringify(['search', user, startGeneration, sourceId, raw, searchBase])
+      : ''
   if (retainedKey !== identity) unpin()
   if (shelfOwner !== undefined && shelfOwner !== user) {
     src.value = ''
@@ -88,21 +105,29 @@ watch(() => [visible.value, props.bookId, props.url, owner.value, props.base, pr
       release = retainBookCover(user, id, coverKey, context, revision)
     }
     if (cached) { src.value = cached; return }
+  } else if (!id && sourceId && user && raw) {
+    const cached = cachedSearchCover(user, sourceId, raw, searchBase)
+    if ((cached || shown) && !release) {
+      retainedKey = identity
+      release = retainSearchCover(user, sourceId, raw, searchBase)
+    }
+    if (cached) { src.value = cached; return }
   }
   src.value = ''
   if (!shown || !coverKey) return
-  if (!id) { showDirect(); return }
+  if (!id && !sourceId) { showDirect(); return }
   if (!user) return
   let current = true
   cleanup(() => { current = false })
   try {
-    const url = await loadBookCover(user, id, coverKey, context, foreground, revision)
+    const url = id
+      ? await loadBookCover(user, id, coverKey, context, foreground, revision)
+      : await loadSearchCover(user, sourceId!, raw!, searchBase, foreground)
     if (!current || getSession()?.user.id !== user || getSessionGeneration()!==startGeneration) return
     src.value = url
   } catch {
-    // On-shelf images use the authenticated route exclusively. An upstream
-    // miss and a policy refusal intentionally do not expose different errors.
-    // Unbound discovery cards still use the existing public-cover behavior.
+    // Proxied covers fail closed to the generated cover placeholder without
+    // leaking upstream errors or falling back to blocked mixed-content fetches.
   }
 }, { immediate: true, flush: 'sync' })
 </script>
