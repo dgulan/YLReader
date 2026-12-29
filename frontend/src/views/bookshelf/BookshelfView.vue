@@ -11,7 +11,7 @@ import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
 import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
 import { isCacheJobId } from '@/views/admin/cacheTask'
-import { bookGroupIdentity, uniqueSourceCount, filterMultiSource, groupSearchResults, normalizedBookTitle, pickPreferredVariant, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
+import { bookGroupIdentity, uniqueSourceCount, filterMultiSource, groupSearchResults, normalizedBookTitle, pickPreferredVariant, pickResultCover, searchBookIdentity, sortSearchResults, type SearchResultSort } from './searchResults'
 import { createSearchHistory } from './searchHistory'
 import { buildSearchScopeOptions, resolveSearchScope, SEARCH_SOURCE_LIMIT } from './searchScope'
 import { createShelfOrganization, orderShelf, observeChapters, acknowledgeBook, chapterDelta, shelfUpdateTargets, checkShelfUpdates, type ShelfSort, type ShelfOrganization, type ShelfUpdateProgress } from './shelfOrganization'
@@ -146,10 +146,12 @@ const hasMultiResults = computed(() => allResults.value.some(result => uniqueSou
 const results = computed(() => sortSearchResults(filterMultiSource(allResults.value, onlyMulti.value), activeSearchKeyword.value, resultSort.value).flatMap(result => {
   const variants = resultSource.value ? result.variants.filter(v => v.book.source_id === resultSource.value) : result.variants
   if (!variants.length) return []
+  const current = variants.find(variant => variant.key === selectedVariants.value[result.key]) ?? pickPreferredVariant(variants)!
   return [{
-  ...result,
-  variants,
-  current: variants.find(variant => variant.key === selectedVariants.value[result.key]) ?? pickPreferredVariant(variants)!,
+    ...result,
+    variants,
+    current,
+    cover: pickResultCover(current, variants),
   }]
 }))
 const removing = ref(false)
@@ -649,29 +651,21 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
       </template>
     </section>
     <ElTabs v-model="tab"><ElTabPane label="我的书架" name="shelf">
-      <div class="shelf-toolbar">
-        <form class="search-row shelf-filter-row" @submit.prevent="submitShelfFilter">
-          <ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable>
-            <template #prefix>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                <circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" />
-              </svg>
-            </template>
-          </ElInput>
-          <ElButton type="primary" native-type="submit" :loading="busy">筛选</ElButton>
-        </form>
-        <div class="shelf-organization">
-          <span class="muted count" role="status">{{ shelfCount }}</span>
-          <template v-if="books">
-            <label><span>排序</span>
-              <select aria-label="书架排序" :value="shelfOrg.sort" @change="changeShelfSort(($event.target as HTMLSelectElement).value as ShelfSort)">
-                <option value="default">默认顺序</option><option value="last_read">最近阅读</option><option value="latest_update">最近更新</option><option value="title">书名排序</option>
-              </select>
-            </label>
-            <button v-if="checkingUpdates" type="button" @click="stopUpdateCheck('已停止检查。')">停止检查</button>
-            <button v-else type="button" :disabled="busy || !updateTargets.length" @click="checkUpdates">检查更新</button>
-          </template>
-        </div>
+      <form class="search-row shelf-filter-row" @submit.prevent="submitShelfFilter">
+        <ElInput v-model="query" aria-label="筛选书架" placeholder="按书名或作者筛选" clearable />
+        <ElButton class="shelf-filter-submit" native-type="submit" :loading="busy">筛选</ElButton>
+      </form>
+      <div class="shelf-organization">
+        <template v-if="books">
+          <label><span>排序</span>
+            <select aria-label="书架排序" :value="shelfOrg.sort" @change="changeShelfSort(($event.target as HTMLSelectElement).value as ShelfSort)">
+              <option value="default">默认顺序</option><option value="last_read">最近阅读</option><option value="latest_update">最近更新</option><option value="title">书名排序</option>
+            </select>
+          </label>
+          <button v-if="checkingUpdates" type="button" @click="stopUpdateCheck('已停止检查。')">停止检查</button>
+          <button v-else type="button" :disabled="busy || !updateTargets.length" @click="checkUpdates">检查更新</button>
+        </template>
+        <span class="muted count" role="status">{{ shelfCount }}</span>
       </div>
       <div v-if="books && (books.total > 20 || updateProgress || updateStatus)" class="shelf-status muted">
         <span v-if="books.total > 20">排序和置顶仅当前页</span>
@@ -692,11 +686,7 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
             <span v-if="shelfOrg.pinned.includes(book.id)" class="book-pin-badge">置顶</span>
             <span v-if="chapterDelta(book,shelfOrg)>0" class="book-update-badge">+{{ Math.min(99,chapterDelta(book,shelfOrg)) }}</span>
             <details name="shelf-book-actions" class="book-menu" @click.stop @keydown.esc.stop.prevent="($event.currentTarget as HTMLDetailsElement).querySelector('summary')?.focus(); ($event.currentTarget as HTMLDetailsElement).open = false">
-              <summary :aria-label="'书籍操作 ' + book.name">
-                <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                  <circle cx="4" cy="10" r="1.5" /><circle cx="10" cy="10" r="1.5" /><circle cx="16" cy="10" r="1.5" />
-                </svg>
-              </summary>
+              <summary :aria-label="'书籍操作 ' + book.name">⋯</summary>
               <div class="book-menu-items">
                 <button type="button" @click.stop="manageBook(book, $event)">管理书籍</button>
                 <button type="button" @click.stop="togglePin(book,$event)">{{ shelfOrg.pinned.includes(book.id) ? '取消置顶' : '置顶书架' }}</button>
@@ -746,58 +736,67 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
         <p v-if="historyOwner && scopeState === 'error'" class="muted" role="status">书源范围加载失败，当前仍可搜索全部启用书源。</p>
         <p v-if="historyOwner && scopeState === 'ready' && scopeTotal > SEARCH_SOURCE_LIMIT" class="muted">已载入前 200 个启用书源范围（当前 {{ scopeSources.length }} 个唯一来源），全量请选「全部启用书源」。</p>
       </details>
-      <p v-if="historyOwner && scopeNotice" class="muted" role="status">{{ scopeNotice }}</p>
-      <p v-if="activeSearchScopeLabel" class="muted active-search-scope">本次搜索范围：{{ activeSearchScopeLabel }}</p>
-      <div v-if="historyOwner && searchHistory.length" class="search-history" aria-label="最近搜索">
+      <p v-if="historyOwner && scopeNotice" class="muted search-inline-note" role="status">{{ scopeNotice }}</p>
+      <p v-if="activeSearchScopeLabel" class="muted active-search-scope search-inline-note">本次搜索范围：{{ activeSearchScopeLabel }}</p>
+      <div v-if="historyOwner && searchHistory.length" class="search-history" :class="{ compact: allResults.length > 0 }" aria-label="最近搜索">
         <span class="muted">最近搜索</span>
         <button v-for="term in searchHistory" :key="term" type="button" class="history-term" :title="term" :disabled="searching" @click="repeatSearch(term)">{{ term }}</button>
         <button type="button" class="history-clear" @click="clearHistory">清空历史</button>
       </div>
-      <p v-if="searching" class="muted" role="status">正在搜索书源…</p>
-      <p v-else-if="searchState === 'stopped'" role="status">已停止搜索。{{ allResults.length ? '已收到的结果仍可查看。' : '停止前尚未收到匹配。' }}</p>
-      <p v-else-if="searchState === 'failed'" role="alert">{{ searchProblem }}{{ allResults.length ? '已收到的结果仍可查看。' : '' }}</p>
-      <p v-else-if="searchState === 'done' && search" role="status">{{ searchCompletionMessage(search, allResults.length) }}</p>
-      <p v-if="searched !== undefined || (searching && allResults.length)" class="muted search-progress">
-        <span v-if="searched !== undefined">已完成探测 {{ searched }} 个书源</span>
-        <span v-if="searching && allResults.length">{{ searched !== undefined ? ' · ' : '' }}已收到 {{ allResults.length }} 本</span>
-      </p>
-      <div v-if="allResults.length > 1 || resultSources.length > 1 || hasMultiResults" class="result-filters">
-      <label v-if="allResults.length > 1" class="result-filter">排序
-        <select v-model="resultSort" aria-label="搜书结果排序">
-          <option value="relevance">相关度优先</option>
-          <option value="sources_desc">多源命中优先</option>
-          <option value="arrival">返回顺序</option>
-        </select>
-      </label>
-      <label v-if="resultSources.length > 1" class="result-filter">仅筛选已返回结果
-        <select v-model="resultSource" aria-label="按来源筛选已返回结果">
-          <option value="">全部 {{ resultSources.length }} 个已返回来源</option>
-          <option v-for="[id,title] in resultSources" :key="id" :value="id">{{ title }}</option>
-        </select>
-      </label>
-      <label v-if="hasMultiResults" class="result-filter multi-source-filter"><input v-model="onlyMulti" type="checkbox" aria-label="仅看多源命中" />仅看多源（≥2 源）</label>
-      <span class="muted search-filter-count">显示 {{ results.length }} / {{ allResults.length }} 本</span>
+      <div v-if="searching || searchState !== 'idle' || searched !== undefined || search?.failures?.length" class="search-status-bar">
+        <span v-if="searching" class="muted" role="status">正在搜索书源…</span>
+        <span v-else-if="searchState === 'stopped'" role="status">已停止搜索。{{ allResults.length ? '已收到的结果仍可查看。' : '停止前尚未收到匹配。' }}</span>
+        <span v-else-if="searchState === 'failed'" role="alert">{{ searchProblem }}{{ allResults.length ? '已收到的结果仍可查看。' : '' }}</span>
+        <span v-else-if="searchState === 'done' && search" role="status">{{ searchCompletionMessage(search, allResults.length) }}</span>
+        <span v-if="searched !== undefined || (searching && allResults.length)" class="muted search-progress">
+          <span v-if="searched !== undefined">已完成探测 {{ searched }} 个书源</span>
+          <span v-if="searching && allResults.length">{{ searched !== undefined ? ' · ' : '' }}已收到 {{ allResults.length }} 本</span>
+        </span>
+        <details v-if="search?.failures?.length" class="failure-details" :open="search.failures.length <= 2">
+          <summary class="error-note">{{ search.failures.length }} 个书源未成功（查看原因）</summary>
+          <ul class="search-failure-list">
+            <li v-for="{ label, count } in failureSummary" :key="label">{{ label }}：{{ count }} 个</li>
+          </ul>
+        </details>
       </div>
-      <p v-if="allResults.length && !results.length && (onlyMulti || resultSource)" role="status">当前筛选条件下没有匹配结果，可放宽来源或取消仅看多源。</p>
-      <details v-if="search?.failures?.length" class="failure-details" :open="search.failures.length <= 2">
-        <summary class="error-note">{{ search.failures.length }} 个书源未成功（查看原因）</summary>
-        <ul class="search-failure-list">
-          <li v-for="{ label, count } in failureSummary" :key="label">{{ label }}：{{ count }} 个</li>
-        </ul>
+      <details v-if="allResults.length > 1 || resultSources.length > 1 || hasMultiResults" class="result-filters-panel">
+        <summary>
+          <span>筛选与排序</span>
+          <span class="muted search-filter-count">显示 {{ results.length }} / {{ allResults.length }} 本</span>
+        </summary>
+        <div class="result-filters">
+          <label v-if="allResults.length > 1" class="result-filter">排序
+            <select v-model="resultSort" aria-label="搜书结果排序">
+              <option value="relevance">相关度优先</option>
+              <option value="sources_desc">多源命中优先</option>
+              <option value="arrival">返回顺序</option>
+            </select>
+          </label>
+          <label v-if="resultSources.length > 1" class="result-filter">仅筛选已返回结果
+            <select v-model="resultSource" aria-label="按来源筛选已返回结果">
+              <option value="">全部 {{ resultSources.length }} 个已返回来源</option>
+              <option v-for="[id,title] in resultSources" :key="id" :value="id">{{ title }}</option>
+            </select>
+          </label>
+          <label v-if="hasMultiResults" class="result-filter multi-source-filter"><input v-model="onlyMulti" type="checkbox" aria-label="仅看多源命中" />仅看多源（≥2 源）</label>
+        </div>
       </details>
+      <p v-if="allResults.length && !results.length && (onlyMulti || resultSource)" role="status">当前筛选条件下没有匹配结果，可放宽来源或取消仅看多源。</p>
       <section v-if="results.length" class="search-group" aria-label="搜书结果">
         <article v-for="result in results" :key="result.key" class="search-result">
-          <BookCover class="search-cover" :title="result.current.book.name" :base="result.current.book.book_url" :url="result.current.book.cover_url" />
+          <BookCover class="search-cover" :title="result.current.book.name" :source-id="result.cover.sourceId" :base="result.cover.base" :url="result.cover.url" />
           <div class="search-copy">
-            <h3>{{ result.current.book.name }}</h3>
-            <p class="muted">{{ result.current.book.author || '佚名' }} · {{ result.current.book.latest_chapter || '暂无更新信息' }}</p>
+            <div class="search-title-row">
+              <h3>{{ result.current.book.name }}</h3>
+              <ElButton class="discovery-add" :loading="adding === result.current.key" :disabled="!!adding || isBookInShelf(result.current.book)" @click="add(result.current.book)">{{ isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
+            </div>
+            <p class="muted search-sub">{{ result.current.book.author || '佚名' }} · {{ result.current.book.latest_chapter || '暂无更新信息' }}</p>
             <p v-if="result.current.book.intro" class="intro">{{ result.current.book.intro }}</p>
             <select v-if="result.variants.length > 1" class="variant-picker" :value="result.current.key" :aria-label="result.current.book.name + ' 的书源'" @change="selectedVariants[result.key] = ($event.target as HTMLSelectElement).value">
               <option v-for="variant in result.variants" :key="variant.key" :value="variant.key">{{ variant.source }} · {{ result.variants.length }} 个匹配</option>
             </select>
             <small v-else class="muted">{{ result.current.source }}</small>
           </div>
-          <ElButton class="discovery-add" :loading="adding === result.current.key" :disabled="!!adding || isBookInShelf(result.current.book)" @click="add(result.current.book)">{{ isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
         </article>
       </section>
     </ElTabPane></ElTabs>
@@ -816,18 +815,16 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
   </main>
 </template>
 <style scoped>
-.library { padding-top: 18px; min-height: calc(100dvh - 80px); }
-.search-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.search-row :deep(.el-input) { flex: 1 1 14rem; min-width: 0; }
-.search-row :deep(.el-button), .result-filter select { min-height: 44px; }
-.discovery-search-row :deep(.el-input__inner) { min-height: 44px; }
-.discovery-search-row :deep(.el-input) { min-width: 72px; }
+.library { padding-top: 16px; min-height: calc(100dvh - 80px); }
+.search-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin: 6px 0 10px; }
+.search-row :deep(.el-input) { flex: 1 1 auto; min-width: 0; width: 100%; max-width: 360px; }
+.search-row :deep(.el-input__wrapper) { border-radius: var(--radius-control); min-height: 36px; }
+.search-row :deep(.el-input__inner) { font-size: 14px; }
+.search-row :deep(.el-button) { flex-shrink: 0; min-height: 36px; height: auto; padding: 6px 14px; margin-left: 0; }
+.shelf-filter-row { max-width: 440px; }
+.shelf-filter-submit { min-width: 68px; }
+.discovery-search-row :deep(.el-input) { max-width: 430px; min-width: 72px; }
 .discovery-search-row :deep(.el-button + .el-button) { margin-left: 0; }
-.discovery-search-row :deep(.el-button), .discovery-add,
-.result-filter select, .variant-picker, .failure-details summary {
-  min-inline-size: 44px;
-  min-block-size: 44px;
-}
 .discovery-submit {
   border-radius: var(--radius-control);
   --el-button-bg-color: #315d4d;
@@ -847,196 +844,276 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
   outline-offset: -2px;
 }
 .search-progress, .search-filter-count, .search-copy .muted { color: #596960; }
-.result-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.result-filter select { max-width: 100%; min-width: 0; }
-.result-filters, .search-history { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 8px 0; }
-.result-filters .result-filter { min-width: 0; max-width: 100%; }
-.search-scope-panel { min-width: 0; max-width: 100%; }
-.search-scope-panel > summary { min-height: 44px; align-content: center; cursor: pointer; overflow-wrap: anywhere; color: #315d4d; }
-.search-scope-panel > summary:focus-visible, .book-menu > summary:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
-.search-scope-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 8px 0; }
+.search-inline-note { margin: 2px 0; font-size: 12px; }
+.search-scope-panel { min-width: 0; max-width: 100%; margin: 2px 0; }
+.search-scope-panel > summary { min-height: 28px; display: flex; align-items: center; cursor: pointer; overflow-wrap: anywhere; color: #315d4d; font-size: 12px; }
+.search-scope-panel > summary:focus-visible, .book-menu > summary:focus-visible, .result-filters-panel > summary:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
+.search-scope-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; max-width: 100%; margin: 6px 0; }
 .search-scope-field { min-width: 0; max-width: 100%; }
-.search-scope-row button { max-width: 100%; min-width: 44px; min-height: 44px; border: 1px solid var(--btn-border); border-radius: var(--radius-control); padding: 6px 10px; color: var(--btn-ink); background: var(--btn-bg); cursor: pointer; white-space: normal; }
+.search-scope-row button { max-width: 100%; min-height: 32px; border: 1px solid var(--btn-border); border-radius: var(--radius-control); padding: 4px 10px; font-size: 12px; color: var(--btn-ink); background: var(--btn-bg); cursor: pointer; white-space: normal; }
 .search-scope-row button:disabled { opacity: .45; cursor: default; }
 .search-scope-row button:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
-.multi-source-filter { min-height: 44px; min-width: 44px; padding: 0 4px; cursor: pointer; }
-.multi-source-filter input { width: 18px; height: 18px; flex: 0 0 auto; margin: 0; accent-color: #315d4d; }
-.search-history button { max-width: 100%; min-width: 44px; min-height: 44px; border: 1px solid var(--btn-border); border-radius: var(--radius-control); padding: 6px 10px; color: var(--btn-ink); background: var(--btn-bg); cursor: pointer; }
+
+.search-history {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 4px 0 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.search-history::-webkit-scrollbar { display: none; }
+.search-history.compact { opacity: .88; }
+.search-history > .muted { flex: 0 0 auto; font-size: 12px; white-space: nowrap; }
+.search-history button {
+  flex: 0 0 auto;
+  max-width: 180px;
+  min-height: 28px;
+  border: 1px solid var(--btn-border);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  color: var(--btn-ink);
+  background: var(--btn-bg);
+  cursor: pointer;
+}
 .history-term { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-history button:disabled { opacity: .45; cursor: default; }
 .search-history button:focus-visible, .multi-source-filter input:focus-visible, .added-read:focus-visible { outline: 2px solid #315d4d; outline-offset: 2px; }
-.search-progress { overflow-wrap: anywhere; }
-.search-failure-list { margin: 0 0 8px; padding-inline-start: 1.5em; }
-.failure-details summary { min-height: 44px; align-content: center; }
-@media (max-width: 390px) { .search-row :deep(.el-input) { flex-basis: 100%; } }
 
-.page-heading { align-items: center; flex-wrap: wrap; margin: 0 0 16px; gap: 8px; }
-.page-heading h1 { font-size: 30px; line-height: 1.3; margin: 0; }
-.shelf-heading-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.search-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin: 4px 0 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.search-progress { overflow-wrap: anywhere; font-size: 12px; }
+.failure-details { margin: 0; display: inline-block; max-width: 100%; }
+.failure-details summary { min-height: 24px; cursor: pointer; font-size: 12px; line-height: 1.4; }
+.search-failure-list { margin: 4px 0 4px; padding-inline-start: 1.4em; font-size: 12px; }
+
+.result-filters-panel {
+  margin: 2px 0 8px;
+  padding: 4px 10px;
+  border: 1px solid #e1e4dc;
+  border-radius: var(--radius-control);
+  background: #f8f7f2;
+}
+.result-filters-panel > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--btn-ink);
+  list-style: none;
+}
+.result-filters-panel > summary::-webkit-details-marker { display: none; }
+.result-filters-panel > summary > span:first-child::before { content: '▸ '; color: var(--accent); }
+.result-filters-panel[open] > summary > span:first-child::before { content: '▾ '; }
+.result-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; max-width: 100%; margin: 6px 0 4px; font-size: 12px; }
+.result-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.result-filter select { min-height: 30px; max-width: 100%; min-width: 0; padding: 2px 8px; border: 1px solid var(--btn-border); border-radius: 8px; color: var(--btn-ink); background: var(--paper-surface); font-size: 12px; }
+.multi-source-filter { min-height: 30px; padding: 0 2px; cursor: pointer; }
+.multi-source-filter input { width: 16px; height: 16px; flex: 0 0 auto; margin: 0; accent-color: #315d4d; }
+
+.page-heading { align-items: flex-end; flex-wrap: wrap; margin: 0 0 8px; gap: 8px; }
+.page-heading > div:first-child { align-self: flex-start; }
+.page-heading h1 { font-size: clamp(22px, 4vw, 30px); line-height: 1.2; margin: 0 0 2px; }
+.shelf-heading-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; min-width: 0; margin-top: 4px; }
 .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
-  min-height: 44px; height: auto; margin: 0; display: inline-flex;
+  min-height: 36px; height: auto; margin: 0; display: inline-flex;
   align-items: center; justify-content: center; text-align: center;
-  min-width: 0; max-width: 100%; padding: 8px 14px; line-height: 1.4; white-space: normal;
+  min-width: 0; max-width: 100%; padding: 6px 12px; font-size: 13px; line-height: 1.3; white-space: nowrap;
   border-radius: var(--radius-control); color: var(--btn-ink); background: var(--btn-bg); border: 1px solid var(--btn-border); box-shadow: var(--btn-shadow);
 }
-.book-grid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr));
-  gap: 28px 24px;
-  margin-top: 0;
-}
-.book-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
+
+.book-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 142px), 1fr)); gap: 20px 18px; margin-top: 4px; }
+.book-card { display: flex; flex-direction: column; height: 100%; min-width: 0; padding: 7px; border: 0; border-radius: 10px; box-shadow: 0 2px 8px #24382f0b; background: #fcfbf8; }
 .cover-frame { position: relative; }
 .cover-frame:has(.book-menu[open]) { z-index: 4; }
-.book-open { display: block; container-type: inline-size; border-radius: 3px 7px 7px 3px; }
+.book-open { display: block; container-type: inline-size; border-radius: 6px; }
 .book-open > .book-cover {
   position: relative;
   height: auto;
   aspect-ratio: 3 / 4;
   padding: 0;
   justify-content: center;
+  gap: 4px;
   border-radius: inherit;
-  box-shadow: 0 4px 9px #24382f18, 0 1px 2px #24382f1a;
+  box-shadow: 0 3px 10px #24382f1a;
 }
 .book-open > .book-cover :deep(.book-cover-img) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .book-open[data-tone="1"] > .book-cover:not(.has-image) { background-color: #d4dfe3; color: #334f5d; }
 .book-open[data-tone="2"] > .book-cover:not(.has-image) { background-color: #ebdad0; color: #734536; }
 .book-open[data-tone="3"] > .book-cover:not(.has-image) { background-color: #dedbe5; color: #514967; }
-/* A subtle binding and an inset title frame on generated jackets only. */
-.book-open > .book-cover:not(.has-image) {
-  background-image: linear-gradient(90deg, #19291c12, transparent 3%, #19291c17 5%, #ffffff40 6%, transparent 8%);
-}
-.book-open > .book-cover:not(.has-image)::before {
-  content: "";
-  position: absolute;
-  inset: 8% 10% 24% 14%;
-  border-block: 1px solid currentColor;
-  opacity: .32;
-}
-.book-open > .book-cover :deep(span) {
-  position: absolute;
-  top: 42%;
-  left: 52%;
-  transform: translate(-50%, -50%);
-  max-height: none;
-  font-size: min(11.5cqw, 22px);
-  line-height: 1.2;
-  letter-spacing: .08em;
-  white-space: nowrap;
-}
-.book-open > .book-cover :deep(small) {
-  position: absolute;
-  left: 10%;
-  bottom: 9%;
-  font-size: clamp(10px, 8cqw, 12px);
-  line-height: 1;
-  letter-spacing: .04em;
-  opacity: 1;
-}
-.book-card h2 {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  margin: 10px 0 3px;
-  font-size: 15px;
-  line-height: 1.4;
-}
-.book-card h2 a:is(:hover, :focus-visible) { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
-.book-card .book-author, .book-meta { color: var(--ink-muted); font-size: 13px; line-height: 1.5; }
-.book-card .book-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-bottom: 6px; }
-.book-meta { display: block; margin: auto 0 6px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.book-open > .book-cover :deep(span) { max-height: 68%; font-size: clamp(14px, 3vw, 22px); letter-spacing: 3px; }
+.book-card h2, .book-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.book-card h2 { margin: 6px 0 2px; font-size: 14px; line-height: 1.35; }
+.book-card h2 a:is(:hover, :focus-visible) { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.book-card .book-author { color: var(--ink-muted); font-size: 12px; margin-bottom: 2px; }
+.book-meta { margin: auto 0 4px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: #657569; font-variant-numeric: tabular-nums; }
 .needs-source { color: #864320; }
-.shelf-progress { display: block; flex-shrink: 0; height: 3px; width: 100%; border-radius: 999px; accent-color: var(--accent); }
+.shelf-progress { display: block; flex-shrink: 0; height: 2.5px; width: 100%; border-radius: 999px; accent-color: var(--accent, #315d4d); }
 progress.shelf-progress { appearance: none; border: 0; overflow: hidden; background: #dce3d9; }
 progress.shelf-progress::-webkit-progress-bar { background: #dce3d9; border-radius: 999px; }
 progress.shelf-progress::-webkit-progress-value { background: var(--accent, #315d4d); border-radius: 999px; }
 progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d); border-radius: 999px; }
 .book-menu summary {
   position: absolute;
-  right: 0;
-  bottom: 0;
+  right: 4px;
+  bottom: 4px;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 28px;
+  height: 19px;
+  border-radius: 999px;
+  background: rgba(252, 251, 248, .82);
+  color: #315d4d;
+  border: 1px solid rgba(49, 93, 77, .16);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   cursor: pointer;
-  color: var(--btn-ink);
+  font-size: 14px;
+  line-height: 1;
 }
-.book-menu summary svg { width: 32px; height: 26px; padding: 3px; border-radius: 8px; background: var(--paper-surface); }
-.book-menu[open] summary svg, .book-menu summary:hover svg { color: white; background: var(--accent); }
+.book-menu summary::after { content: ''; position: absolute; inset: -6px; clip-path: inset(0 2px 2px 0); }
+.book-menu[open] summary, .book-menu summary:hover { color: #fcfbf8; background: var(--accent); border-color: var(--accent); }
 .book-menu summary:focus-visible, .book-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.book-menu summary:focus-visible { outline-offset: -3px; border-radius: 10px; }
 .book-menu summary::-webkit-details-marker { display: none; }
 .book-menu-items { position: absolute; right: 4px; top: calc(100% - 4px); z-index: 3; display: grid; min-width: max-content; padding: 4px; border: 1px solid #dce1d8; border-radius: 10px; background: #fcfbf8; box-shadow: 0 3px 14px #17302025; }
-.book-menu-items button { min-height: 44px; border: 0; background: transparent; text-align: left; padding: 6px 10px; border-radius: 6px; cursor: pointer; color: inherit; }
+.book-menu-items button { min-height: 36px; border: 0; background: transparent; text-align: left; padding: 5px 10px; border-radius: 6px; cursor: pointer; color: inherit; font-size: 13px; }
 .book-menu-items button:last-child { color: #a33434; }
 .book-menu-items button:is(:hover, :focus-visible) { background: #edf1ec; }
-.search-cover { width: 50px; height: 70px; flex: 0 0 50px; padding: 0; justify-content: center; }
+
+.search-result { display: flex; align-items: flex-start; gap: 12px; padding: 11px 0; border-bottom: 1px solid #e2e4dc; }
+.search-cover { width: 50px; height: 70px; flex: 0 0 50px; padding: 0; justify-content: center; border-radius: 5px; }
 .search-cover :deep(span) { font-size: 12px; text-align: center; }
 .search-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
-.search-copy p { margin: 3px 0; }
-.variant-picker { max-width: 100%; min-height: 44px; font-size: 16px; }
-.search-row { margin: 8px 0 14px; }
-.search-row :deep(.el-input) { flex: 1 1 auto; min-width: 0; width: 100%; max-width: 430px; }
-.search-row :deep(.el-input__wrapper) { border-radius: var(--radius-control); min-height: 44px; }
-.search-row :deep(.el-input__inner) { font-size: 16px; }
-.search-row :deep(.el-button), .search-result :deep(.el-button) { flex-shrink: 0; }
-:deep(.el-alert) { margin-bottom: 16px; }
+.search-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.search-title-row h3 { flex: 1 1 auto; min-width: 0; margin: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
+.discovery-add {
+  flex: 0 0 auto;
+  min-height: 28px;
+  height: auto;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.25;
+  margin: 0;
+  white-space: nowrap;
+}
+.search-copy p { margin: 2px 0; }
+.search-sub { font-size: 12px; line-height: 1.45; }
+.variant-picker { max-width: 100%; min-height: 30px; margin-top: 4px; padding: 2px 8px; border: 1px solid var(--btn-border); border-radius: 8px; color: var(--btn-ink); background: var(--btn-bg); font-size: 12px; }
+:deep(.el-alert) { margin-bottom: 12px; }
+
+.library :deep(.el-tabs__header) { margin-bottom: 8px; }
 .library :deep(.el-tabs__content) { overflow: visible; }
 .library :deep(.el-tabs__nav-wrap::after), .library :deep(.el-tabs__active-bar) { display: none; }
-.library :deep(.el-tabs__nav) { background: #e9e7de; padding: 3px; border-radius: 10px; display: inline-flex; gap: 3px; }
-.library :deep(.el-tabs__item) { height: 32px; border-radius: 8px; font-size: 13px; color: #4c6054; }
+.library :deep(.el-tabs__nav) { background: #e6e4da; padding: 3px; border-radius: 10px; display: inline-flex; gap: 4px; }
+.library :deep(.el-tabs__item) {
+  height: 30px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #3d5246;
+  background: rgba(252, 251, 248, .62);
+  border: 1px solid #d5dbd1;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
 .library :deep(.el-tabs--top .el-tabs__item.is-top:nth-child(2)),
-.library :deep(.el-tabs--top .el-tabs__item.is-top:last-child) { padding: 0 14px; }
-.library :deep(.el-tabs__item.is-active) { background: #fcfbf8; color: #315d4d; font-weight: 600; box-shadow: 0 1px 3px #24382f1a; }
+.library :deep(.el-tabs--top .el-tabs__item.is-top:last-child) { padding: 0 13px; }
+.library :deep(.el-tabs__item.is-active) {
+  background: #fcfbf8;
+  color: #315d4d;
+  border-color: #c3cfc6;
+  font-weight: 600;
+  box-shadow: 0 1px 3px #24382f1a;
+}
 .library :deep(.el-tabs__item:focus-visible) { outline: 2px solid #315d4d; outline-offset: -2px; }
+
+.shelf-organization {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 2px 0 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.shelf-organization label { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.shelf-organization :is(button, select) {
+  min-height: 32px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px solid var(--btn-border);
+  border-radius: var(--radius-control);
+  color: var(--btn-ink);
+  background: var(--btn-bg);
+  box-shadow: var(--btn-shadow);
+  font-size: 12px;
+}
+.shelf-organization :is(button, select):enabled:hover { background: #e8eee6; }
+.shelf-organization button:disabled { opacity: .45; cursor: default; }
+.shelf-organization button:not(:disabled) { cursor: pointer; }
+.shelf-organization .count { display: block; margin: 0 0 0 auto; font-size: 12px; color: var(--ink-muted); }
+.shelf-status { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 8px; font-size: 12px; color: var(--ink-muted); }
+.library :deep(.el-empty__description p) { color: var(--ink-muted); }
+.clear-shelf-filter { min-height: 36px; }
+
 @media (max-width: 650px) {
-  .library { padding-top: 8px; min-height: calc(100dvh - 64px); padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
-  .page-heading { margin-bottom: 10px; }
-  .page-heading > div { flex: 0 1 auto; }
-  .page-heading h1 { font-size: 22px; }
-  .shelf-heading-actions { gap: 6px; margin-left: auto; }
+  .library { padding-top: 8px; min-height: calc(100dvh - 64px); padding-inline: max(14px, env(safe-area-inset-left)) max(14px, env(safe-area-inset-right)); }
+  .page-heading { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+  .page-heading h1 { font-size: 22px; margin-bottom: 2px; }
+  .page-heading > div { min-width: 0; flex: 0 1 auto; }
+  .shelf-heading-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; margin-left: auto; width: auto; margin-top: 4px; }
   .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
-    padding: 6px 8px; font-size: 12px;
+    width: auto; min-height: 32px; margin: 0; padding: 4px 10px; white-space: nowrap;
+    font-size: 12px; border-radius: var(--radius-control); color: var(--btn-ink); background: var(--btn-bg); border: 1px solid var(--btn-border);
   }
-  .library :deep(.el-tabs__header) { margin-bottom: 12px; }
-  .book-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 22px 14px; }
-  .book-card h2 { font-size: 14px; margin-top: 8px; }
-  .book-card .book-author, .book-meta { font-size: 12px; }
+  .library :deep(.el-tabs__header) { margin-bottom: 6px; }
+  .search-row { margin: 4px 0 8px; gap: 6px; }
   .search-row :deep(.el-input) { flex: 1 1 0%; max-width: 100%; }
-  .discovery-search-row { flex-wrap: wrap; gap: 8px; }
-  .discovery-search-row :deep(.el-input) { flex: 1 1 180px; min-width: 0; max-width: 100%; }
-  .discovery-search-row :deep(.el-button) { min-height: 44px; }
-  .search-result { display: grid; grid-template-columns: 50px minmax(0, 1fr); align-items: start; gap: 8px 10px; }
-  .search-cover { grid-column: 1; grid-row: 1; }
-  .search-copy { grid-column: 2; grid-row: 1; }
-  .discovery-add { grid-column: 2; grid-row: 2; justify-self: start; min-height: 44px; max-width: 100%; margin: 0; }
-}
-@media (max-width: 650px) {
-  .book-menu-items { right: 0; min-width: min(100%, 94px); }
-  .book-menu-items button { padding-inline: 6px; }
+  .search-row :deep(.el-input__wrapper) { min-height: 36px; }
+  .search-row :deep(.el-input__inner) { font-size: 16px; }
+  .search-row :deep(.el-button) { min-height: 36px; padding: 4px 12px; font-size: 13px; }
+  .shelf-filter-row { max-width: 100%; }
+  .shelf-filter-submit { min-width: 66px; }
+  .shelf-organization { margin: 2px 0 8px; gap: 6px; }
+  .shelf-organization :is(button, select) { min-height: 32px; padding: 3px 8px; }
+  .book-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 12px; }
+  .book-card { padding: 0; background: transparent; box-shadow: none; border: 0; }
+  .book-open > .book-cover { border-radius: 6px; }
+  .book-open > .book-cover :deep(span) { font-size: 13px; letter-spacing: 1.5px; line-height: 1.35; max-height: 62%; }
+  .book-open > .book-cover :deep(small) { position: absolute; left: 4px; right: 34px; bottom: 8px; font-size: 8px; letter-spacing: 0; line-height: 1; text-align: left; white-space: nowrap; }
+  .book-card h2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3; min-height: 2.6em; font-size: 12px; margin: 5px 0 2px; }
+  .book-card .book-author { font-size: 10.5px; color: #596960; margin-bottom: 1px; }
+  .book-meta { font-size: 10px; margin: auto 0 4px; }
+  .book-menu-items { right: 0; min-width: min(100%, 96px); }
+  .book-menu-items button { min-height: 38px; padding-inline: 8px; }
   .book-card:nth-child(4n + 1) .book-menu-items { left: 0; right: auto; }
+  .discovery-search-row { flex-wrap: nowrap; gap: 6px; }
+  .discovery-search-row :deep(.el-input) { flex: 1 1 0%; min-width: 0; max-width: 100%; }
+  .search-result { gap: 10px; padding: 10px 0; }
+  .search-title-row h3 { font-size: 14px; }
+  .discovery-add { min-height: 28px; padding: 3px 9px; font-size: 12px; }
+  .variant-picker { min-height: 30px; }
 }
-@media (max-width: 499px) {
-  .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 12px; }
+@media (max-width: 374px) {
+  .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 10px; }
   .book-card:nth-child(4n + 1) .book-menu-items { left: auto; right: 0; }
   .book-card:nth-child(3n + 1) .book-menu-items { left: 0; right: auto; }
-}
-@media (max-width: 359px) {
-  .book-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .book-card:nth-child(3n + 1) .book-menu-items { left: auto; right: 0; }
-  .book-card:nth-child(2n + 1) .book-menu-items { left: 0; right: auto; }
+  .shelf-organization label span { display: none; }
 }
 .library.dragging-files { outline: 2px dashed var(--accent, #315d4d); outline-offset: -2px; }
-.import-read { min-height: 44px; }
+.import-read { min-height: 34px; padding: 6px 12px; }
 .shelf-toast {
   position: fixed;
   left: 50%;
@@ -1081,46 +1158,6 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
   .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) {
     transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease-out, color 160ms ease-out, box-shadow 160ms ease-out;
   }
-}
-.shelf-toolbar, .shelf-organization, .shelf-organization label {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-.shelf-toolbar { justify-content: space-between; margin-bottom: 20px; }
-.shelf-filter-row { flex: 1; flex-wrap: nowrap; max-width: 500px; margin: 0; }
-.shelf-filter-row :deep(.el-input) { --el-input-placeholder-color: var(--ink-muted); --el-input-focus-border-color: var(--accent); }
-.shelf-filter-row :deep(.el-input__prefix) { color: var(--ink-muted); }
-.library :deep(.el-empty__description p) { color: var(--ink-muted); }
-.clear-shelf-filter { min-height: 44px; }
-.shelf-organization { flex-wrap: wrap; font-size: 14px; }
-.shelf-organization .count { display: block; margin: 0 10px 0 0; color: var(--ink-muted); }
-.shelf-organization label { gap: 6px; }
-.shelf-organization :is(button,select) {
-  min-height: 44px;
-  padding: 6px 12px;
-  border: 1px solid var(--btn-border);
-  border-radius: var(--radius-control);
-  color: var(--btn-ink);
-  background: var(--btn-bg);
-  cursor: pointer;
-}
-.shelf-organization :is(button,select):enabled:hover { background: #e8eee6; }
-.shelf-organization button:disabled { opacity: .55; cursor: default; }
-.shelf-status { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: -8px 0 16px; color: var(--ink-muted); }
-@media (max-width: 800px) {
-  .shelf-toolbar { flex-direction: column; align-items: stretch; gap: 8px; margin-bottom: 16px; }
-  .shelf-filter-row, .shelf-filter-row :deep(.el-input) { max-width: none; }
-  .shelf-organization { font-size: 13px; gap: 8px; }
-  .shelf-organization .count { margin-right: auto; }
-  .shelf-organization select { font-size: 16px; }
-}
-@media (max-width: 380px) {
-  .shelf-organization label span { display: none; }
-  .shelf-organization :is(button,select) { padding-inline: 7px; }
-  .page-heading h1 { font-size: 20px; }
-  .shelf-heading-actions .file-button, .shelf-heading-actions :deep(.el-button) { padding-inline: 6px; }
 }
 .book-pin-badge,.book-update-badge { position:absolute; top:4px; pointer-events:none; padding:2px 4px; border-radius:5px; font-size:10px; line-height:1.2; color:#fcfbf8; background:#315d4d; font-weight:600; }
 .book-pin-badge { left:4px; }

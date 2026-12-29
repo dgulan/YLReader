@@ -84,14 +84,26 @@ it('OPT red/green: exact decorated title and author outrank contains/prefix and 
 })
 
 it('OPT red/green: complete metadata wins a real result card without altering raw fields or using a shelf cover proxy',async()=>{
-  const fetch=vi.spyOn(api,'search').mockResolvedValue(response(sparse,rich))
-  await mount();submit()
-  await vi.waitFor(()=>expect(cards()).toHaveLength(1))
-  expect(picker().value).toBe(current(rich))
-  expect(cards()[0]?.textContent).toContain('合成最新章节')
-  expect(cards()[0]?.querySelector('.intro')?.textContent).toBe('合成简介')
-  expect(cards()[0]?.querySelector('img')?.getAttribute('src')).toBe(rich.cover_url)
-  expect(fetch).toHaveBeenCalledTimes(1)
+  const RealURL = URL
+  vi.stubGlobal('URL', class extends RealURL {
+    static createObjectURL() { return 'blob:opt-search-cover' }
+    static revokeObjectURL() {}
+  })
+  const coverFetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(new Blob(['img'], { type: 'image/png' }), { headers: { 'Content-Type': 'image/png' } }))
+  vi.stubGlobal('fetch', coverFetch)
+  const search = vi.spyOn(api,'search').mockResolvedValue(response(sparse,rich))
+  try {
+    await mount();submit()
+    await vi.waitFor(()=>expect(cards()).toHaveLength(1))
+    expect(picker().value).toBe(current(rich))
+    expect(cards()[0]?.textContent).toContain('合成最新章节')
+    expect(cards()[0]?.querySelector('.intro')?.textContent).toBe('合成简介')
+    await vi.waitFor(()=>expect(cards()[0]?.querySelector('img')?.getAttribute('src')).toBe('blob:opt-search-cover'))
+    expect(coverFetch.mock.calls[0]?.[0]).toBe('/api/v1/search/cover?source_id=b&url=https%3A%2F%2Ffixture.invalid%2Fcover&book_url=https%3A%2F%2Ffixture.invalid%2Fb')
+    expect(search).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 it('OPT red/green: shelf match normalizes cross-source metadata; same title other author is not falsely in shelf',async()=>{

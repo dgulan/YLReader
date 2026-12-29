@@ -541,6 +541,21 @@ func coverMediaType(body []byte) string {
 	return t
 }
 
+func coverProxyHeaders(origin, base, target string) http.Header {
+	headers := http.Header{
+		"User-Agent": {"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
+		"Accept":     {"image/*"},
+	}
+	for _, candidate := range []string{origin, base, target} {
+		if ValidateSourceURL(candidate) == nil {
+			referer, _ := url.Parse(candidate)
+			headers.Set("Referer", (&url.URL{Scheme: referer.Scheme, Host: referer.Host, Path: "/"}).String())
+			break
+		}
+	}
+	return headers
+}
+
 // FetchCover 以服务端身份代理抓取书籍封面，供同源 <img> 加载以规避第三方图床防盗链。
 // 只读取当前用户自己的书；外链必须通过 URL/私网预检，抓取走 SSRF 安全的 fetcher。
 func (s *BookService) FetchCover(ctx context.Context, userID, bookID uuid.UUID) ([]byte, string, error) {
@@ -561,17 +576,7 @@ func (s *BookService) FetchCover(ctx context.Context, userID, bookID uuid.UUID) 
 	if target == "" || s.ft == nil {
 		return nil, "", repository.ErrNotFound
 	}
-	headers := http.Header{
-		"User-Agent": {"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"},
-		"Accept":     {"image/*"},
-	}
-	for _, candidate := range []string{origin, base, target} {
-		if ValidateSourceURL(candidate) == nil {
-			referer, _ := url.Parse(candidate)
-			headers.Set("Referer", (&url.URL{Scheme: referer.Scheme, Host: referer.Host, Path: "/"}).String())
-			break
-		}
-	}
+	headers := coverProxyHeaders(origin, base, target)
 
 	fetch := func(work context.Context) ([]byte, string, error) {
 		if src != nil {
@@ -600,6 +605,73 @@ func (s *BookService) FetchCover(ctx context.Context, userID, bookID uuid.UUID) 
 			return false
 		}
 		return cs == nil || (cs.Enabled && cs.ID == src.ID && cs.Version == src.Version)
+	}
+	data, ct, e := s.coverCache.get(ctx, key, func(work context.Context) ([]byte, string, error) {
+		data, ct, e := fetch(work)
+		if e != nil {
+			return nil, "", e
+		}
+		if !stillCurrent(work) {
+			return nil, "", repository.ErrNotFound
+		}
+		return data, ct, nil
+	})
+	if e != nil {
+		return nil, "", e
+	}
+	if !stillCurrent(ctx) {
+		return nil, "", repository.ErrNotFound
+	}
+	return data, ct, nil
+}
+
+func resolveSearchCoverTarget(src *repository.BookSource, rawURL, rawBookURL string) (target, origin, base string, ok bool) {
+	if src == nil || !src.Enabled {
+		return "", "", "", false
+	}
+	origin = src.BookSourceURL
+	base = origin
+	if trimmed := strings.TrimSpace(rawBookURL); trimmed != "" && len(trimmed) <= 2048 &&
+		validateHTTPURL(trimmed) == nil && ValidateSourceURL(trimmed) == nil {
+		base = trimmed
+	}
+	u := normalizeCoverURL(rawURL, base)
+	if u == nil || ValidateSourceURL(*u) != nil {
+		return "", "", "", false
+	}
+	return *u, origin, base, true
+}
+
+// FetchSearchCover 为搜索结果页提供受控同源封面预览代理，规避 HTTPS 混合内容拦截与外站防盗链。
+// 仅允许当前用户已启用的书源调用，复用 SSRF 安全 fetcher、安全 Header 与封面缓存，绝不透传源站 Cookie/Authorization。
+func (s *BookService) FetchSearchCover(ctx context.Context, userID, sourceID uuid.UUID, rawURL, rawBookURL string) ([]byte, string, error) {
+	if s.ft == nil || s.pool == nil || s.sources == nil {
+		return nil, "", repository.ErrNotFound
+	}
+	src, err := s.sources.Get(ctx, s.pool, userID, sourceID)
+	if err != nil {
+		return nil, "", err
+	}
+	target, origin, base, ok := resolveSearchCoverTarget(src, rawURL, rawBookURL)
+	if !ok {
+		return nil, "", repository.ErrNotFound
+	}
+	headers := coverProxyHeaders(origin, base, target)
+	fetch := func(work context.Context) ([]byte, string, error) {
+		return s.fetchRemoteCover(sourceFetchContext(work, src), target, headers)
+	}
+	if s.coverCache == nil {
+		work, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return fetch(work)
+	}
+	fields := []string{"search-cover-v1", target, base, origin,
+		headers.Get("Referer"), headers.Get("User-Agent"), headers.Get("Accept"),
+		src.ID.String(), strconv.FormatInt(src.Version, 10), string(src.Header), derefString(src.ConcurrentRate)}
+	key := coverCacheKey(userID, uuid.Nil, fields)
+	stillCurrent := func(work context.Context) bool {
+		cs, e := s.sources.Get(work, s.pool, userID, sourceID)
+		return e == nil && cs.Enabled && cs.Version == src.Version
 	}
 	data, ct, e := s.coverCache.get(ctx, key, func(work context.Context) ([]byte, string, error) {
 		data, ct, e := fetch(work)

@@ -190,4 +190,23 @@ func TestIntegrationCoverFetchProxy(t *testing.T) {
 	if _, _, e = bs.FetchCover(ctx, uuid.New(), b.ID); e == nil || calls != 2 {
 		t.Fatal("cross-user proxy fetch")
 	}
+
+	// Search preview cover proxy: enforces source ownership, enabled status, safe headers and 403 retry.
+	calls = 0
+	got, typ, e = bs.FetchSearchCover(ctx, uid, src, link, origin+"/detail/1")
+	if e != nil || typ != "image/png" || len(got) != len(data) || calls != 2 {
+		t.Fatalf("search cover proxy %v %s %d calls=%d", e, typ, len(got), calls)
+	}
+	if _, _, e = bs.FetchSearchCover(ctx, uuid.New(), src, link, ""); e == nil || calls != 2 {
+		t.Fatal("cross-user search cover fetch")
+	}
+	if _, _, e = bs.FetchSearchCover(ctx, uid, src, "http://127.0.0.1/secret.png", ""); e == nil || calls != 2 {
+		t.Fatal("SSRF search cover fetch")
+	}
+	if _, e := pool.Exec(ctx, "UPDATE book_sources SET enabled=false WHERE id=$1", src); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e = bs.FetchSearchCover(ctx, uid, src, link, ""); e == nil || calls != 2 {
+		t.Fatal("disabled source search cover fetch")
+	}
 }

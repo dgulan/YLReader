@@ -94,3 +94,13 @@ export function sortSearchResults(items: readonly BookGroup[], keyword: string, 
 export function filterMultiSource(items: readonly BookGroup[], onlyMulti: boolean): BookGroup[] {
   return items.filter(item => !onlyMulti || uniqueSourceCount(item) >= 2)
 }
+
+export function pickResultCover(current: Variant, variants: readonly Variant[]): { sourceId?: string; url?: string; base?: string } {
+  const own = current.book.cover_url?.trim()
+  if (own) return { sourceId: current.book.source_id, url: own, base: current.book.book_url }
+  for (const variant of variants) {
+    const candidate = variant.book.cover_url?.trim()
+    if (candidate) return { sourceId: variant.book.source_id, url: candidate, base: variant.book.book_url }
+  }
+  return {}
+}

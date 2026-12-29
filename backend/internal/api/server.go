@@ -198,6 +198,7 @@ func (s *Server) handler(auth *BrowserAuth) http.Handler {
 			},
 		})
 		protected.Get("/api/v1/books/{bookId}/cover", s.BookCover)
+		protected.Get("/api/v1/search/cover", s.SearchCover)
 	})
 	return r
 }

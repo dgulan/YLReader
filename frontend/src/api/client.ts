@@ -274,6 +274,17 @@ export async function requestBookCover(bookId: string, signal: AbortSignal): Pro
   assertSessionGeneration(generation)
   return blob
 }
+export async function requestSearchCover(sourceId: string, url: string, bookUrl: string | undefined, signal: AbortSignal): Promise<Blob> {
+  const generation = getSessionGeneration()
+  const params = new URLSearchParams({ source_id: sourceId, url })
+  if (bookUrl) params.set('book_url', bookUrl)
+  const response = await requestResponse('/search/cover?' + params.toString(), { signal, cache: 'no-store', headers: { Accept: 'image/*' } }, true)
+  if (!response.headers.get('Content-Type')?.startsWith('image/')) throw new Error('Invalid cover response')
+  const blob = await response.blob()
+  signal.throwIfAborted()
+  assertSessionGeneration(generation)
+  return blob
+}
 export function jsonBody(data: unknown): RequestInit { return { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } }
 export function errorText(error: unknown) {
   if (error instanceof RequestDeadlineError) return '网络连接超时，请检查信号后重试'

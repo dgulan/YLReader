@@ -1531,12 +1531,12 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   margin-inline: auto;
   display: flex;
   flex-direction: column;
-  max-block-size: min(70dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(12px, env(safe-area-inset-top))));
+  max-block-size: min(60dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(12px, env(safe-area-inset-top))));
   overflow: hidden;
   border: 1px solid var(--reader-line);
-  border-radius: 16px 16px 0 0;
-  box-shadow: 0 -8px 30px #121c1914;
-  font-size: 14px;
+  border-radius: 12px 12px 0 0;
+  box-shadow: 0 -8px 24px #121c1914;
+  font-size: 13px;
 }
 .reader-settings-head {
   display: flex;
@@ -1544,79 +1544,89 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px max(18px, env(safe-area-inset-right)) 8px max(18px, env(safe-area-inset-left));
+  padding: 6px max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left));
   border-bottom: 1px solid var(--reader-line);
 }
 .reader-settings-head h2 {
   margin: 0;
-  font-size: 17px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 650;
 }
 .reader-settings-scroll {
   min-height: 0;
   overflow: auto;
   overscroll-behavior-y: contain;
-  padding: 16px max(18px, env(safe-area-inset-right)) 20px max(18px, env(safe-area-inset-left));
+  padding: 8px max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left));
 }
 .reader-settings-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px 28px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 8px;
   align-items: start;
 }
 .reader-setting-card {
   min-width: 0;
   display: grid;
-  gap: 10px;
+  gap: 6px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--reader-ink) 5%, var(--reader-bg));
+  padding: 9px 10px;
 }
-.reader-layout-card { grid-column: 2; grid-row: 1 / 3; }
-.reader-setting-card h3 { font-size: 15px; margin: 0; }
+.reader-setting-card h3 { font-size: 12.5px; margin: 0; }
 .reader-setting-group {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 .reader-setting-label {
-  font-size: 14px;
+  color: var(--reader-ink);
+  font-size: 12px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.reader-setting-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.reader-setting-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.reader-quick-card { grid-column: 1 / -1; }
 .reader-quick-card .reader-setting-actions {
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   width: 100%;
 }
-.reader-quick-card .reader-setting-label + .reader-setting-actions { width: auto; }
+.reader-quick-card .reader-setting-label + .reader-setting-actions {
+  width: auto;
+  gap: 3px;
+  padding: 2px;
+  border-radius: var(--radius-control, 10px);
+  background: color-mix(in srgb, var(--reader-ink) 8%, var(--reader-bg));
+}
 .reader-settings :deep(button), .reader-settings :deep(select) {
-  min-height: 38px;
-  min-width: 44px;
-  padding: 6px 10px;
+  min-height: 34px;
+  min-width: 0;
+  padding: 4px 8px;
   border-radius: 8px;
   border: 1px solid var(--reader-line);
-  font-size: 14px;
+  font-size: 12.5px;
   color: var(--reader-ink);
-  background: var(--reader-subtle);
+  background: color-mix(in srgb, var(--reader-ink) 4%, var(--reader-bg));
 }
-.reader-settings :deep(select) { font-size: 16px; min-width: 144px; }
-.reader-settings-head button, .reader-setting-actions button.active {
-  background: var(--reader-ink);
-  color: var(--reader-bg);
-  border-color: transparent;
+.reader-settings :deep(select) { min-height: 36px; font-size: 16px; }
+.reader-settings-head button { min-height: 30px; padding: 4px 12px; border-radius: var(--radius-control, 10px); }
+.reader-quick-card .reader-setting-label + .reader-setting-actions button { min-height: 30px; border-radius: var(--radius-control, 10px); }
+.reader-setting-actions button.active {
+  border-color: var(--reader-ink);
+  color: var(--reader-ink);
   font-weight: 600;
 }
-.reader-settings-head button { padding-inline: 18px; }
 .reader-segments {
   flex-wrap: nowrap;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border-radius: 10px;
-  background: var(--reader-subtle);
+  background: color-mix(in srgb, var(--reader-ink) 9%, var(--reader-bg));
 }
-.reader-segments button:not(.active) { border-color: transparent; background: transparent; }
-.reader-segments button { white-space: nowrap; }
+.reader-segments button { border-color: transparent; background: transparent; min-height: 32px; white-space: nowrap; }
+.reader-segments button.active { background: var(--reader-bg); border-color: var(--reader-ink); font-weight: 600; box-shadow: 0 1px 3px #0002; }
 @media (hover: hover) {
   .reader-setting-card :deep(button:enabled:not(.active):hover) { background: var(--reader-active); }
 }
@@ -1708,18 +1718,10 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
     padding-inline: max(42px, env(safe-area-inset-left)) max(42px, env(safe-area-inset-right));
   }
 }
-@media (max-width: 700px) {
-  .reader-settings-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .reader-layout-card { grid-column: auto; grid-row: auto; }
-  .reader-setting-card + .reader-setting-card { border-top: 1px solid var(--reader-line); padding-top: 16px; }
-  .reader-settings { max-block-size: min(58dvh, calc(100dvh - var(--reader-footer-height, 84px) - 72px - env(safe-area-inset-top))); }
-}
-@media (max-width: 650px), (pointer: coarse) {
-  .reader :is(button, select), .reader-settings :deep(button), .reader-settings :deep(select) { min-height: 44px; }
-  .reader-settings :deep(button) { padding-inline: 8px; }
-  .reader select, .reader input { font-size: 16px; }
-}
 @media (max-width: 650px) {
+  .reader-settings { max-block-size: min(44dvh, calc(100dvh - var(--reader-footer-height, 84px) - 72px - env(safe-area-inset-top))); }
+  .reader :is(button, select):not(.reader-settings *) { min-height: 44px; }
+  .reader select, .reader input { font-size: 16px; }
   .reader-header { gap: 10px; padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
   .reader-book-title { padding-left: 10px; font-size: 13px; }
   .reader-header-actions button { padding-inline: 6px; }
@@ -1734,8 +1736,8 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   .reader-header { gap: 6px; }
   .reader-header-actions { gap: 0; }
   .reader-book-title { padding-left: 6px; }
-  .reader-settings-scroll { padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
-  .reader-settings :deep(button) { padding-inline: 6px; font-size: 13px; }
+  .reader-settings-scroll { padding-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right)); }
+  .reader-settings :deep(button) { padding-inline: 6px; font-size: 12px; }
   .reader .reader-nav-button { padding-inline: 6px; }
 }
 @media (max-height: 450px) and (orientation: landscape) {

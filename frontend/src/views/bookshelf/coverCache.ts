@@ -1,5 +1,5 @@
 import { RequestDeadlineError, withDeadline } from '@/api/deadline'
-import { ApiError, getSession, getSessionGeneration, requestBookCover, sessionEvents } from '@/api/client'
+import { ApiError, getSession, getSessionGeneration, requestBookCover, requestSearchCover, sessionEvents } from '@/api/client'
 
 type Entry = { owner: string; raw: string; base: string; revision?: number; controller: AbortController; refs: number; bytes?: number; url?: string; pending?: Promise<string>; failed?: { until: number; cause: unknown }; queued?: QueueItem }
 const covers = new Map<string, Entry>()
@@ -142,7 +142,7 @@ export function retainBookCover(owner: string, id: string, raw: string, base = '
   }
 }
 
-async function boundedCover(id: string, signal: AbortSignal) {
+async function boundedFetch(signal: AbortSignal, run: (combined: AbortSignal) => Promise<Blob>) {
   return withDeadline(async deadline => {
     const combined = AbortSignal.any([signal, deadline])
     combined.throwIfAborted()
@@ -151,12 +151,20 @@ async function boundedCover(id: string, signal: AbortSignal) {
       abort = () => reject(combined.reason)
       combined.addEventListener('abort', abort, { once: true })
     })
-    try { return await Promise.race([requestBookCover(id, combined), cancelled]) }
+    try { return await Promise.race([run(combined), cancelled]) }
     finally { combined.removeEventListener('abort', abort) }
   }, 12_000)
 }
 
-export function loadBookCover(owner: string, id: string, raw: string, base = '', foreground = false, revision?: number): Promise<string> {
+function loadCoverEntry(
+  owner: string,
+  id: string,
+  raw: string,
+  base: string,
+  foreground: boolean,
+  revision: number | undefined,
+  run: (signal: AbortSignal) => Promise<Blob>,
+): Promise<string> {
   if (getSession()?.user.id !== owner) return Promise.reject(new Error('Cover owner changed'))
   const slot = key(owner, id), entry = coverEntry(owner, id, raw, base, revision)
   if (entry.url) { touch(slot, entry); return Promise.resolve(entry.url) }
@@ -170,7 +178,7 @@ export function loadBookCover(owner: string, id: string, raw: string, base = '',
   entry.pending = schedule(entry, foreground, signal, async () => {
     signal.throwIfAborted()
     if (getSession()?.user.id !== owner) throw new Error('Cover owner changed')
-    const blob = await boundedCover(id, signal)
+    const blob = await boundedFetch(signal, run)
     signal.throwIfAborted()
     if (getSession()?.user.id !== owner || covers.get(slot) !== entry) throw new Error('Cover owner changed')
     entry.url = URL.createObjectURL(blob)
@@ -191,4 +199,29 @@ export function loadBookCover(owner: string, id: string, raw: string, base = '',
     throw error
   })
   return entry.pending
+}
+
+export function loadBookCover(owner: string, id: string, raw: string, base = '', foreground = false, revision?: number): Promise<string> {
+  return loadCoverEntry(owner, id, raw, base, foreground, revision, signal => requestBookCover(id, signal))
+}
+
+function searchSlotId(sourceId: string, raw: string, base: string) {
+  return 'search:' + JSON.stringify([sourceId, raw, base])
+}
+
+export function cachedSearchCover(owner: string, sourceId: string, raw: string, base = ''): string | undefined {
+  return cachedBookCover(owner, searchSlotId(sourceId, raw, base), raw, base)
+}
+
+export function retainSearchCover(owner: string, sourceId: string, raw: string, base = ''): () => void {
+  return retainBookCover(owner, searchSlotId(sourceId, raw, base), raw, base)
+}
+
+export function prioritizeSearchCover(owner: string, sourceId: string, raw: string, base = '') {
+  prioritizeBookCover(owner, searchSlotId(sourceId, raw, base), raw, base)
+}
+
+export function loadSearchCover(owner: string, sourceId: string, raw: string, base = '', foreground = false): Promise<string> {
+  return loadCoverEntry(owner, searchSlotId(sourceId, raw, base), raw, base, foreground, undefined,
+    signal => requestSearchCover(sourceId, raw, base || undefined, signal))
 }
