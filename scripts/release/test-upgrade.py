@@ -333,6 +333,34 @@ class UpgradeTest(unittest.TestCase):
         self.assertFalse(list(self.cfgdir.glob("*.bak")))
         self.assertFalse((self.cfgdir/".upgrade-state.json").exists())
 
+    def test_audit_s4_same_digest_rebuild_interrupt_and_resume(self):
+        self.values.update({KEY[r]:v for r,v in NEW.items()})
+        self.write(self.cfg,self.values);self.initial=self.cfg.read_bytes()
+        self.actual=NEW.copy();self.ready=set(NEW)
+        self.fail_app=True
+        with self.assertRaises(u.SetupError): self.execute()
+        state=self.cfgdir/".upgrade-state.json"
+        self.assertTrue(state.is_file())
+        self.assertEqual(json.loads(state.read_text())["phase"],"rebuild")
+        self.assertFalse(list(self.cfgdir.glob("*.bak")))
+        # Simulate App removed mid-recreate, then resume cleanly.
+        self.missing="app"
+        self.fail_app=False
+        out=self.execute()
+        self.assertIn("升级完成",out)
+        self.assertFalse(state.exists())
+
+    def test_audit_s4_project_lock_contention(self):
+        import os as _os
+        lock_dir=self.base/"locks"
+        with patch.dict(_os.environ,{"YLREADER_LOCK_DIR":str(lock_dir)}):
+            pfd=u.open_project_lock("fixture")
+            try:
+                with self.assertRaises(BlockingIOError):
+                    self.execute()
+            finally:
+                _os.close(pfd)
+
     def test_audit_dual_tls_failure_before_change(self):
         self.values.update({"YLREADER_V2_ACCESS_MODE":"dual","YLREADER_V2_PUBLIC_TLS_DIR":"/tmp/synthetic-public-tls",
                             "YLREADER_V2_PUBLIC_ORIGIN":"https://192.0.0.9:24443","YLREADER_V2_PUBLIC_HOST_PORT":"19443",

@@ -202,7 +202,7 @@ func v2EmptyDatabase(ctx context.Context, tx pgx.Tx) error {
 }
 
 func v2MarkPending(ctx context.Context, c *pgx.Conn, root *os.Root, p *v2Payload, identity string) (map[string]string, error) {
-	tx, e := v2Begin(ctx, c)
+	tx, e := v2BeginRestore(ctx, c)
 	if e != nil {
 		return nil, e
 	}
@@ -323,7 +323,7 @@ func V2Restore(ctx context.Context, o V2Options) (V2Report, error) {
 	if e != nil {
 		return pending("object staging")
 	}
-	tx, e := v2Begin(ctx, c)
+	tx, e := v2BeginRestore(ctx, c)
 	if e != nil {
 		return pending("database start")
 	}
@@ -331,6 +331,9 @@ func V2Restore(ctx context.Context, o V2Options) (V2Report, error) {
 	var trusted bool
 	if tx.QueryRow(ctx, `SELECT restore_pending FROM public.product_database_identity WHERE singleton AND instance_id=$1 FOR UPDATE`, id.InstanceID).Scan(&trusted) != nil || !trusted {
 		return pending("identity recheck")
+	}
+	if e = v2EmptyDatabase(ctx, tx); e != nil {
+		return pending("target was no longer empty")
 	}
 	if e = v2ApplyTables(ctx, c, tx, p, cols); e != nil {
 		return pending(e.Error())

@@ -967,6 +967,77 @@ d(){
                     for bad in ("c stop","d container start","c down"):
                         self.assertNotIn(bad,trace)
 
+    def test_audit_s4_mutating_refused_with_pending_upgrade_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = root / "cfg"
+            cfg_dir.mkdir(mode=0o700)
+            cfg = cfg_dir / ".env"
+            cfg.write_text("YLREADER_V2_ACCESS_MODE=lan-only\n")
+            (cfg_dir / ".upgrade-state.json").write_text('{"phase":"prepared"}')
+            shutil.copyfile(ROOT / "maintain.sh", root / "maintain.sh")
+            (root / "compose-chain.sh").write_text(
+                'chain_init(){ project=$1; labels=("$PWD/compose.yaml"); }\n'
+                'c(){ echo "UNEXPECTED" >&2; return 99; }\n'
+                'd(){ echo "UNEXPECTED" >&2; return 99; }\n'
+            )
+            (root / "SHA256SUMS").write_text("".join(
+                f"{hashlib.sha256((root / name).read_bytes()).hexdigest()}  {name}\n"
+                for name in ("maintain.sh", "compose-chain.sh")))
+            proc = subprocess.run(
+                ["/bin/bash", str(root / "maintain.sh"), "synthetic-project", str(cfg), "stop-app"],
+                cwd=root, env={"PATH": "/usr/bin:/bin", "HOME": str(root), "LC_ALL": "C"},
+                text=True, capture_output=True, timeout=10,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("Pending upgrade state exists", proc.stderr)
+            self.assertNotIn("UNEXPECTED", proc.stderr)
+
+    def test_audit_s4_partial_install_allows_readonly_diagnose_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = root / "cfg"
+            cfg_dir.mkdir(mode=0o700)
+            cfg = cfg_dir / ".env"
+            cfg.write_text("YLREADER_V2_ACCESS_MODE=lan-only\n")
+            shutil.copyfile(ROOT / "maintain.sh", root / "maintain.sh")
+            (root / "compose-chain.sh").write_text('''chain_init(){ project=$1; labels=("$PWD/compose.yaml"); }
+c(){
+  case "$*" in
+    'ps --all --quiet app') : ;;
+    'ps --all --format table {{.Service}}\\t{{.State}}\\t{{.Health}}\\t{{.ExitCode}}') printf 'SERVICE STATE HEALTH EXIT\\npg running healthy 0\\n';;
+    *) echo "UNEXPECTED COMPOSE: $*" >&2; return 99;;
+  esac
+}
+d(){
+  case "$*" in
+    'container ls -a --quiet --filter label=com.docker.compose.project=synthetic-project') printf 'cccccccccccc\\n';;
+    'container inspect --format {{index .Config.Labels "com.docker.compose.project.config_files"}} cccccccccccc') printf '%s\\n' "$PWD/compose.yaml";;
+    'container inspect --format Service='*) printf 'Service=pg Status=running Health=healthy RestartCount=0 OOMKilled=false ExitCode=0\\n';;
+    'volume ls --format {{.Name}} --filter label=com.docker.compose.project=synthetic-project') printf 'synthetic-project_pg\\n';;
+    *) echo "UNEXPECTED DOCKER: $*" >&2; return 99;;
+  esac
+}
+''')
+            (root / "SHA256SUMS").write_text("".join(
+                f"{hashlib.sha256((root / name).read_bytes()).hexdigest()}  {name}\n"
+                for name in ("maintain.sh", "compose-chain.sh")))
+            diag = subprocess.run(
+                ["/bin/bash", str(root / "maintain.sh"), "synthetic-project", str(cfg), "diagnose"],
+                cwd=root, env={"PATH": "/usr/bin:/bin", "HOME": str(root), "LC_ALL": "C"},
+                text=True, capture_output=True, timeout=10,
+            )
+            self.assertEqual(diag.returncode, 0, diag.stdout + diag.stderr)
+            self.assertIn("Partial install detected", diag.stderr)
+            self.assertIn("Service=pg Status=running Health=healthy", diag.stdout)
+            stop = subprocess.run(
+                ["/bin/bash", str(root / "maintain.sh"), "synthetic-project", str(cfg), "stop-app"],
+                cwd=root, env={"PATH": "/usr/bin:/bin", "HOME": str(root), "LC_ALL": "C"},
+                text=True, capture_output=True, timeout=10,
+            )
+            self.assertNotEqual(stop.returncode, 0)
+            self.assertIn("Cannot uniquely identify existing App", stop.stderr)
+
 
 class PayloadLockTest(unittest.TestCase):
     def test_payload_lock_all_19_source_bytes_and_git_modes(self):

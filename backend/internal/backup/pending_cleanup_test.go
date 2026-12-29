@@ -40,7 +40,8 @@ func TestPendingStorageCleanupBlocksBackupWithClearError(t *testing.T) {
 	if err := validateNoPendingStorageCleanups(t.Context(), stubCleanupCheckTx{row: stubCountRow{count: 2}}); !errors.Is(err, ErrPendingStorageCleanup) {
 		t.Fatalf("expected ErrPendingStorageCleanup when pending > 0, got %v", err)
 	}
-	if err := validateNoPendingStorageCleanups(t.Context(), stubCleanupCheckTx{row: stubCountRow{err: errors.New("query failed")}}); !errors.Is(err, ErrPendingStorageCleanup) {
-		t.Fatalf("expected ErrPendingStorageCleanup on query failure, got %v", err)
+	queryErr := errors.New("query failed")
+	if err := validateNoPendingStorageCleanups(t.Context(), stubCleanupCheckTx{row: stubCountRow{err: queryErr}}); !errors.Is(err, queryErr) || errors.Is(err, ErrPendingStorageCleanup) {
+		t.Fatalf("expected raw query error on query failure, got %v", err)
 	}
 }
