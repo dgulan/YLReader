@@ -209,12 +209,10 @@ def host_inputs(docker,env):
  check(r.returncode==0,'local Docker network inventory unavailable')
  ids=r.stdout.split()
  ip_bin=find_ip_bin()
- addr_j=subprocess.run([ip_bin,'-j','-4','-details','address','show'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
- route_j=subprocess.run([ip_bin,'-j','-4','route','show','table','all'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
- if addr_j.returncode==0 and route_j.returncode==0:
-  links=json.loads(addr_j.stdout)
-  routes=json.loads(route_j.stdout)
- else:
+ try:
+  links=json_cmd([ip_bin,'-j','-4','-details','address','show'],env)
+  routes=json_cmd([ip_bin,'-j','-4','route','show','table','all'],env)
+ except (SystemExit,ValueError):
   link_t=subprocess.run([ip_bin,'-o','-d','link','show'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)
   if link_t.returncode!=0:
    link_t=subprocess.run([ip_bin,'-o','link','show'],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=20)

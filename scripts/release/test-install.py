@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 
-ZIP = "YLReader-v2.0.0-rc.15-linux-amd64-install.zip"
+ZIP = "YLReader-v2.0.0-linux-amd64-install.zip"
 DIGEST = None  # independently supplied candidate identity, not derived from the output under test
 REFS = {"IMAGE-IDENTITIES.json", "RELEASE-NOTES.md", "SHA256SUMS", "ylreader-install.py", ZIP}
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -52,7 +52,7 @@ class LauncherContract(unittest.TestCase):
         self.sides={"ylreader-install.py":script.read_bytes(),"IMAGE-IDENTITIES.json":b"fixture", "RELEASE-NOTES.md":b"notes"}
         for n,b in self.sides.items(): (self.download/n).write_bytes(b)
         self.files=self.sides|{"setup.py":b"synthetic setup", "upgrade.py":b"synthetic upgrade", "install-fresh.sh":b"script","maintain.sh":b"maintenance"}
-        self.files.update({f"fixture-{n}.txt":b"synthetic" for n in range(13)})
+        self.files.update({f"fixture-{n}.txt":b"synthetic" for n in range(16)})
         self.archive=self.download/ZIP
         self.args=SimpleNamespace(directory=self.download,archive=None,install_dir=self.target,
                                   project_name=PROJECT, config_dir=self.base/"config",mode="quick",upgrade=False)
