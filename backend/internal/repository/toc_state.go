@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type TOCReferences struct {
@@ -17,6 +18,7 @@ type TOCReferences struct {
 type BookmarkTOCMove struct {
 	ID               uuid.UUID
 	From, To, Offset int32
+	NewTitle         *string
 }
 
 // LockForTOC keeps the selected mapping stable through directory publication.
@@ -125,9 +127,24 @@ func (r *ChapterRepository) MoveTOCBookmarks(ctx context.Context, tx pgx.Tx, use
 	}
 	for _, m := range moves {
 		if m.From == m.To {
+			if m.NewTitle != nil {
+				tag, e := tx.Exec(ctx, `UPDATE bookmarks SET chapter_title=$4 WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, m.ID, *m.NewTitle)
+				if e != nil {
+					return e
+				}
+				if tag.RowsAffected() != 1 {
+					return fmt.Errorf("bookmark disappeared during TOC relabel")
+				}
+			}
 			continue
 		}
-		tag, e := tx.Exec(ctx, `UPDATE bookmarks SET chapter_index=$4 WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, m.ID, m.To)
+		var tag pgconn.CommandTag
+		var e error
+		if m.NewTitle != nil {
+			tag, e = tx.Exec(ctx, `UPDATE bookmarks SET chapter_index=$4, chapter_title=$5 WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, m.ID, m.To, *m.NewTitle)
+		} else {
+			tag, e = tx.Exec(ctx, `UPDATE bookmarks SET chapter_index=$4 WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, m.ID, m.To)
+		}
 		if e != nil {
 			return e
 		}

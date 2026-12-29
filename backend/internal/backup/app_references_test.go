@@ -17,6 +17,10 @@ func TestAppRestoreOnlineURL(t *testing.T) {
 		{"relative", "/chapter", false},
 		{"local_reference", "local:book:0", false},
 		{"bad_escape", "https://synthetic.test/%", false},
+		{"valid_port", "https://synthetic.test:8443/book", true},
+		{"port_zero", "https://synthetic.test:0/book", false},
+		{"port_overflow", "https://synthetic.test:65536/book", false},
+		{"empty_port", "https://synthetic.test:/book", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := appRestoreOnlineURL(tc.raw); got != tc.want {

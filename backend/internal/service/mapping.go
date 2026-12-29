@@ -159,12 +159,18 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 	// TOC word_count may be estimated; only the displayed body is authoritative.
 	offset := int32(0)
 	res := &SwitchSourceResult{BookID: bookID, SourceID: sourceID, Strategy: strategy, Confidence: confidence, ChapterIndex: *ch.ChapterIndex, ChapterRatio: prog.ChapterRatio, CharOffset: offset, ChapterTitle: ch.Title, TotalChapters: total, DryRun: dryRun}
-	if !dryRun {
-		if book.ActiveSourceID == nil || *book.ActiveSourceID != sourceID {
+	if book.ActiveSourceID == nil || *book.ActiveSourceID != sourceID {
+		if dryRun {
+			if _, err := s.planBookmarkRelocations(ctx, tx, userID, book, sourceID, false); err != nil {
+				return nil, err
+			}
+		} else {
 			if err := s.relocateBookmarks(ctx, tx, userID, book, sourceID); err != nil {
 				return nil, err
 			}
 		}
+	}
+	if !dryRun {
 		if err := s.books.UpdateActiveSource(ctx, tx, userID, bookID, sourceID, target); err != nil {
 			return nil, err
 		}
@@ -220,16 +226,18 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 	return res, nil
 }
 
-// relocateBookmarks computes every destination before writing, preserving IDs,
-// offsets, notes and creation times. The book lock serializes creates; lock
-// existing bookmark rows too, so concurrent deletes cannot be resurrected.
-func (s *MappingService) relocateBookmarks(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID) error {
-	if _, err := tx.Exec(ctx, `SELECT id FROM bookmarks WHERE user_id=$1 AND book_id=$2 FOR UPDATE`, uid, book.ID); err != nil {
-		return err
+// planBookmarkRelocations computes every bookmark destination and rejects any
+// (chapter_index, char_offset) collision so source switching never silently
+// drops bookmarks or notes.
+func (s *MappingService) planBookmarkRelocations(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID, lock bool) ([]*repository.Bookmark, error) {
+	if lock {
+		if _, err := tx.Exec(ctx, `SELECT id FROM bookmarks WHERE user_id=$1 AND book_id=$2 FOR UPDATE`, uid, book.ID); err != nil {
+			return nil, err
+		}
 	}
 	marks, err := repository.NewBookmarkRepository().ListByBook(ctx, tx, uid, book.ID)
 	if err != nil || len(marks) == 0 {
-		return err
+		return nil, err
 	}
 	type key struct{ index, offset int32 }
 	seen := map[key]bool{}
@@ -238,15 +246,26 @@ func (s *MappingService) relocateBookmarks(ctx context.Context, tx pgx.Tx, uid u
 		p := &repository.ReadingProgress{ChapterIndex: m.ChapterIndex, ChapterTitle: m.ChapterTitle}
 		ch, _, _, _, err := relocateChapter(ctx, tx, uid, book, source, p)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		k := key{*ch.ChapterIndex, m.CharOffset}
 		if seen[k] {
-			continue
+			return nil, fmt.Errorf("%w: bookmark relocation collision at chapter %d offset %d", ErrRelocationFailed, k.index, k.offset)
 		}
 		seen[k] = true
 		m.ChapterIndex, m.ChapterTitle = k.index, ch.Title
 		keep = append(keep, m)
+	}
+	return keep, nil
+}
+
+// relocateBookmarks computes every destination before writing, preserving IDs,
+// offsets, notes and creation times. The book lock serializes creates; lock
+// existing bookmark rows too, so concurrent deletes cannot be resurrected.
+func (s *MappingService) relocateBookmarks(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID) error {
+	keep, err := s.planBookmarkRelocations(ctx, tx, uid, book, source, true)
+	if err != nil || len(keep) == 0 {
+		return err
 	}
 	// Remove original key positions before reinserting retained rows to avoid
 	// transient uniqueness conflicts when two bookmarks exchange chapter keys.

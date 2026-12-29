@@ -307,13 +307,19 @@ func (wp *WorkerPool) executeNext(ctx context.Context) bool {
 		x.reportRunning(svc)
 	}
 	if determined && !x.entered.Load() {
-		result := writeJobTerminal(callCtx, wp.jobs, wp.pool, x, func(writeCtx context.Context, q repository.Querier) error {
-			return wp.jobs.MarkFailed(writeCtx, q, job.ID, "internal_error", "executor stopped before applying work", x.claim)
-		})
-		if result == nil && svc != nil {
-			svc.recordMetric(job.Type, "failed")
+		if isLocalBookCleanupJob(job) {
+			err = writeJobTerminal(callCtx, wp.jobs, wp.pool, x, func(writeCtx context.Context, q repository.Querier) error {
+				return wp.jobs.RequeueCleanup(writeCtx, q, job.ID, "storage_cleanup_pending", "executor stopped before applying local book cleanup", 5*time.Second, x.claim)
+			})
+		} else {
+			result := writeJobTerminal(callCtx, wp.jobs, wp.pool, x, func(writeCtx context.Context, q repository.Querier) error {
+				return wp.jobs.MarkFailed(writeCtx, q, job.ID, "internal_error", "executor stopped before applying work", x.claim)
+			})
+			if result == nil && svc != nil {
+				svc.recordMetric(job.Type, "failed")
+			}
+			err = result
 		}
-		err = result
 	}
 	if err != nil {
 		wp.log.Warn("job execution did not confirm completion", "job_id", job.ID)
