@@ -1,4 +1,4 @@
-import { createApp, defineComponent, h, nextTick, type App } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, type App } from 'vue'
 import { createPinia, disposePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -6,8 +6,12 @@ import AppShell from './App.vue'
 import { setSession, startSessionLifecycle, sessionSnapshot } from '@/api/client'
 import { useUser } from '@/stores/user'
 
+const mockReaderConfig = reactive({
+  theme: 'day',
+  initialize: vi.fn().mockResolvedValue(undefined),
+})
 vi.mock('@/stores/readerConfig', () => ({
-  useReaderConfig: () => ({ initialize: vi.fn().mockResolvedValue(undefined) }),
+  useReaderConfig: () => mockReaderConfig,
 }))
 
 const key = 'ylreader:logout-notice-seen'
@@ -79,6 +83,7 @@ async function tick(ms: number) { await vi.advanceTimersByTimeAsync(ms); await n
 beforeEach(() => {
   vi.useFakeTimers()
   timers = spyTimers()
+  mockReaderConfig.theme = 'day'
   sessionStorage.removeItem(key)
   setSession(null)
 })
@@ -237,4 +242,37 @@ it('directly replacing a confirmed reader owner discards the old route before mo
   expect(router.currentRoute.value.path).toBe('/bookshelf')
   expect(host?.textContent).not.toContain('owner-a')
   expect(host?.textContent).toContain('owner-b')
+})
+
+it('syncs document theme-color and root/body background across day, scroll, night and shell routes', async () => {
+  login('owner-a')
+  const router = await mount('/read')
+  expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe('#fbfbf7')
+  expect(document.documentElement.style.backgroundColor).toBe('rgb(251, 251, 247)')
+  expect(document.body.style.backgroundColor).toBe('rgb(251, 251, 247)')
+  expect(document.documentElement.style.colorScheme).toBe('light')
+
+  const dayMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  mockReaderConfig.theme = 'scroll'
+  await nextTick()
+  const scrollMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+  expect(scrollMeta).not.toBe(dayMeta)
+  expect(scrollMeta?.content).toBe('#EAE4DA')
+  expect(document.documentElement.style.backgroundColor).toBe('rgb(234, 228, 218)')
+  expect(document.body.style.backgroundColor).toBe('rgb(234, 228, 218)')
+  expect(document.documentElement.style.colorScheme).toBe('light')
+
+  mockReaderConfig.theme = 'night'
+  await nextTick()
+  expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe('#1d2422')
+  expect(document.documentElement.style.backgroundColor).toBe('rgb(29, 36, 34)')
+  expect(document.body.style.backgroundColor).toBe('rgb(29, 36, 34)')
+  expect(document.documentElement.style.colorScheme).toBe('dark')
+
+  await router.push('/bookshelf')
+  await nextTick()
+  expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe('#fcfbf8')
+  expect(document.documentElement.style.backgroundColor).toBe('')
+  expect(document.body.style.backgroundColor).toBe('')
+  expect(document.documentElement.style.colorScheme).toBe('')
 })
