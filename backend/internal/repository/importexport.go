@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +81,11 @@ func (r *ImportExportRepository) Import(ctx context.Context, q Querier, userID u
 		if !ok {
 			return nil, errors.New("source import preview requires a transaction")
 		}
+		// Serialize per-user dry-run previews so concurrent A->B / B->A
+		// savepoint updates cannot deadlock on reverse-ordered row locks.
+		if _, err := preview.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, sourceImportPreviewLockKey(userID)); err != nil {
+			return nil, fmt.Errorf("lock source import preview: %w", err)
+		}
 	}
 
 	for i, raw := range sources {
@@ -143,6 +150,11 @@ func (r *ImportExportRepository) Import(ctx context.Context, q Querier, userID u
 		return nil, ctx.Err()
 	}
 	return rep, nil
+}
+
+func sourceImportPreviewLockKey(userID uuid.UUID) int64 {
+	sum := sha256.Sum256([]byte("source-import-preview:" + userID.String()))
+	return int64(binary.BigEndian.Uint64(sum[:8]))
 }
 
 // Use the same public messages as the normal API error classification without

@@ -247,7 +247,9 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				b.rejectAuth(w, r, err)
 				return
 			}
-			clearBrowserCookie(w)
+			// The session is already revoked in PostgreSQL; avoid unconditionally
+			// clearing the shared cookie name in case another tab concurrently logged
+			// in with a newer session.
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -287,7 +289,6 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				b.rejectAuth(w, r, err)
 				return
 			}
-			clearBrowserCookie(w)
 			w.WriteHeader(http.StatusNoContent)
 		case strings.HasPrefix(path, browserAuthPrefix+"sessions/") && r.Method == http.MethodDelete:
 			id, e := uuid.Parse(strings.TrimPrefix(path, browserAuthPrefix+"sessions/"))
@@ -298,9 +299,6 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 			if e = b.sessions.Revoke(r.Context(), principal, id); e != nil {
 				b.rejectAuth(w, r, e)
 				return
-			}
-			if id == principal.DeviceSessionID {
-				clearBrowserCookie(w)
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case path == browserAuthPrefix+"password" || path == browserAuthPrefix+"username" || path == browserAuthPrefix+"credentials" || path == browserAuthPrefix+"users" || strings.HasPrefix(path, browserAuthPrefix+"users/"):

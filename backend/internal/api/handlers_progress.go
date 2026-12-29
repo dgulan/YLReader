@@ -27,7 +27,10 @@ func (s *Server) GetProgress(w http.ResponseWriter, r *http.Request, bookId Book
 func (s *Server) UpdateProgress(w http.ResponseWriter, r *http.Request, bookId BookId, params UpdateProgressParams) {
 	uid := userIDFrom(r.Context())
 	var req ProgressUpdate
-	if err := decodeJSON(w, r, &req, "chapter_index"); err != nil || req.ChapterIndex < 0 || req.ChapterIndex > math.MaxInt32 || (req.CharOffset != nil && (*req.CharOffset < 0 || *req.CharOffset > math.MaxInt32)) || (req.ChapterRatio != nil && (*req.ChapterRatio < 0 || *req.ChapterRatio > 1)) {
+	if err := decodeJSON(w, r, &req, "chapter_index"); err != nil || req.ChapterIndex < 0 || req.ChapterIndex > math.MaxInt32 || (req.CharOffset != nil && (*req.CharOffset < 0 || *req.CharOffset > math.MaxInt32)) || (req.ChapterRatio != nil && (*req.ChapterRatio < 0 || *req.ChapterRatio > 1)) ||
+		(req.ChapterTitle != nil && strings.IndexByte(*req.ChapterTitle, 0) >= 0) ||
+		(req.NormalizedTitle != nil && strings.IndexByte(*req.NormalizedTitle, 0) >= 0) ||
+		(req.DeviceId != nil && strings.IndexByte(*req.DeviceId, 0) >= 0) {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
