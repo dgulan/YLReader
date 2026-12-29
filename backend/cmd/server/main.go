@@ -380,7 +380,7 @@ func runVariant(v2 bool) error {
 		wp.Shutdown(shutdownTimeout)
 	}()
 
-	bookSvc := service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb).WithImportedCovers(v2)
+	bookSvc := service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb).WithImportedCovers(v2).WithJobNotifier(wp.Notify)
 	if v2 && os.Getenv("YLREADER_V2_COVER_CACHE") == "1" {
 		defer bookSvc.WithCoverCache(shutdownCtx, "/cover-cache", storageDir)()
 	}

@@ -536,7 +536,7 @@ export interface paths {
         put?: never;
         /**
          * 换源（三级重定位）
-         * @description 按精确标题、模糊标题、比例依次重定位；dry_run 仅预览，不更新活跃源和进度。
+         * @description 按精确标题、模糊标题、比例依次重定位；dry_run 仅预览，不更新活跃源和进度；提交时可传 expected_progress_version，锁内版本不符返回 409 progress_conflict。
          */
         post: operations["switchSource"];
         delete?: never;
@@ -1369,6 +1369,7 @@ export interface components {
             book_url?: string;
             /** @default false */
             dry_run: boolean;
+            expected_progress_version?: number;
         };
         SwitchSourceResult: {
             /** Format: uuid */

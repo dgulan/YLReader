@@ -1,5 +1,5 @@
 import type { Model } from '@/api/client'
-import { readingCacheValidity } from '@/db/chapters'
+import { contentRulesVersion, readingCacheValidity } from '@/db/chapters'
 import type { CachedBook, LocalPosition } from '@/db/chapters'
 import { canReadOffline, isOnlineSourceDomainError } from './offline'
 
@@ -8,9 +8,10 @@ export interface BootstrapIO {
   onBookLoaded?: (book: Model<'Book'>) => void
   fetchChapters: (bookId: string, signal: AbortSignal) => Promise<Model<'ChapterList'>>
   fetchProgress: (bookId: string, signal: AbortSignal) => Promise<Model<'Progress'>>
+  fetchReplaceRules?: (signal: AbortSignal) => Promise<Model<'ReplaceRule'>[]>
   readCachedBook: (owner: string, bookId: string) => Promise<CachedBook | undefined>
   writeCachedBook: (entry: CachedBook) => Promise<unknown>
-  chapterContext: (book: Model<'Book'>) => string
+  chapterContext: (book: Model<'Book'>, rulesVersion?: string) => string
   bookKey: (owner: string, bookId: string) => string
 }
 
@@ -26,6 +27,7 @@ export interface BootstrapResult {
   toc: Model<'ChapterList'>
   progress: Model<'Progress'>
   offline: boolean
+  rulesVersion?: string
 }
 
 /** Resolve book metadata, directory and progress without letting a recoverable TOC failure discard cached reading state. */
@@ -35,6 +37,14 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
   check()
 
   const bookRequest = io.fetchBook(bookId, signal)
+  const rulesRequest = io.fetchReplaceRules
+    ? io.fetchReplaceRules(signal).then(
+      rules => Array.isArray(rules)
+        ? { ok: true as const, version: contentRulesVersion(rules) }
+        : { ok: false as const, version: undefined },
+      () => ({ ok: false as const, version: undefined }),
+    )
+    : Promise.resolve({ ok: false as const, version: undefined })
   const readingRequests = Promise.allSettled([
     io.fetchChapters(bookId, signal),
     io.fetchProgress(bookId, signal),
@@ -65,11 +75,12 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
       toc: cached.toc,
       progress: local.base,
       offline: true,
+      rulesVersion: cached.rulesVersion,
     }
   }
 
   io.onBookLoaded?.(liveBook)
-  const [tocResult, progressResult] = await readingRequests
+  const [[tocResult, progressResult], rulesOutcome] = await Promise.all([readingRequests, rulesRequest])
   check()
 
   if (progressResult.status === 'rejected' && !canReadOffline(progressResult.reason)) {
@@ -92,6 +103,12 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
     offline = true
   }
 
+  const priorCached = !io.fetchReplaceRules || rulesOutcome.ok
+    ? undefined
+    : await Promise.resolve(io.readCachedBook(owner, bookId)).catch(() => undefined)
+  check()
+  const rulesVersion = rulesOutcome.ok ? rulesOutcome.version : priorCached?.rulesVersion
+
   let toc: Model<'ChapterList'>
   if (tocResult.status === 'fulfilled') {
     toc = tocResult.value
@@ -104,10 +121,11 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
       owner,
       book: liveBook,
       toc,
+      ...(rulesVersion ? { rulesVersion } : {}),
     }).catch(() => undefined)
     check()
   } else {
-    const cached = await io.readCachedBook(owner, bookId).catch(() => undefined)
+    const cached = priorCached ?? await io.readCachedBook(owner, bookId).catch(() => undefined)
     check()
     if (cached) {
       if (io.chapterContext(liveBook) !== io.chapterContext(cached.book)) {
@@ -136,5 +154,6 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
     toc,
     progress,
     offline,
+    rulesVersion,
   }
 }

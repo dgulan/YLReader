@@ -982,9 +982,10 @@ type SourceUpdate struct {
 // SwitchSourceRequest defines model for SwitchSourceRequest.
 type SwitchSourceRequest struct {
 	// BookUrl 缺省时用该源已有映射的 book_url
-	BookUrl  *string            `json:"book_url,omitempty"`
-	DryRun   *bool              `json:"dry_run,omitempty"`
-	SourceId openapi_types.UUID `json:"source_id"`
+	BookUrl                 *string            `json:"book_url,omitempty"`
+	DryRun                  *bool              `json:"dry_run,omitempty"`
+	ExpectedProgressVersion *int               `json:"expected_progress_version,omitempty"`
+	SourceId                openapi_types.UUID `json:"source_id"`
 }
 
 // SwitchSourceResult defines model for SwitchSourceResult.

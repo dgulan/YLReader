@@ -59,9 +59,14 @@ func (r *JobRepository) Create(ctx context.Context, q Querier, userID uuid.UUID,
 		RETURNING `+jobColumns, userID, jobType, payload))
 }
 
-// GetByID 读取当前用户的任务。
+// LocalBookCleanupOp marks internal jobs table rows created atomically inside
+// local-book deletion so orphaned storage prefixes are cleaned up idempotently.
+const LocalBookCleanupOp = "cleanup_local_book"
+
+// GetByID 读取当前用户的任务（排除内部本地书存储清理任务）。
 func (r *JobRepository) GetByID(ctx context.Context, q Querier, userID, jobID uuid.UUID) (*Job, error) {
-	return scanJob(q.QueryRow(ctx, `SELECT `+jobColumns+` FROM jobs WHERE id = $1 AND user_id = $2`, jobID, userID))
+	return scanJob(q.QueryRow(ctx, `SELECT `+jobColumns+` FROM jobs
+		WHERE id = $1 AND user_id = $2 AND COALESCE(payload->>'op', '') <> $3`, jobID, userID, LocalBookCleanupOp))
 }
 
 // GetAny 按 id 读取任务（不限定用户；仅供 Worker 执行时使用）。
@@ -88,8 +93,9 @@ func (r *JobRepository) HasActiveFullCache(ctx context.Context, q Querier, userI
 	var exists bool
 	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs
 		WHERE user_id = $1 AND type = 'full_cache' AND status IN ('queued','running')
+		  AND COALESCE(payload->>'op', '') <> $4
 		  AND payload->>'book_id' = $2 AND payload->>'source_id' = $3)`,
-		userID, bookID.String(), sourceID.String()).Scan(&exists)
+		userID, bookID.String(), sourceID.String(), LocalBookCleanupOp).Scan(&exists)
 	return exists, err
 }
 
@@ -142,10 +148,45 @@ func (r *JobRepository) ClaimNextWithLease(ctx context.Context, q Querier, worke
 		expires_at = now() + ($3::bigint * interval '1 millisecond'), attempts = attempts + 1
 		WHERE id = (
 			SELECT id FROM jobs
-			WHERE status = 'queued' AND attempts < 32767 AND type::text = ANY($2::text[])
+			WHERE status = 'queued' AND (expires_at IS NULL OR expires_at <= now()) AND attempts < 32767 AND type::text = ANY($2::text[])
 			ORDER BY created_at, id
 			FOR UPDATE SKIP LOCKED LIMIT 1
 		) RETURNING `+jobColumns, worker, kinds, leaseTTL.Milliseconds()))
+}
+
+// ClaimByID atomically claims a specific queued job (used by synchronous fast-path
+// cleanup right after local-book deletion commits).
+func (r *JobRepository) ClaimByID(ctx context.Context, q Querier, jobID uuid.UUID, worker string, leaseTTL time.Duration) (*Job, error) {
+	if leaseTTL.Milliseconds() <= 0 {
+		return nil, errors.New("job lease TTL must be at least one millisecond")
+	}
+	if jobID == uuid.Nil || worker == "" {
+		return nil, ErrJobOwnership
+	}
+	return scanJob(q.QueryRow(ctx, `UPDATE jobs
+		SET status = 'running', worker_id = $2, started_at = now(),
+		expires_at = now() + ($3::bigint * interval '1 millisecond'), attempts = attempts + 1
+		WHERE id = $1 AND status = 'queued' AND attempts < 32767
+		RETURNING `+jobColumns, jobID, worker, leaseTTL.Milliseconds()))
+}
+
+// RequeueCleanup returns an idempotent local-book cleanup claim back to queued
+// with a retry delay so transient storage errors are retried automatically.
+func (r *JobRepository) RequeueCleanup(ctx context.Context, q Querier, jobID uuid.UUID, code, message string, retryAfter time.Duration, claims ...JobClaim) error {
+	if len(claims) != 1 || !claims[0].valid(jobID) {
+		return ErrJobOwnership
+	}
+	delayMS := retryAfter.Milliseconds()
+	if delayMS < 0 {
+		delayMS = 0
+	}
+	claim := claims[0]
+	return checkJobWrite(q.Exec(ctx, `UPDATE jobs
+		SET status = 'queued', worker_id = NULL, error_code = $2, error_message = $3,
+		    expires_at = CASE WHEN $4::bigint > 0 THEN now() + ($4::bigint * interval '1 millisecond') ELSE NULL END
+		WHERE id = $1 AND status = 'running' AND worker_id = $5 AND attempts = $6
+		  AND COALESCE(payload->>'op', '') = $7`,
+		jobID, code, message, delayMS, claim.WorkerID, claim.Attempts, LocalBookCleanupOp))
 }
 
 // RenewLease extends only the same running claim; a terminal or replaced claim
@@ -169,18 +210,34 @@ func (r *JobRepository) ReclaimExpired(ctx context.Context, q Querier, legacyMax
 	if legacyMaxAge.Milliseconds() <= 0 {
 		return 0, errors.New("legacy job maximum age must be positive")
 	}
+	// Idempotent local-book storage cleanup jobs must be requeued on lease expiry
+	// rather than abandoned, otherwise orphaned files would block Format 2 backups.
+	cleanupTag, err := q.Exec(ctx, `UPDATE jobs
+		SET status = 'queued', worker_id = NULL, expires_at = NULL,
+			error_code = 'storage_cleanup_pending',
+			error_message = 'worker lease expired; local book file cleanup requeued'
+		WHERE status = 'running'
+		AND COALESCE(payload->>'op', '') = $2
+		AND ((expires_at IS NOT NULL AND expires_at < now())
+			OR worker_id IS NULL
+			OR (expires_at IS NULL AND started_at < now() - ($1::bigint * interval '1 millisecond')))`,
+		legacyMaxAge.Milliseconds(), LocalBookCleanupOp)
+	if err != nil {
+		return 0, err
+	}
 	tag, err := q.Exec(ctx, `UPDATE jobs
 		SET status = 'failed', error_code = 'worker_lease_expired',
 			error_message = 'worker lease expired before job completion', finished_at = now()
 		WHERE status = 'running'
+		AND COALESCE(payload->>'op', '') <> $2
 		AND ((expires_at IS NOT NULL AND expires_at < now())
 			OR worker_id IS NULL
 			OR (expires_at IS NULL AND started_at < now() - ($1::bigint * interval '1 millisecond')))`,
-		legacyMaxAge.Milliseconds())
+		legacyMaxAge.Milliseconds(), LocalBookCleanupOp)
 	if err != nil {
 		return 0, err
 	}
-	return tag.RowsAffected(), nil
+	return cleanupTag.RowsAffected() + tag.RowsAffected(), nil
 }
 
 // CheckClaim reads current ownership without acquiring or changing the row.
@@ -256,7 +313,8 @@ func (r *JobRepository) MarkFailed(ctx context.Context, q Querier, jobID uuid.UU
 // CancelConfirmed returns the row that was canceled by this owner.
 func (r *JobRepository) CancelConfirmed(ctx context.Context, q Querier, userID, jobID uuid.UUID) (*Job, error) {
 	return scanJob(q.QueryRow(ctx, `UPDATE jobs SET status = 'canceled', finished_at = now()
-		WHERE id = $1 AND user_id = $2 AND status IN ('queued','running') RETURNING `+jobColumns, jobID, userID))
+		WHERE id = $1 AND user_id = $2 AND status IN ('queued','running')
+		  AND COALESCE(payload->>'op', '') <> $3 RETURNING `+jobColumns, jobID, userID, LocalBookCleanupOp))
 }
 
 // Cancel reports whether the owner canceled a queued or running job.

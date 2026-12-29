@@ -4,7 +4,7 @@ import { computed, ref, watch, nextTick, toRaw, onMounted, onBeforeUnmount } fro
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { api } from '@/api/reader'
 import { getSession, getSessionGeneration, sessionSnapshot, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
-import { jobClearSnapshot, db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache, readingCacheValidity, type LocalPosition } from '@/db/chapters'
+import { jobClearSnapshot, db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache, readingCacheValidity, type DraftChapterIdentity, type LocalPosition } from '@/db/chapters'
 import { useReaderDeviceAppearance } from '@/stores/readerDeviceAppearance'
 import ReaderFontPicker from './ReaderFontPicker.vue'
 import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
@@ -15,7 +15,7 @@ import BookmarksPanel from './BookmarksPanel.vue'
 import ChapterOverrideDialog from './ChapterOverrideDialog.vue'
 import { bookmarkExcerpt } from './bookmarks'
 import { visibleOffset, readingTop, utf16Offset, codePointLength, chapterFraction } from './position'
-import { isOwnPut, reconcileProgress, remoteProgressState, type UnconfirmedPut } from './progress'
+import { isOwnPut, reconcileProgress, remoteProgressState, resolveDraftChapter, type UnconfirmedPut } from './progress'
 import { loadChapter, preloadChapters, type ChapterRequest } from './chapterLoading'
 import { loadBookBootstrap } from './bookBootstrap'
 import { singleFlight, watchPageCheckpoint } from './checkpoint'
@@ -482,6 +482,17 @@ function chapterForProgress(sentIndex: number) {
   return toc.value?.items.find(c => c.chapter_index === sentIndex) ??
     (content.value?.chapter.chapter_index === sentIndex ? content.value.chapter : undefined)
 }
+function draftChapterIdentity(sentIndex: number): DraftChapterIdentity | undefined {
+  const ch = chapterForProgress(sentIndex)
+  const sourceId = book.value?.active_source_id ?? toc.value?.source_id
+  if (!ch && !sourceId) return undefined
+  return {
+    ...(sourceId ? { sourceId } : {}),
+    ...(ch?.url ? { url: ch.url } : {}),
+    ...(ch?.title ? { title: ch.title } : {}),
+    ...(ch?.normalized_title ? { normalizedTitle: ch.normalized_title } : {}),
+  }
+}
 function progressData(sentIndex: number, sentOffset: number) {
   const chapter = chapterForProgress(sentIndex)
   return { chapter_index: sentIndex, char_offset: sentOffset, chapter_title: chapter?.title ?? '', normalized_title: chapter?.normalized_title ?? '', chapter_ratio: chapterFraction(content.value?.content ?? '', sentOffset), client_updated_at: new Date().toISOString() }
@@ -509,7 +520,9 @@ async function persistLocal(selectedRemote?: Model<'Progress'>, acknowledgement 
   const visiblePosition = { index: index.value, offset: offset.value }
   const position = selectedRemote ? visiblePosition : localBeforeRemote ?? visiblePosition
   try {
-    const row = { key: bookKey(owner, book), owner, base: { ...base }, ...position, dirty: !selectedRemote && dirty.value, writer: positionWriter }
+    const rowDirty = !selectedRemote && dirty.value
+    const chapterIdentity = rowDirty ? draftChapterIdentity(position.index) : undefined
+    const row = { key: bookKey(owner, book), owner, base: { ...base }, ...position, dirty: rowDirty, writer: positionWriter, ...(chapterIdentity ? { chapter: chapterIdentity } : {}) }
     const writingRevision = revision
     await db.transaction('rw', db.positions, async () => {
       const stored = await db.positions.get(row.key)
@@ -782,10 +795,12 @@ function fetchChapter(request: ChapterRequest) {
     cacheError: () => { saveError.value = '章节缓存不可用，离线阅读暂不可用' },
   })
 }
+const rulesVersion = ref('')
+function activeChapterContext(b: Model<'Book'>) { return chapterContext(b, rulesVersion.value) }
 async function openChapter(i: number, at = 0, options: { refresh?: boolean; preferCache?: boolean } = {}) {
   if (!book.value) return false
   controller.abort(); controller = new AbortController(); const signal = controller.signal, serial = ++generation
-  const request = { owner, bookId: bookId.value, context: chapterContext(book.value), index: i, signal, refresh: options.refresh, preferCache: options.preferCache ?? !options.refresh }, total = book.value.total_chapters
+  const request = { owner, bookId: bookId.value, context: activeChapterContext(book.value), index: i, signal, refresh: options.refresh, preferCache: options.preferCache ?? !options.refresh }, total = book.value.total_chapters
   const current = () => !signal.aborted && serial === generation && sameSession(ownerSession)
   activeChapter={index:i,offset:at,options}
   loading.value = true; restoring.value = true; error.value = ''; failedChapter = undefined
@@ -798,7 +813,7 @@ async function openChapter(i: number, at = 0, options: { refresh?: boolean; pref
     if (!current()) return false
     restoring.value = false
     if (!bootstrapOffline.value && cacheOwnerActive.value && request.bookId === bookId.value &&
-        book.value && chapterContext(book.value) === request.context) {
+        book.value && activeChapterContext(book.value) === request.context) {
       const order = readableChapterOrder.value, pos = order.indexOf(i)
       let neighbors: number[], keep: ReadonlySet<number> | undefined
       if (pos >= 0) {
@@ -874,7 +889,7 @@ async function boot(refresh = false) {
   const signal = bookController.signal, requestedBook = bookId.value
   function check() { signal.throwIfAborted(); if (!owner || getSession()?.user.id !== owner) throw new DOMException('Aborted', 'AbortError') }
   booting.value = true; loading.value = true; restoring.value = false; offline.value = false; content.value = undefined; error.value = ''; conflict.value = undefined; dirty.value = false; saveError.value = ''
-  book.value = undefined; toc.value = undefined; baseProgress.value = undefined; failedChapter = undefined
+  book.value = undefined; toc.value = undefined; baseProgress.value = undefined; failedChapter = undefined; rulesVersion.value = ''
   recovery.value = undefined; liveDirectory.value = false; bootstrapOffline.value = false
   recoveryDraft.value = undefined; recoveryTrusted.value = false
   try {
@@ -897,6 +912,7 @@ async function boot(refresh = false) {
         onBookLoaded: metadata => { check(); book.value = metadata },
         fetchChapters: async (id, sig) => { liveTOC = await boundDeadline(sig, deadline, request => api.chapters(id, false, undefined, request)); return liveTOC },
         fetchProgress: (id, sig) => boundDeadline(sig, deadline, request => api.progress(id, request)),
+        fetchReplaceRules: sig => boundDeadline(sig, deadline, request => api.replaceRules(request)),
         readCachedBook: (userId, id) => db.books.get(bookKey(userId, id)),
         writeCachedBook: entry => db.books.put(entry),
         chapterContext,
@@ -906,23 +922,35 @@ async function boot(refresh = false) {
     await fontAppearance.ready()
     check()
     book.value = bootstrap.book; toc.value = bootstrap.toc; offline.value = bootstrap.offline; bootstrapOffline.value = bootstrap.offline
+    rulesVersion.value = bootstrap.rulesVersion ?? ''
     liveDirectory.value = liveTOC === bootstrap.toc
     const current = bootstrap.progress
     if (!toc.value.total) throw new Error('目录中没有可读章节，请检查书源或导入内容')
     const restored = reconcileProgress(current, local)
     let confirmedBase = restored.base
-    const initialChapter = restoreReadableIndex(restored.index, book.value.total_chapters, restored.dirty)
+    let restoredIndex = restored.index
+    if (restored.dirty && !restored.conflict && liveDirectory.value && local?.chapter) {
+      const resolution = resolveDraftChapter(restored.index, local.chapter, toc.value)
+      if (resolution.status === 'relocated') {
+        restoredIndex = resolution.index
+      } else if (resolution.status === 'ambiguous') {
+        recoveryDraft.value = { index: restored.index, offset: restored.offset }
+        saveError.value = '目录已变化，无法自动确认离线阅读草稿对应的章节，已暂停自动同步；请手动选择章节或采用服务器进度'
+        return askForChapter(restored.base, true, current)
+      }
+    }
+    const initialChapter = restoreReadableIndex(restoredIndex, book.value.total_chapters, restored.dirty)
     if (initialChapter === undefined) {
-      if (restored.dirty) recoveryDraft.value = { index: restored.index, offset: restored.offset }
+      if (restored.dirty) recoveryDraft.value = { index: restoredIndex, offset: restored.offset }
       if (restored.dirty && liveBook && liveDirectory.value && completeRecoveryCatalog(liveBook, bootstrap.toc, requestedBook) &&
           restored.conflict && remoteProgressState(restored.base, restored.conflict) === 'advanced' &&
           !readableChapterIndices.value.has(restored.conflict.chapter_index)) {
-        recoveryDraft.value = { index: restored.index, offset: restored.offset }
+        recoveryDraft.value = { index: restoredIndex, offset: restored.offset }
         recoveryTrusted.value = true
       }
       return askForChapter(restored.base, restored.dirty, restored.conflict)
     }
-    const initialOffset = initialChapter !== restored.index ? 0 : restored.offset
+    const initialOffset = initialChapter !== restoredIndex ? 0 : restored.offset
     if (!await openChapter(initialChapter, initialOffset, {
       refresh: refresh && book.value.book_type === 'online',
     })) return

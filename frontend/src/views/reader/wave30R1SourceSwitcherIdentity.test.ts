@@ -149,6 +149,7 @@ describe('AUD-W30-01 SourceSwitcher multi-URL identity and explicit book_url con
       source_id: 'src-single',
       book_url: 'https://single.fixture.invalid/book/42',
       dry_run: false,
+      expected_progress_version: 5,
     })
   })
 

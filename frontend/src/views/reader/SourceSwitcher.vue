@@ -2,7 +2,7 @@
 import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { api } from '@/api/reader'
 import { anySignal, RequestDeadlineError, withDeadline } from '@/api/deadline'
-import { errorText, getSession, sessionEvents, type Model } from '@/api/client'
+import { ApiError, errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import VirtualList from '@/components/VirtualList.vue'
 import { createMutationFence, definiteMutationRejection } from './mutationFence'
 const fence=createMutationFence(), blocked=ref(false)
@@ -497,12 +497,15 @@ async function commit() {
     // Consume the preview before the mutation: an uncertain response cannot authorize replay.
     preview.value = undefined
     switching=fence.begin(at.key,{kind:'switch',source:prepared.sourceId,url:prepared.bookUrl});blocked.value=true
-    await withDeadline(signal => api.switchSource(at.book, { source_id: prepared.sourceId, book_url: prepared.bookUrl, dry_run: false }, anySignal([at.signal, signal])))
+    await withDeadline(signal => api.switchSource(at.book, { source_id: prepared.sourceId, book_url: prepared.bookUrl, dry_run: false, expected_progress_version: version.value }, anySignal([at.signal, signal])))
     fence.complete(at.key,switching)
     if (at.valid()) { close(); emit('switched') }
   } catch (e) {
     if (switching && definiteMutationRejection(e)) fence.complete(at.key,switching)
-    if (at.valid()) {blocked.value=Boolean(fence.get(at.key));error.value=blocked.value?unresolved:e instanceof RequestDeadlineError?'读取进度超时，请重试':errorText(e)}
+    if (at.valid()) {
+      blocked.value=Boolean(fence.get(at.key))
+      error.value=blocked.value?unresolved:e instanceof RequestDeadlineError?'读取进度超时，请重试':e instanceof ApiError && e.status===409 && e.code==='progress_conflict'?'阅读进度已更新，请关闭后重新预览':errorText(e)
+    }
   } finally {
     if (at.valid()) busy.value = false
   }

@@ -158,9 +158,10 @@ function splitPreferences(row: CachedPreferences, prior: LogicalPreferences | un
 }
 export interface JobClearMarker { key: string; owner: string; token: string }
 export interface CachedJob { key: string; owner: string; bookId: string; job: Model<'Job'> }
+export interface DraftChapterIdentity { sourceId?: string; url?: string; title?: string; normalizedTitle?: string }
 export interface CachedChapter { key: string; owner: string; bookId: string; index: number; context: string; content: Model<'ChapterContent'> }
-export interface CachedBook { key: string; owner: string; book: Model<'Book'>; toc: Model<'ChapterList'> }
-export interface LocalPosition { key: string; owner: string; base: Model<'Progress'>; index: number; offset: number; dirty: boolean; writer?: string }
+export interface CachedBook { key: string; owner: string; book: Model<'Book'>; toc: Model<'ChapterList'>; rulesVersion?: string }
+export interface LocalPosition { key: string; owner: string; base: Model<'Progress'>; index: number; offset: number; dirty: boolean; writer?: string; chapter?: DraftChapterIdentity }
 class ReaderDB extends Dexie {
   chapters!: Table<CachedChapter, string>
   books!: Table<CachedBook, string>
@@ -215,7 +216,25 @@ export function readingCacheValidity(owner: string, bookId: string, signal: Abor
 }
 export const bookKey = (owner: string, bookId: string) => `${owner}:${bookId}`
 const chapterKey = (owner: string, bookId: string, index: number) => `${bookKey(owner, bookId)}:${index}`
-export const chapterContext = (book: Model<'Book'>) => `${book.active_source_id ?? 'none'}:${book.version}`
+function hashString64(input: string): string {
+  let h1 = 0x811c9dc5, h2 = 0x811c9dc5 ^ 0x9e3779b9
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 0x01000193)
+    h2 = Math.imul(h2 ^ (c + i), 0x01000193)
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0')
+}
+export function contentRulesVersion(rules: readonly Model<'ReplaceRule'>[]): string {
+  const active = rules
+    .filter(rule => rule.is_enabled && (rule.scope === 'content' || rule.scope === 'all'))
+    .sort((a, b) => a.order_index - b.order_index || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  if (!active.length) return 'r1:empty'
+  const canonical = JSON.stringify(active.map(r => [r.id, r.order_index, r.pattern, r.replacement]))
+  return 'r1:' + hashString64(canonical)
+}
+export const chapterContext = (book: Model<'Book'>, rulesVersion = '') =>
+  rulesVersion ? `${book.active_source_id ?? 'none'}:${book.version}:${rulesVersion}` : `${book.active_source_id ?? 'none'}:${book.version}`
 export async function putChapter(owner: string, bookId: string, index: number, context: string, content: Model<'ChapterContent'>) {
   await db.chapters.put({ key: chapterKey(owner, bookId, index), owner, bookId, index, context, content })
 }

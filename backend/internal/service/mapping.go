@@ -50,23 +50,33 @@ func NewMappingService(pool *pgxpool.Pool) *MappingService {
 	}
 }
 
+// ProgressConflictError signals that the book's reading progress version changed
+// between preview and commit under the book row lock.
+type ProgressConflictError struct {
+	Current *repository.ReadingProgress
+}
+
+func (e *ProgressConflictError) Error() string { return "reading progress version conflict" }
+func (e *ProgressConflictError) Unwrap() error { return repository.ErrVersionConflict }
+
 // Switch 在单个事务内完成换源：
 //  1. 校验书籍归属与目标源（属于当前用户且 enabled）；
 //  2. 解析 targetBookURL（显式优先，否则继承该书在该源的历史 mapping URL；都没有 → 400）；
 //  3. 在目标目录按精确/模糊/整书比例定位；
-//  4. 原子更新活跃源、进度与元数据，清空单章覆盖；
-//  5. dry_run 回滚，否则提交；
-//  6. 返回真实策略、置信度与目标位置，不在事务内发起网络抓取。
-func (s *MappingService) Switch(ctx context.Context, userID, bookID, sourceID uuid.UUID, bookURL *string, dryRun bool) (*SwitchSourceResult, error) {
+//  4. 若调用方传入 expectedProgressVersion，则在书籍行锁内比对当前进度版本，不符返回 ProgressConflictError；
+//  5. 原子更新活跃源、进度与元数据，清空单章覆盖；
+//  6. dry_run 回滚，否则提交；
+//  7. 返回真实策略、置信度与目标位置，不在事务内发起网络抓取。
+func (s *MappingService) Switch(ctx context.Context, userID, bookID, sourceID uuid.UUID, bookURL *string, dryRun bool, expectedProgressVersion ...int64) (*SwitchSourceResult, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	return s.switchInTx(ctx, tx, userID, bookID, sourceID, bookURL, dryRun)
+	return s.switchInTx(ctx, tx, userID, bookID, sourceID, bookURL, dryRun, expectedProgressVersion...)
 }
 
-func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, bookID, sourceID uuid.UUID, bookURL *string, dryRun bool) (*SwitchSourceResult, error) {
+func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, bookID, sourceID uuid.UUID, bookURL *string, dryRun bool, expectedProgressVersion ...int64) (*SwitchSourceResult, error) {
 	// Source before book: serialize with disable/delete and TOC publication.
 	src, srcErr := s.sources.GetForShare(ctx, tx, userID, sourceID)
 	if srcErr != nil && !errors.Is(srcErr, repository.ErrNotFound) {
@@ -138,6 +148,9 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 	prog, err := s.progress.Get(ctx, tx, userID, bookID)
 	if err != nil {
 		return nil, err
+	}
+	if len(expectedProgressVersion) > 0 && prog.Version != expectedProgressVersion[0] {
+		return nil, &ProgressConflictError{Current: prog}
 	}
 	ch, strategy, confidence, total, err := relocateChapter(ctx, tx, userID, book, sourceID, prog)
 	if err != nil {

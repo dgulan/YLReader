@@ -42,12 +42,14 @@ type BookService struct {
 	mappings    *repository.MappingRepository
 	shelf       *repository.BookshelfRepository
 	sources     *repository.SourceRepository
+	jobs        *repository.JobRepository
 	storage     storage.Provider
 	log         *slog.Logger
 	ft          Fetcher
 	sb          *sandbox.Sandbox
 	localCovers bool
 	coverCache  *coverCache
+	notifyJobs  func()
 }
 
 // NewBookService 构造书架服务；storage 为 nil 时删除本地书不会清理文件。
@@ -61,9 +63,16 @@ func NewBookService(pool *pgxpool.Pool, st storage.Provider, log *slog.Logger) *
 		mappings: repository.NewMappingRepository(),
 		shelf:    repository.NewBookshelfRepository(),
 		sources:  repository.NewSourceRepository(),
+		jobs:     repository.NewJobRepository(),
 		storage:  st,
 		log:      log,
 	}
+}
+
+// WithJobNotifier 注入后台任务唤醒函数，用于在本地书同步清理失败时及时触发后台重试。
+func (s *BookService) WithJobNotifier(fn func()) *BookService {
+	s.notifyJobs = fn
+	return s
 }
 
 // WithFetcher 注入 SSRF 安全的抓取器与规则沙箱，用于加入书架时补全详情封面。
@@ -295,29 +304,97 @@ func (s *BookService) Update(ctx context.Context, userID, bookID uuid.UUID, patc
 }
 
 // Delete 删除书籍（不存在返回 ErrNotFound → 404）。
+// 本地书在删除事务内持久化一条幂等文件清理任务；提交后先同步尝试一次，
+// 若因 I/O 错误、超时或进程中断未能完成，由后台 Worker 自动重试，并在备份前给出明确诊断。
 func (s *BookService) Delete(ctx context.Context, userID, bookID uuid.UUID) error {
-	book, err := s.books.Get(ctx, s.pool, userID, bookID)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if err := s.books.Delete(ctx, s.pool, userID, bookID); err != nil {
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := s.books.Lock(ctx, tx, userID, bookID); err != nil {
 		return err
 	}
-	// 本地书：DB 删除成功后清理对象存储；与业务 ctx 解耦，失败只告警。
-	if book.BookType == repository.BookTypeLocal && s.storage != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if derr := s.storage.DeletePrefix(cleanupCtx, "local/"+bookID.String()+"/"); derr != nil {
-			s.log.Warn("delete local book files failed", "book_id", bookID, "err", derr)
+	book, err := s.books.Get(ctx, tx, userID, bookID)
+	if err != nil {
+		return err
+	}
+	if err := s.books.Delete(ctx, tx, userID, bookID); err != nil {
+		return err
+	}
+	var cleanupJob *repository.Job
+	prefix := "local/" + bookID.String() + "/"
+	if book.BookType == repository.BookTypeLocal {
+		raw, merr := json.Marshal(map[string]any{
+			"op":      repository.LocalBookCleanupOp,
+			"book_id": bookID.String(),
+			"prefix":  prefix,
+		})
+		if merr != nil {
+			return merr
 		}
+		cleanupJob, err = s.jobs.Create(ctx, tx, userID, "full_cache", raw)
+		if err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+
+	if cleanupJob != nil {
+		s.tryImmediateLocalCleanup(bookID, prefix, cleanupJob.ID)
 	}
 	return nil
 }
 
-// validateHTTPURL 校验 http(s) 绝对 URL。
+func (s *BookService) tryImmediateLocalCleanup(bookID uuid.UUID, prefix string, jobID uuid.UUID) {
+	if s.storage == nil {
+		if s.notifyJobs != nil {
+			s.notifyJobs()
+		}
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	claimed, err := s.jobs.ClaimByID(cleanupCtx, s.pool, jobID, "book-delete:"+uuid.NewString(), repository.DefaultJobLeaseTTL)
+	if err != nil {
+		if s.notifyJobs != nil {
+			s.notifyJobs()
+		}
+		return
+	}
+	claim := repository.JobClaim{ID: claimed.ID, WorkerID: *claimed.WorkerID, Attempts: claimed.Attempts}
+	if derr := s.storage.DeletePrefix(cleanupCtx, prefix); derr != nil {
+		s.log.Warn("delete local book files failed; cleanup job requeued", "book_id", bookID, "job_id", jobID, "err", derr)
+		if rerr := s.jobs.RequeueCleanup(cleanupCtx, s.pool, claim.ID, "storage_cleanup_pending", "local book file cleanup pending retry", 30*time.Second, claim); rerr != nil {
+			s.log.Warn("requeue local book cleanup job failed", "book_id", bookID, "job_id", jobID, "err", rerr)
+		}
+		if s.notifyJobs != nil {
+			s.notifyJobs()
+		}
+		return
+	}
+	if merr := s.jobs.MarkSucceeded(cleanupCtx, s.pool, claim.ID, 100, map[string]any{"book_id": bookID.String(), "prefix": prefix}, claim); merr != nil {
+		s.log.Warn("mark local book cleanup succeeded failed", "book_id", bookID, "job_id", jobID, "err", merr)
+	}
+}
+
+// validateHTTPURL 校验 http(s) 绝对 URL（与备份引用校验对齐，要求 Hostname 非空且端口合法）。
 func validateHTTPURL(raw string) error {
+	raw = strings.TrimSpace(raw)
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Hostname() == "" {
+		return fmt.Errorf("%w: invalid http(s) url", repository.ErrInvalidArgument)
+	}
+	if port := u.Port(); port != "" {
+		n, e := strconv.Atoi(port)
+		if e != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("%w: invalid http(s) url", repository.ErrInvalidArgument)
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
 		return fmt.Errorf("%w: invalid http(s) url", repository.ErrInvalidArgument)
 	}
 	return nil

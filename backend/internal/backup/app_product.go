@@ -52,6 +52,9 @@ func appStageErr(e error) error {
 	if errors.Is(e, ErrObjectReferences) {
 		return ErrObjectReferences
 	}
+	if errors.Is(e, ErrPendingStorageCleanup) {
+		return ErrPendingStorageCleanup
+	}
 	if errors.Is(e, ErrHeaderKey) {
 		return ErrHeaderKey
 	}
@@ -128,6 +131,9 @@ func AppBackup(ctx context.Context, o V2Options) (V2Report, error) {
 	defer v2Rollback(tx)
 	if e = validateAppRestoreReferences(ctx, tx); e != nil {
 		return result, appStep("snapshot source and chapter references", e)
+	}
+	if e = validateNoPendingStorageCleanups(ctx, tx); e != nil {
+		return result, appStep("pending local book storage cleanup", e)
 	}
 	data := v2Manifest{Family: "ylreader-v2", Version: 2, Instance: id.InstanceID, Sequences: map[string]int64{}, Excluded: map[string]int64{}, Jobs: map[string]int64{}}
 	m := appMeta{Data: data, Mode: appMode, LibraryID: o.LibraryID, CreatedUTC: time.Now().UTC().Format(time.RFC3339)}

@@ -305,13 +305,18 @@ func (s *JobService) Cancel(ctx context.Context, userID, jobID uuid.UUID) error 
 
 func (s *JobService) executableKinds() []string {
 	var kinds []string
+	fullCacheEnabled := false
 	if s.content != nil && s.content.ft != nil {
 		if s.content.cache != nil {
 			kinds = append(kinds, "full_cache", "chapter_prefetch")
+			fullCacheEnabled = true
 		}
 		if s.health != nil {
 			kinds = append(kinds, "source_health")
 		}
+	}
+	if !fullCacheEnabled && s.content != nil && s.content.storage != nil {
+		kinds = append(kinds, "full_cache")
 	}
 	if s.toc != nil && s.toc.ft != nil {
 		kinds = append(kinds, "toc_refresh")
@@ -520,10 +525,9 @@ func isJobSourceTimeout(err error) bool {
 
 func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxChapters int) error {
 	job := x.job
-	if s.content == nil || s.content.ft == nil {
-		return s.failJob(ctx, x, "internal_error", "content executor unavailable")
-	}
 	var p struct {
+		Op          string `json:"op"`
+		Prefix      string `json:"prefix"`
 		BookID      string `json:"book_id"`
 		SourceID    string `json:"source_id"`
 		FromChapter *int   `json:"from_chapter"`
@@ -531,6 +535,12 @@ func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxC
 	}
 	if err := json.Unmarshal(job.Payload, &p); err != nil {
 		return s.failJob(ctx, x, "internal_error", "invalid job payload")
+	}
+	if maxChapters == 0 && p.Op == repository.LocalBookCleanupOp {
+		return s.executeLocalBookCleanup(ctx, x, p.BookID, p.Prefix)
+	}
+	if s.content == nil || s.content.ft == nil {
+		return s.failJob(ctx, x, "internal_error", "content executor unavailable")
 	}
 	payload := CacheBookInput{FromChapter: p.FromChapter, ToChapter: p.ToChapter}
 	bookID, err := uuid.Parse(p.BookID)
@@ -670,6 +680,40 @@ func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxC
 	}
 	return s.succeedJob(ctx, x, progress, map[string]any{"total": total, "attempted": attempted,
 		"succeeded": succeeded, "target_source_id": sourceID.String(), "skipped_out_of_range": skipped})
+}
+
+func (s *JobService) executeLocalBookCleanup(ctx context.Context, x *jobExecution, rawBookID, prefix string) error {
+	bookID, err := uuid.Parse(rawBookID)
+	if err != nil {
+		return s.failJob(ctx, x, "internal_error", "invalid book id in cleanup payload")
+	}
+	expectedPrefix := "local/" + bookID.String() + "/"
+	if prefix == "" {
+		prefix = expectedPrefix
+	}
+	if prefix != expectedPrefix {
+		return s.failJob(ctx, x, "internal_error", "invalid cleanup prefix in payload")
+	}
+	if s.content == nil || s.content.storage == nil {
+		return s.requeueLocalBookCleanup(ctx, x, "storage_cleanup_pending", "storage provider unavailable for local book cleanup", 30*time.Second)
+	}
+	if err := s.content.storage.DeletePrefix(ctx, prefix); err != nil {
+		if s.log != nil {
+			s.log.Warn("local book storage cleanup failed; requeueing", "job_id", x.job.ID, "book_id", bookID, "err", err)
+		}
+		delay := 30 * time.Second
+		if ctx.Err() != nil {
+			delay = 5 * time.Second
+		}
+		return s.requeueLocalBookCleanup(ctx, x, "storage_cleanup_pending", "local book file cleanup pending retry", delay)
+	}
+	return s.succeedJob(ctx, x, 100, map[string]any{"book_id": bookID.String(), "prefix": prefix})
+}
+
+func (s *JobService) requeueLocalBookCleanup(ctx context.Context, x *jobExecution, code, message string, delay time.Duration) error {
+	return writeJobTerminal(ctx, s.jobs, s.pool, x, func(writeCtx context.Context, q repository.Querier) error {
+		return s.jobs.RequeueCleanup(writeCtx, q, x.claim.ID, code, message, delay, x.claim)
+	})
 }
 
 func (s *JobService) executeTOCRefresh(ctx context.Context, x *jobExecution) error {

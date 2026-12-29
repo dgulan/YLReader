@@ -818,7 +818,7 @@ paths:
       tags: [progress]
       operationId: switchSource
       summary: 换源（三级重定位）
-      description: 按精确标题、模糊标题、比例依次重定位；dry_run 仅预览，不更新活跃源和进度。
+      description: 按精确标题、模糊标题、比例依次重定位；dry_run 仅预览，不更新活跃源和进度；提交时可传 expected_progress_version，锁内版本不符返回 409 progress_conflict。
       requestBody:
         required: true
         content:
@@ -2032,6 +2032,7 @@ components:
         source_id: { type: string, format: uuid }
         book_url: { type: string, description: 缺省时用该源已有映射的 book_url }
         dry_run: { type: boolean, default: false }
+        expected_progress_version: { type: integer, minimum: 1 }
 
     SwitchSourceResult:
       type: object

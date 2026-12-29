@@ -64,3 +64,20 @@ func appRestoreOnlineURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 }
+
+// validateNoPendingStorageCleanups rejects a backup while any deleted local book
+// still has an unfinished storage cleanup job, surfacing a clear diagnostic
+// ahead of the strict library inventory check.
+func validateNoPendingStorageCleanups(ctx context.Context, tx pgx.Tx) error {
+	var pending int64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM public.jobs
+		WHERE type = 'full_cache'
+		  AND COALESCE(payload->>'op', '') = 'cleanup_local_book'
+		  AND status <> 'succeeded'`).Scan(&pending); err != nil {
+		return ErrPendingStorageCleanup
+	}
+	if pending > 0 {
+		return ErrPendingStorageCleanup
+	}
+	return nil
+}

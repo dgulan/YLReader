@@ -649,7 +649,7 @@ describe('UX-REQ03-04 & UX-REQ03-05 SourceSwitcher progressive NDJSON streaming 
     buttonByText('确认切换并清除单章覆盖')!.click()
     await vi.waitFor(() => expect(switched).toHaveBeenCalledTimes(1))
     expect(switchSpy).toHaveBeenCalledTimes(2)
-    expect(switchSpy.mock.calls[1]![1]).toEqual({ source_id: 'src-c', book_url: 'https://c.fixture.invalid/1', dry_run: false })
+    expect(switchSpy.mock.calls[1]![1]).toEqual({ source_id: 'src-c', book_url: 'https://c.fixture.invalid/1', dry_run: false, expected_progress_version: 2 })
 
     // Re-open and test same-account re-login closes and ignores late events
     let ctrl3!: ReadableStreamDefaultController<Uint8Array>
