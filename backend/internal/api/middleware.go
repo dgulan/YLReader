@@ -43,7 +43,6 @@ type ctxKey int
 const (
 	ctxRequestID ctxKey = iota
 	ctxUserID
-	ctxTokenVersion
 	ctxAuditUser
 	ctxErrorCause
 )

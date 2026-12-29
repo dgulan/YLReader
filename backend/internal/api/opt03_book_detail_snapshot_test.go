@@ -59,7 +59,7 @@ func TestOPT03BookDetailDuringProgressSave(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
+		applyTestAuth(req, token)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("If-Match", `"1"`)
 		resp, err := ts.Client().Do(req)

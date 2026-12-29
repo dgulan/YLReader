@@ -1,26 +1,8 @@
 package main
 
 import (
-	"strings"
 	"testing"
 )
-
-func TestProductionJWTStrength(t *testing.T) {
-	valid := strings.Repeat("a", 32)
-	for _, env := range []string{"", "staging", "production"} {
-		for _, s := range []string{"", "short", strings.Repeat("a", 31)} {
-			if validateJWTSecret(s, env) == nil {
-				t.Fatalf("weak key accepted for env=%q", env)
-			}
-		}
-		if validateJWTSecret(valid, env) != nil {
-			t.Fatalf("valid key rejected for env=%q", env)
-		}
-	}
-	if validateJWTSecret("", "development") != nil {
-		t.Fatal("dev key rejected")
-	}
-}
 
 func TestValidateRuntimeEnvFailClosed(t *testing.T) {
 	for _, env := range []string{"", "staging", "production"} {

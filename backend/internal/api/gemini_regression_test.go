@@ -63,15 +63,7 @@ func (infiniteJSONByte) Read(b []byte) (int, error) {
 	}
 	return len(b), nil
 }
-func TestGeminiAuthPathAndMalformedLogout(t *testing.T) {
-	if !isPublicPath("/api/v1/auth/login") || isPublicPath("/api/v1/admin/auth/login") || isPublicPath("/private/readyz") {
-		t.Fatal("public path prefix bypass")
-	}
-	w := httptest.NewRecorder()
-	(&Server{}).Logout(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"broken"`)))
-	if w.Code != 400 {
-		t.Fatal(w.Code)
-	}
+func TestGeminiIfMatchVersionParsing(t *testing.T) {
 	for _, raw := range []string{`1`, `"1`, `1"`, `"-1"`, `"0"`, `"+1"`} {
 		if _, e := parseIfMatch(raw); e == nil {
 			t.Fatal("accepted version", raw)

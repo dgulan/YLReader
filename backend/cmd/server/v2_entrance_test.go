@@ -107,3 +107,71 @@ func TestCertificateSnapshotRejectsIncompleteAndExpiredUpdate(t *testing.T) {
 		t.Fatal("new valid replacement not active")
 	}
 }
+
+func testV2EntranceEnv(t *testing.T, port string) map[string]string {
+	t.Helper()
+	if port == "" {
+		port = "8080"
+	}
+	now := time.Now().Truncate(time.Second)
+	d := t.TempDir()
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	rootRaw, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err = x509.ParseCertificate(rootRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(time.Hour),
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafRaw, err := x509.CreateCertificate(rand.Reader, leaf, root, &leafKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKeyDER, err := x509.MarshalPKCS8PrivateKey(leafKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(d, "ca.pem")
+	certPath := filepath.Join(d, "fullchain.pem")
+	keyPath := filepath.Join(d, "key.pem")
+	if err := os.WriteFile(caPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootRaw}), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafRaw}), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: leafKeyDER}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{
+		"PORT":                 port,
+		"YLREADER_V2_BIND":     "127.0.0.1",
+		"YLREADER_V2_ORIGIN":   "https://127.0.0.1:" + port,
+		"YLREADER_V2_TLS_CERT": certPath,
+		"YLREADER_V2_TLS_KEY":  keyPath,
+		"YLREADER_V2_READY_CA": caPath,
+	}
+}

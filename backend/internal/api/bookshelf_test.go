@@ -15,22 +15,20 @@ import (
 )
 
 // doJSONH 发送 JSON 请求并附带自定义请求头。
-func doJSONH(t *testing.T, method, url, token string, body []byte, headers map[string]string) (int, []byte) {
+func doJSONH(t *testing.T, method, rawURL, token string, body []byte, headers map[string]string) (int, []byte) {
 	t.Helper()
-	req, err := http.NewRequest(method, url, bytes.NewReader(body))
+	req, err := http.NewRequest(method, rawURL, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
+	applyTestAuth(req, token)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := testHTTPClientFor(rawURL).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

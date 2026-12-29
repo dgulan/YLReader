@@ -12,8 +12,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/go-chi/chi/v5"
 )
 
 type wave28R1CommitThenErrFlush struct {
@@ -38,7 +36,7 @@ func wave28R1HTTP(t *testing.T, wrap func(*wave28Recorder) http.ResponseWriter, 
 	t.Helper()
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	router := NewServer(Deps{Log: logger}).Handler().(chi.Router)
+	router := NewServer(Deps{Log: logger}).baseRouter()
 	router.Post("/wave28/{case}", h)
 	r := httptest.NewRequest(http.MethodPost, "/wave28/synthetic-path?probe=synthetic-query", strings.NewReader("synthetic-body"))
 	r = r.WithContext(context.Background())

@@ -115,9 +115,9 @@ func wave21Post(ctx context.Context, base, token, filename, title string, data [
 	if err != nil {
 		return wave21Response{err: err}
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	applyTestAuth(req, token)
 	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := testHTTPClientFor(req.URL.String()).Do(req)
 	if err != nil {
 		return wave21Response{err: err}
 	}

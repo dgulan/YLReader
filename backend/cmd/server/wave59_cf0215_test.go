@@ -31,7 +31,6 @@ const (
 	wave59RunOKMarker     = "WAVE59_RUN_OK"
 	wave59ElapsedMsPrefix = "WAVE59_ELAPSED_MS="
 	wave59PGActivePrefix  = "WAVE59_PG_ACTIVE_AFTER_RETURN="
-	wave59ValidSecret     = "0123456789abcdef0123456789abcdef"
 )
 
 // TestWave59CF0215HelperRun invokes the real production run() inside an isolated
@@ -173,14 +172,15 @@ func wave59RunSubprocess(t *testing.T, helperMode string, watchdog time.Duration
 
 	stripPrefixes := []string{
 		"ENVIRONMENT=",
-		"JWT_SECRET=",
 		"DATABASE_URL=",
 		"LOCAL_IMPORT_TIMEOUT=",
 		"STORAGE_DIR=",
 		"YREADER_SANDBOX_",
 		"YREADER_HEADER_KEY_",
+		"YLREADER_V2_",
 		"SEED_USERNAME=",
 		"SEED_PASSWORD=",
+		"VALKEY_URL=",
 		"REDIS_URL=",
 		"REDIS_ADDR=",
 		"PORT=",
@@ -201,7 +201,7 @@ func wave59RunSubprocess(t *testing.T, helperMode string, watchdog time.Duration
 		wave59ObserveDSNEnv + "=",
 		wave59AppNameEnv + "=",
 	}
-	env := make([]string, 0, len(os.Environ())+len(overrides)+1)
+	env := make([]string, 0, len(os.Environ())+len(overrides)+8)
 	for _, kv := range os.Environ() {
 		skip := false
 		for _, p := range stripPrefixes {
@@ -215,6 +215,12 @@ func wave59RunSubprocess(t *testing.T, helperMode string, watchdog time.Duration
 		}
 	}
 	env = append(env, wave59HelperEnv+"="+helperMode)
+	v2Env := testV2EntranceEnv(t, overrides["PORT"])
+	for k, v := range v2Env {
+		if _, exists := overrides[k]; !exists {
+			env = append(env, k+"="+v)
+		}
+	}
 	for k, v := range overrides {
 		env = append(env, k+"="+v)
 	}
@@ -567,7 +573,6 @@ func TestWave59CF0215_StartupPingBoundedOnStalledHandshake(t *testing.T) {
 
 	res := wave59RunSubprocess(t, "run", 10*time.Second, map[string]string{
 		"ENVIRONMENT":  "development",
-		"JWT_SECRET":   wave59ValidSecret,
 		"DATABASE_URL": dsn,
 		"PORT":         strconv.Itoa(mainPort),
 		"OPS_ADDR":     opsAddr,
@@ -620,7 +625,6 @@ func TestWave59CF0215_StartupPingBoundedWithLargerDSNConnectTimeout(t *testing.T
 
 	res := wave59RunSubprocess(t, "run", 10*time.Second, map[string]string{
 		"ENVIRONMENT":  "development",
-		"JWT_SECRET":   wave59ValidSecret,
 		"DATABASE_URL": dsn,
 		"PORT":         strconv.Itoa(mainPort),
 		"OPS_ADDR":     opsAddr,
@@ -673,7 +677,6 @@ func TestWave59CF0215_StartupMinConnsAndPingBoundedAndCleaned(t *testing.T) {
 
 	res := wave59RunSubprocess(t, "run", 10*time.Second, map[string]string{
 		"ENVIRONMENT":  "development",
-		"JWT_SECRET":   wave59ValidSecret,
 		"DATABASE_URL": dsn,
 		"PORT":         strconv.Itoa(mainPort),
 		"OPS_ADDR":     opsAddr,
@@ -732,7 +735,6 @@ func TestWave59CF0215_PostHandshakePingStallBoundedEvenWithConnectTimeout(t *tes
 
 	res := wave59RunSubprocess(t, "run", 10*time.Second, map[string]string{
 		"ENVIRONMENT":       "development",
-		"JWT_SECRET":        wave59ValidSecret,
 		"DATABASE_URL":      proxiedDSN,
 		"PORT":              strconv.Itoa(mainPort),
 		"OPS_ADDR":          opsAddr,
@@ -792,7 +794,6 @@ func TestWave59CF0215_MainExits1WithinStartupBudgetOnStalledDB(t *testing.T) {
 	dsn := fmt.Sprintf("postgres://w59_app:synthetic@%s/w59_main_stalled?sslmode=disable", stalled.Addr())
 	res := wave59RunSubprocess(t, "main", 10*time.Second, map[string]string{
 		"ENVIRONMENT":  "development",
-		"JWT_SECRET":   wave59ValidSecret,
 		"DATABASE_URL": dsn,
 		"PORT":         strconv.Itoa(mainPort),
 		"OPS_ADDR":     opsAddr,
@@ -839,9 +840,8 @@ func TestWave59CF0215_NormalRealPGStartupProceedsPastPingAndCleansPool(t *testin
 		})
 		res := wave59RunSubprocess(t, "run", 20*time.Second, map[string]string{
 			"ENVIRONMENT":       "development",
-			"JWT_SECRET":        wave59ValidSecret,
 			"DATABASE_URL":      dsn,
-			"REDIS_URL":         wave59PostDBGuard,
+			"VALKEY_URL":        wave59PostDBGuard,
 			wave59ObserveDSNEnv: realDSN,
 			wave59AppNameEnv:    appName,
 		})
@@ -873,9 +873,8 @@ func TestWave59CF0215_NormalRealPGStartupProceedsPastPingAndCleansPool(t *testin
 		})
 		res := wave59RunSubprocess(t, "run", 20*time.Second, map[string]string{
 			"ENVIRONMENT":       "development",
-			"JWT_SECRET":        wave59ValidSecret,
 			"DATABASE_URL":      dsn,
-			"REDIS_URL":         wave59PostDBGuard,
+			"VALKEY_URL":        wave59PostDBGuard,
 			wave59ObserveDSNEnv: realDSN,
 			wave59AppNameEnv:    appName,
 		})
@@ -908,9 +907,8 @@ func TestWave59CF0215_NormalRealPGStartupProceedsPastPingAndCleansPool(t *testin
 
 		res := wave59RunSubprocess(t, "run", 20*time.Second, map[string]string{
 			"ENVIRONMENT":       "development",
-			"JWT_SECRET":        wave59ValidSecret,
 			"DATABASE_URL":      proxiedDSN,
-			"REDIS_URL":         wave59PostDBGuard,
+			"VALKEY_URL":        wave59PostDBGuard,
 			wave59ObserveDSNEnv: realDSN,
 			wave59AppNameEnv:    appName,
 		})
@@ -942,7 +940,6 @@ func TestWave59CF0215_FastFailureControlsPreserveErrors(t *testing.T) {
 		dsn := fmt.Sprintf("postgres://w59_app:synthetic@%s/w59_ct2?sslmode=disable&connect_timeout=2", stalled.Addr())
 		res := wave59RunSubprocess(t, "run", 10*time.Second, map[string]string{
 			"ENVIRONMENT":  "development",
-			"JWT_SECRET":   wave59ValidSecret,
 			"DATABASE_URL": dsn,
 		})
 		if res.WatchdogExceeded || res.ExitCode != 0 || !strings.Contains(res.Stderr, wave59DeferMarker) {
@@ -973,7 +970,6 @@ func TestWave59CF0215_FastFailureControlsPreserveErrors(t *testing.T) {
 
 		res := wave59RunSubprocess(t, "run", 10*time.Second, map[string]string{
 			"ENVIRONMENT":  "development",
-			"JWT_SECRET":   wave59ValidSecret,
 			"DATABASE_URL": dsn,
 			"PORT":         strconv.Itoa(mainPort),
 			"OPS_ADDR":     opsAddr,
@@ -1005,7 +1001,6 @@ func TestWave59CF0215_FastFailureControlsPreserveErrors(t *testing.T) {
 		})
 		res := wave59RunSubprocess(t, "run", 10*time.Second, map[string]string{
 			"ENVIRONMENT":  "development",
-			"JWT_SECRET":   wave59ValidSecret,
 			"DATABASE_URL": badAuthDSN,
 		})
 		if res.WatchdogExceeded || res.ExitCode != 0 || !strings.Contains(res.Stderr, wave59DeferMarker) {
@@ -1030,7 +1025,6 @@ func TestWave59CF0215_FastFailureControlsPreserveErrors(t *testing.T) {
 	t.Run("invalid_dsn_fails_at_connect_postgres", func(t *testing.T) {
 		res := wave59RunSubprocess(t, "run", 10*time.Second, map[string]string{
 			"ENVIRONMENT":  "development",
-			"JWT_SECRET":   wave59ValidSecret,
 			"DATABASE_URL": "://bad-dsn",
 		})
 		if res.WatchdogExceeded || res.ExitCode != 0 || !strings.Contains(res.Stderr, wave59DeferMarker) {

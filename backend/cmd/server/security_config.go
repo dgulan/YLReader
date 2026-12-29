@@ -24,13 +24,6 @@ func isDevelopmentEnv(environment string) bool {
 	return strings.TrimSpace(environment) == "development"
 }
 
-func validateJWTSecret(secret, environment string) error {
-	if !isDevelopmentEnv(environment) && len([]byte(secret)) < 32 {
-		return errors.New("JWT_SECRET must contain at least 32 bytes unless ENVIRONMENT=development")
-	}
-	return nil
-}
-
 func validateRuntimeEnv(environment, storageDir, sandboxSockets string) error {
 	if isDevelopmentEnv(environment) {
 		return nil

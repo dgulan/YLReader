@@ -11,8 +11,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,7 +76,6 @@ func newTestServerWithPool(t *testing.T, ft service.Fetcher, mutate func(pool *p
 	}
 
 	deps := api.Deps{
-		Auth:         service.NewAuthService(pool, []byte("test-secret-0123456789abcdef0123"), time.Minute, time.Hour),
 		Sources:      service.NewSourceService(pool).WithFetcher(ft),
 		Debug:        service.NewDebugService(pool, ft, sb),
 		Search:       service.NewSearchService(pool, ft, sb),
@@ -110,9 +111,73 @@ func newTestServerWithPool(t *testing.T, ft service.Fetcher, mutate func(pool *p
 		mutate(pool, &deps)
 	}
 	srv := api.NewServer(deps)
-	ts := httptest.NewServer(srv.Handler())
-	t.Cleanup(ts.Close)
+	sessions, err := service.NewBrowserSessions(pool, service.DefaultBrowserPersistenceDays)
+	if err != nil {
+		t.Fatalf("init browser sessions: %v", err)
+	}
+	ts := httptest.NewUnstartedServer(nil)
+	origin := "https://" + ts.Listener.Addr().String()
+	auth, err := api.NewBrowserAuth(sessions, origin)
+	if err != nil {
+		ts.Close()
+		t.Fatalf("init browser auth: %v", err)
+	}
+	ts.Config.Handler = srv.BrowserHandler(auth)
+	ts.StartTLS()
+	unregister := registerTestClient(ts.URL, ts.Client())
+	t.Cleanup(func() {
+		unregister()
+		ts.Close()
+	})
 	return ts, pool
+}
+
+var (
+	testClientsMu sync.RWMutex
+	testClients   = map[string]*http.Client{}
+)
+
+func registerTestClient(origin string, client *http.Client) func() {
+	testClientsMu.Lock()
+	testClients[origin] = client
+	testClientsMu.Unlock()
+	return func() {
+		testClientsMu.Lock()
+		delete(testClients, origin)
+		testClientsMu.Unlock()
+	}
+}
+
+func testHTTPClientFor(rawURL string) *http.Client {
+	if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" && u.Host != "" {
+		origin := u.Scheme + "://" + u.Host
+		testClientsMu.RLock()
+		c := testClients[origin]
+		testClientsMu.RUnlock()
+		if c != nil {
+			return c
+		}
+	}
+	return http.DefaultClient
+}
+
+func applyTestAuth(req *http.Request, token string) {
+	if token == "" {
+		return
+	}
+	parts := strings.Split(token, "|")
+	if len(parts) == 4 {
+		origin, uid, sid, secret := parts[0], parts[1], parts[2], parts[3]
+		req.AddCookie(&http.Cookie{Name: "__Host-ylreader_sid", Value: secret})
+		req.Header.Set("X-YLReader-Account", uid)
+		if sid != "" {
+			req.Header.Set("X-YLReader-Session", sid)
+		}
+		req.Header.Set("X-YLReader-CSRF", "1")
+		req.Header.Set("Origin", origin)
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
 }
 
 func seedUser(t *testing.T, pool *pgxpool.Pool) (uuid.UUID, string, string) {
@@ -149,19 +214,17 @@ func seedSource(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, rawURL, rule
 	return id
 }
 
-func doJSON(t *testing.T, method, url, token string, body []byte) (int, []byte) {
+func doJSON(t *testing.T, method, rawURL, token string, body []byte) (int, []byte) {
 	t.Helper()
-	req, err := http.NewRequest(method, url, bytes.NewReader(body))
+	req, err := http.NewRequest(method, rawURL, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := http.DefaultClient.Do(req)
+	applyTestAuth(req, token)
+	resp, err := testHTTPClientFor(rawURL).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,21 +235,42 @@ func doJSON(t *testing.T, method, url, token string, body []byte) (int, []byte) 
 
 func login(t *testing.T, base, username, password string) string {
 	t.Helper()
+	origin := strings.TrimSuffix(base, "/api/v1")
 	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
-	status, resp := doJSON(t, http.MethodPost, base+"/auth/login", "", body)
-	if status != http.StatusOK {
-		t.Fatalf("login status %d: %s", status, resp)
+	req, err := http.NewRequest(http.MethodPost, base+"/auth/login", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("X-YLReader-CSRF", "1")
+	resp, err := testHTTPClientFor(base).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login status %d: %s", resp.StatusCode, raw)
 	}
 	var out struct {
-		AccessToken string `json:"access_token"`
+		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(resp, &out); err != nil {
-		t.Fatalf("decode login: %v", err)
+	if err := json.Unmarshal(raw, &out); err != nil || out.ID == "" {
+		t.Fatalf("decode login: %v (%s)", err, raw)
 	}
-	if out.AccessToken == "" {
-		t.Fatal("empty access token")
+	var secret string
+	for _, c := range resp.Cookies() {
+		if c.Name == "__Host-ylreader_sid" {
+			secret = c.Value
+			break
+		}
 	}
-	return out.AccessToken
+	if secret == "" {
+		t.Fatal("missing v2 session cookie")
+	}
+	sid := resp.Header.Get("X-YLReader-Session")
+	return strings.Join([]string{origin, out.ID, sid, secret}, "|")
 }
 
 func sourceCount(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) int {
@@ -543,7 +627,7 @@ func TestSearchMultiSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	applyTestAuth(req, token)
 	req.Header.Set("Accept", "application/x-ndjson")
 	stream, err := ts.Client().Do(req)
 	if err != nil {

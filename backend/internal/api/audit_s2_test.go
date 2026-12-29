@@ -1,14 +1,15 @@
 package api
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yreader/backend/internal/service"
 )
@@ -55,20 +56,34 @@ func TestAuditS2UpdateProgressRejectsNULTextFields(t *testing.T) {
 	}
 }
 
-func TestAuditS2AuthMiddlewareDistinguishesCredentialVsDBErrors(t *testing.T) {
-	// Invalid/malformed JWT -> 401 unauthorized.
-	authSvc := service.NewAuthService(nil, []byte("test-secret-0123456789abcdef0123"), service.DefaultAccessTTL, 24*time.Hour)
-	srv := NewServer(Deps{Auth: authSvc})
-	h := srv.AuthMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
+func TestAuditS2BrowserAuthRejectsBearerAndUpdateSourceChecksVersion(t *testing.T) {
+	cfg, err := pgxpool.ParseConfig("host=" + t.TempDir() + " user=postgres dbname=fixture sslmode=disable connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	sessions, err := service.NewBrowserSessions(pool, service.DefaultBrowserPersistenceDays)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := NewBrowserAuth(sessions, "https://fixture.invalid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewServer(Deps{}).BrowserHandler(auth)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/books", nil)
+	req.Host = "fixture.invalid"
+	req.TLS = &tls.ConnectionState{}
 	req.Header.Set("Authorization", "Bearer not-a-jwt")
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("invalid token: want 401, got %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("bearer token on v2 boundary: want 401, got %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Verify UpdateSource checks cur.Version unconditionally before applying update.

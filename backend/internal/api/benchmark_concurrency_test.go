@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -117,6 +118,42 @@ func openPoolDirect(tb testing.TB, dsn string) *pgxpool.Pool {
 	return pool
 }
 
+func newTestBrowserAuth(tb testing.TB, pool *pgxpool.Pool, origin string) (*api.BrowserAuth, func()) {
+	tb.Helper()
+	var closePool func()
+	if pool == nil {
+		cfg, err := pgxpool.ParseConfig("host=" + tb.TempDir() + " user=postgres dbname=fixture sslmode=disable connect_timeout=1")
+		if err != nil {
+			tb.Fatalf("parse dummy pool config: %v", err)
+		}
+		p, err := pgxpool.NewWithConfig(context.Background(), cfg)
+		if err != nil {
+			tb.Fatalf("create dummy pool: %v", err)
+		}
+		pool = p
+		closePool = p.Close
+	}
+	sessions, err := service.NewBrowserSessions(pool, service.DefaultBrowserPersistenceDays)
+	if err != nil {
+		if closePool != nil {
+			closePool()
+		}
+		tb.Fatalf("init browser sessions: %v", err)
+	}
+	auth, err := api.NewBrowserAuth(sessions, origin)
+	if err != nil {
+		if closePool != nil {
+			closePool()
+		}
+		tb.Fatalf("init browser auth: %v", err)
+	}
+	return auth, func() {
+		if closePool != nil {
+			closePool()
+		}
+	}
+}
+
 func newConcurrencyServer(tb testing.TB, pool *pgxpool.Pool, ft service.Fetcher, c cache.Cache) (*httptest.Server, *http.Client, func()) {
 	tb.Helper()
 	sb := sandbox.New(sandbox.Config{ScriptTimeout: 400 * time.Millisecond}, nil)
@@ -127,7 +164,6 @@ func newConcurrencyServer(tb testing.TB, pool *pgxpool.Pool, ft service.Fetcher,
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	contentSvc := service.NewContentService(pool, ft, sb, c, store, logger)
 	deps := api.Deps{
-		Auth:         service.NewAuthService(pool, []byte("r6-concurrency-secret-key-material"), time.Minute, time.Hour),
 		Sources:      service.NewSourceService(pool),
 		Debug:        service.NewDebugService(pool, ft, sb),
 		Search:       service.NewSearchService(pool, ft, sb),
@@ -152,18 +188,22 @@ func newConcurrencyServer(tb testing.TB, pool *pgxpool.Pool, ft service.Fetcher,
 		deps.SchemaPing = func(context.Context) error { return nil }
 	}
 	srv := api.NewServer(deps)
-	ts := httptest.NewServer(srv.Handler())
-	tr := &http.Transport{
-		MaxIdleConns:        128,
-		MaxIdleConnsPerHost: 128,
-		IdleConnTimeout:     30 * time.Second,
-	}
+	ts := httptest.NewUnstartedServer(nil)
+	origin := "https://" + ts.Listener.Addr().String()
+	auth, closeAuth := newTestBrowserAuth(tb, pool, origin)
+	ts.Config.Handler = srv.BrowserHandler(auth)
+	ts.StartTLS()
+	tr := ts.Client().Transport.(*http.Transport).Clone()
+	tr.MaxIdleConns = 128
+	tr.MaxIdleConnsPerHost = 128
+	tr.IdleConnTimeout = 30 * time.Second
 	client := &http.Client{Transport: tr, Timeout: 15 * time.Second}
 	cleanup := func() {
 		client.CloseIdleConnections()
 		tr.CloseIdleConnections()
 		ts.CloseClientConnections()
 		ts.Close()
+		closeAuth()
 	}
 	return ts, client, cleanup
 }
@@ -174,12 +214,23 @@ type concurrencyFixture struct {
 	client   *http.Client
 	fetcher  *syntheticOriginFetcher
 	userID   uuid.UUID
-	token    string
+	cookie   string
+	sid      string
 	bookID   uuid.UUID
 	source1  uuid.UUID
 	source2  uuid.UUID
 	book2URL string
 	cleanup  func()
+}
+
+func (f *concurrencyFixture) applyAuth(req *http.Request) {
+	req.AddCookie(&http.Cookie{Name: "__Host-ylreader_sid", Value: f.cookie})
+	req.Header.Set("X-YLReader-Account", f.userID.String())
+	if f.sid != "" {
+		req.Header.Set("X-YLReader-Session", f.sid)
+	}
+	req.Header.Set("X-YLReader-CSRF", "1")
+	req.Header.Set("Origin", f.ts.URL)
 }
 
 func setupIntegrationConcurrencyFixture(tb testing.TB, dsn string) *concurrencyFixture {
@@ -295,7 +346,15 @@ func setupIntegrationConcurrencyFixture(tb testing.TB, dsn string) *concurrencyF
 	}
 
 	loginBody, _ := json.Marshal(map[string]string{"username": username, "password": password})
-	resp, err := client.Post(ts.URL+"/api/v1/auth/login", "application/json", bytes.NewReader(loginBody))
+	loginReq, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/login", bytes.NewReader(loginBody))
+	if err != nil {
+		cleanupAll()
+		tb.Fatalf("login request: %v", err)
+	}
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("Origin", ts.URL)
+	loginReq.Header.Set("X-YLReader-CSRF", "1")
+	resp, err := client.Do(loginReq)
 	if err != nil {
 		cleanupAll()
 		tb.Fatalf("login request: %v", err)
@@ -306,12 +365,16 @@ func setupIntegrationConcurrencyFixture(tb testing.TB, dsn string) *concurrencyF
 		cleanupAll()
 		tb.Fatalf("login status %d: %s", resp.StatusCode, rawLogin)
 	}
-	var tok struct {
-		AccessToken string `json:"access_token"`
+	var cookieVal string
+	for _, c := range resp.Cookies() {
+		if c.Name == "__Host-ylreader_sid" {
+			cookieVal = c.Value
+			break
+		}
 	}
-	if err := json.Unmarshal(rawLogin, &tok); err != nil || tok.AccessToken == "" {
+	if cookieVal == "" {
 		cleanupAll()
-		tb.Fatalf("decode login token: %v", err)
+		tb.Fatalf("missing v2 session cookie")
 	}
 
 	return &concurrencyFixture{
@@ -320,7 +383,8 @@ func setupIntegrationConcurrencyFixture(tb testing.TB, dsn string) *concurrencyF
 		client:   client,
 		fetcher:  ft,
 		userID:   userID,
-		token:    tok.AccessToken,
+		cookie:   cookieVal,
+		sid:      resp.Header.Get("X-YLReader-Session"),
 		bookID:   bookID,
 		source1:  s1,
 		source2:  s2,
@@ -373,7 +437,7 @@ func TestConcurrencyReadAndRelocate_NoGoroutineLeak(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			req.Header.Set("Authorization", "Bearer "+fix.token)
+			fix.applyAuth(req)
 			resp, err := fix.client.Do(req)
 			if err != nil {
 				return err
@@ -406,7 +470,7 @@ func TestConcurrencyReadAndRelocate_NoGoroutineLeak(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			req.Header.Set("Authorization", "Bearer "+fix.token)
+			fix.applyAuth(req)
 			resp, err := fix.client.Do(req)
 			if err != nil {
 				return err
@@ -447,7 +511,7 @@ func TestConcurrencyReadAndRelocate_NoGoroutineLeak(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			req.Header.Set("Authorization", "Bearer "+fix.token)
+			fix.applyAuth(req)
 			req.Header.Set("Content-Type", "application/json")
 			resp, err := fix.client.Do(req)
 			if err != nil {
@@ -500,7 +564,9 @@ func TestConcurrencyReadAndRelocate_NoGoroutineLeak(t *testing.T) {
 		SchemaPing: func(context.Context) error { return nil },
 		Log:        logger,
 	})
-	handler := srv.Handler()
+	auth, closeAuth := newTestBrowserAuth(t, nil, "https://fixture.invalid")
+	defer closeAuth()
+	handler := srv.BrowserHandler(auth)
 
 	ctx := context.Background()
 	missLatencies := runConcurrent100(t, func(worker int) error {
@@ -532,6 +598,8 @@ func TestConcurrencyReadAndRelocate_NoGoroutineLeak(t *testing.T) {
 		}
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+		req.Host = "fixture.invalid"
+		req.TLS = &tls.ConnectionState{}
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
 			return fmt.Errorf("readyz status=%d", rec.Code)
@@ -573,7 +641,7 @@ func BenchmarkConcurrencyContentRead100(b *testing.B) {
 		// 预热第 0 章缓存
 		req, _ := http.NewRequest(http.MethodGet,
 			fmt.Sprintf("%s/api/v1/books/%s/content?chapter_index=0", fix.ts.URL, fix.bookID), nil)
-		req.Header.Set("Authorization", "Bearer "+fix.token)
+		fix.applyAuth(req)
 		resp, err := fix.client.Do(req)
 		if err != nil {
 			b.Fatalf("warmup: %v", err)
@@ -591,7 +659,7 @@ func BenchmarkConcurrencyContentRead100(b *testing.B) {
 				if err != nil {
 					return err
 				}
-				r.Header.Set("Authorization", "Bearer "+fix.token)
+				fix.applyAuth(r)
 				res, err := fix.client.Do(r)
 				if err != nil {
 					return err
@@ -616,12 +684,14 @@ func BenchmarkConcurrencyContentRead100(b *testing.B) {
 	ctx := context.Background()
 	_ = memCache.SetEX(ctx, "yreader:cache:content:bench:0", []byte("基准缓存正文"), time.Minute)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	auth, closeAuth := newTestBrowserAuth(b, nil, "https://fixture.invalid")
+	defer closeAuth()
 	handler := api.NewServer(api.Deps{
 		DBPing:     func(context.Context) error { return nil },
 		RedisPing:  func(context.Context) error { return nil },
 		SchemaPing: func(context.Context) error { return nil },
 		Log:        logger,
-	}).Handler()
+	}).BrowserHandler(auth)
 
 	lat := make([]time.Duration, 0, 256)
 	b.ResetTimer()
@@ -632,6 +702,8 @@ func BenchmarkConcurrencyContentRead100(b *testing.B) {
 			}
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+			req.Host = "fixture.invalid"
+			req.TLS = &tls.ConnectionState{}
 			handler.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
 				return fmt.Errorf("status=%d", rec.Code)

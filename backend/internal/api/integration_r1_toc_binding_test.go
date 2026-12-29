@@ -155,7 +155,7 @@ func TestIntegrationR1TOCFetchBindingIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.Header.Set("Authorization", "Bearer "+token)
+			applyTestAuth(req, token)
 			type response struct {
 				status int
 				body   []byte

@@ -31,7 +31,7 @@ lint:
 # `make -o` 只能跳过 prerequisite，无法跳过 recipe 内部的 `&&` 链。
 migrate:
 	@$(DB_GUARD) --mode migrate && \
-	  cd backend && $(GO) run ./cmd/migrator schema up
+	  cd backend && $(GO) run ./cmd/migrator schema-v2 up
 
 # 集成测试库（幂等）：门禁 → DROP → CREATE → schema，四步同链，任一步失败即停止。
 # 需要 DATABASE_URL（维护库，仅允许 postgres）与 TEST_DATABASE_URL（仅 yreader_test）；

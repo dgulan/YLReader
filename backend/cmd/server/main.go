@@ -5,8 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -31,14 +29,13 @@ import (
 	"yreader/backend/internal/pkg/cache"
 	"yreader/backend/internal/pkg/crypto"
 	"yreader/backend/internal/pkg/storage"
-	"yreader/backend/internal/repository"
 	"yreader/backend/internal/service"
 )
 
 func main() {
 	var err error
 	switch {
-	case len(os.Args) == 1:
+	case len(os.Args) == 1 || (len(os.Args) == 2 && os.Args[1] == "--browser-v2"):
 		err = run()
 	case len(os.Args) == 2 && os.Args[1] == "--v2-ready-probe":
 		err = v2ReadyProbe()
@@ -49,10 +46,8 @@ func main() {
 		} else {
 			fmt.Fprintln(os.Stdout, "Password replaced; previous sessions revoked")
 		}
-	case len(os.Args) == 2 && os.Args[1] == "--browser-v2":
-		err = runVariant(true)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: server [--browser-v2|--v2-ready-probe]")
+		fmt.Fprintln(os.Stderr, "usage: server [--browser-v2|--v2-ready-probe|--v2-reset-password]")
 		os.Exit(2)
 	}
 	if err != nil {
@@ -60,11 +55,8 @@ func main() {
 	}
 }
 
-// run is the unchanged v1 deployment family for the historical artifacts.
-// The v2 entry selects only cookie auth; a failed v2 startup never falls back.
-func run() error { return runVariant(false) }
-
-func runVariant(v2 bool) error {
+// run starts the YLReader v2 browser-session HTTPS server.
+func run() error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	importTimeout, err := parseImportTimeout(os.Getenv("LOCAL_IMPORT_TIMEOUT"))
 	if err != nil {
@@ -81,29 +73,10 @@ func runVariant(v2 bool) error {
 		return err
 	}
 	env := strings.TrimSpace(os.Getenv("ENVIRONMENT"))
-	var secret string
-	var endpoints v2EntranceConfig
-	if v2 {
-		endpoints, err = v2Entrances()
-		if err != nil {
-			log.Error("invalid v2 HTTPS configuration", "reason", err.Error())
-			return err
-		}
-	} else {
-		secret = os.Getenv("JWT_SECRET")
-		if err := validateJWTSecret(secret, env); err != nil {
-			log.Error("invalid JWT_SECRET", "error", err)
-			return err
-		}
-		if len(secret) == 0 {
-			ephemeral := make([]byte, 32)
-			if _, err := rand.Read(ephemeral); err != nil {
-				log.Error("generate development JWT_SECRET", "error", err)
-				return err
-			}
-			secret = base64.RawStdEncoding.EncodeToString(ephemeral)
-			log.Warn("JWT_SECRET not set; using ephemeral development secret")
-		}
+	endpoints, err := v2Entrances()
+	if err != nil {
+		log.Error("invalid v2 HTTPS configuration", "reason", err.Error())
+		return err
 	}
 
 	storageDir := strings.TrimSpace(os.Getenv("STORAGE_DIR"))
@@ -138,52 +111,47 @@ func runVariant(v2 bool) error {
 	// On the single supported LocalFS volume, hold both leases for the
 	// entire product lifetime (including job drain). Backups refuse an
 	// active instance instead of pretending a PG dump covers its files.
-	if v2 {
-		fileLease, e := storage.V2StorageLease(storageDir, false)
-		if e != nil {
-			log.Error("v2 storage requires a ready volume outside maintenance")
-			return e
-		}
-		defer fileLease.Close()
-		leaseCtx, stopLease := context.WithTimeout(ctx, 5*time.Second)
-		holder, e := pool.Acquire(leaseCtx)
-		if e != nil {
-			stopLease()
-			return errors.New("v2 maintenance connection unavailable")
-		}
-		session := holder.Hijack()
-		defer func() {
-			end, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = session.Close(end)
-		}()
-		e = migration.V2Lease(leaseCtx, session, false)
-		stopLease()
-		if e != nil {
-			log.Error("v2 database maintenance in progress")
-			return e
-		}
-		watchCtx, stopWatch := context.WithCancel(ctx)
-		watchDone := make(chan struct{})
-		defer func() { stopWatch(); <-watchDone }()
-		go func() {
-			defer close(watchDone)
-			if e := migration.WatchV2Lease(watchCtx, session); e != nil {
-				log.Error("v2 stopping: database maintenance lease lost")
-				cancelRuntime(e)
-			}
-		}()
+	fileLease, e := storage.V2StorageLease(storageDir, false)
+	if e != nil {
+		log.Error("v2 storage requires a ready volume outside maintenance")
+		return e
 	}
-	checkSchema := func(c context.Context) error { return repository.CheckSchema(c, pool) }
-	if v2 {
-		checkSchema = func(c context.Context) error {
-			var app bool
-			if e := pool.QueryRow(c, "SELECT current_user=session_user AND current_user='ylreader_app' AND NOT pg_catalog.has_schema_privilege(current_user,'public','CREATE')").Scan(&app); e != nil || !app {
-				return errors.New("v2 runtime requires the dedicated low-privilege app role")
-			}
-			_, e := migration.CheckV2(c, pool)
-			return e
+	defer fileLease.Close()
+	leaseCtx, stopLease := context.WithTimeout(ctx, 5*time.Second)
+	holder, e := pool.Acquire(leaseCtx)
+	if e != nil {
+		stopLease()
+		return errors.New("v2 maintenance connection unavailable")
+	}
+	session := holder.Hijack()
+	defer func() {
+		end, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = session.Close(end)
+	}()
+	e = migration.V2Lease(leaseCtx, session, false)
+	stopLease()
+	if e != nil {
+		log.Error("v2 database maintenance in progress")
+		return e
+	}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	watchDone := make(chan struct{})
+	defer func() { stopWatch(); <-watchDone }()
+	go func() {
+		defer close(watchDone)
+		if e := migration.WatchV2Lease(watchCtx, session); e != nil {
+			log.Error("v2 stopping: database maintenance lease lost")
+			cancelRuntime(e)
 		}
+	}()
+	checkSchema := func(c context.Context) error {
+		var app bool
+		if e := pool.QueryRow(c, "SELECT current_user=session_user AND current_user='ylreader_app' AND NOT pg_catalog.has_schema_privilege(current_user,'public','CREATE')").Scan(&app); e != nil || !app {
+			return errors.New("v2 runtime requires the dedicated low-privilege app role")
+		}
+		_, e := migration.CheckV2(c, pool)
+		return e
 	}
 	schemaCtx, schemaCancel := context.WithTimeout(ctx, 5*time.Second)
 	err = checkSchema(schemaCtx)
@@ -211,52 +179,38 @@ func runVariant(v2 bool) error {
 		return err
 	}
 
-	var authSvc *service.AuthService
-	var authV2 *api.BrowserAuth
-	var browserSessions *service.BrowserSessions
-	var seed func(context.Context, string, string) (bool, error)
-	if v2 {
-		keep := service.DefaultBrowserPersistenceDays
-		if raw := os.Getenv("YLREADER_V2_REMEMBER_DAYS"); raw != "" {
-			keep, err = strconv.Atoi(raw)
-			if err != nil {
-				log.Error("invalid v2 session retention")
-				return err
-			}
+	keep := service.DefaultBrowserPersistenceDays
+	if raw := os.Getenv("YLREADER_V2_REMEMBER_DAYS"); raw != "" {
+		keep, err = strconv.Atoi(raw)
+		if err != nil {
+			log.Error("invalid v2 session retention")
+			return err
 		}
-		browser, e := service.NewBrowserSessions(pool, keep)
-		if e != nil {
-			log.Error("invalid v2 browser session configuration")
-			return e
-		}
-		authV2, e = api.NewBrowserAuthWithEntrance(browser, endpoints.primary.entrance)
-		if e != nil {
-			log.Error("invalid v2 browser origin")
-			return e
-		}
-		seed = browser.SeedAdmin
-		browserSessions = browser
-	} else {
-		authSvc = service.NewAuthService(pool, []byte(secret), service.DefaultAccessTTL, 30*24*time.Hour)
-		seed = authSvc.EnsureSeedUser
+	}
+	browserSessions, e := service.NewBrowserSessions(pool, keep)
+	if e != nil {
+		log.Error("invalid v2 browser session configuration")
+		return e
+	}
+	authV2, e := api.NewBrowserAuthWithEntrance(browserSessions, endpoints.primary.entrance)
+	if e != nil {
+		log.Error("invalid v2 browser origin")
+		return e
 	}
 
-	// 缓存与就绪探针共享一个 Redis 客户端，避免双配置探测错位。
+	// 缓存与就绪探针共享一个 Valkey/Redis 客户端，避免双配置探测错位。
 	var contentCache cache.Cache
-	cacheURL, cacheAddr := os.Getenv("REDIS_URL"), os.Getenv("REDIS_ADDR")
-	if v2 {
-		cacheURL, cacheAddr = os.Getenv("VALKEY_URL"), ""
-		if cacheURL == "" && !isDevelopmentEnv(env) {
-			log.Error("VALKEY_URL is required for v2 production")
-			return errors.New("v2 production cache/admission is mandatory")
-		}
+	cacheURL := os.Getenv("VALKEY_URL")
+	if cacheURL == "" && !isDevelopmentEnv(env) {
+		log.Error("VALKEY_URL is required for v2 production")
+		return errors.New("v2 production cache/admission is mandatory")
 	}
-	redisCache, err := cache.ConfiguredRedis(cacheURL, cacheAddr, time.Second)
+	redisCache, err := cache.ConfiguredRedis(cacheURL, "", time.Second)
 	if err != nil {
 		log.Error("invalid Redis configuration", "error", err)
 		return err
 	}
-	if v2 && redisCache != nil {
+	if redisCache != nil {
 		bindCtx, stopBinding := context.WithTimeout(ctx, 5*time.Second)
 		identity, e := migration.CheckV2(bindCtx, pool)
 		var pristine bool
@@ -275,7 +229,7 @@ func runVariant(v2 bool) error {
 	seedUser := strings.TrimSpace(os.Getenv("SEED_USERNAME"))
 	seedPass := os.Getenv("SEED_PASSWORD")
 	if seedUser != "" && seedPass != "" {
-		created, err := seed(ctx, seedUser, seedPass)
+		created, err := browserSessions.SeedAdmin(ctx, seedUser, seedPass)
 		if err != nil {
 			log.Error("seed user", "error", err)
 			return err
@@ -289,17 +243,14 @@ func runVariant(v2 bool) error {
 	var redisPing func(context.Context) error
 	if redisCache != nil {
 		contentCache = redisCache
-		redisPing = redisCache.Ping
-		if v2 {
-			redisPing = func(c context.Context) error {
-				if e := redisCache.Ping(c); e != nil {
-					return e
-				}
-				return redisCache.CheckV2Admission(c)
+		redisPing = func(c context.Context) error {
+			if e := redisCache.Ping(c); e != nil {
+				return e
 			}
+			return redisCache.CheckV2Admission(c)
 		}
 	} else {
-		log.Warn("Redis not configured; content cache falls back to in-memory and readiness omits Redis")
+		log.Warn("Valkey not configured; content cache falls back to in-memory and readiness omits Redis")
 		contentCache = cache.NewMemory()
 	}
 	var admission fetcher.AdmissionStore = fetcher.NewMemoryAdmission()
@@ -310,10 +261,7 @@ func runVariant(v2 bool) error {
 		DomainLimiter:    fetcher.NewDomainLimiter(admission),
 		OnBlockedRequest: api.RecordBlockedRequest,
 	})
-	var sourceImportFetcher service.Fetcher = ft
-	if v2 {
-		sourceImportFetcher = ft.ForSourceImport()
-	}
+	sourceImportFetcher := ft.ForSourceImport()
 	sandboxCfg.OnEvaluation = api.RecordSandboxEvaluation
 	sb := sandbox.New(sandboxCfg, sandboxFetcher{ft: ft})
 	var sandboxPing func(context.Context) error
@@ -351,19 +299,17 @@ func runVariant(v2 bool) error {
 	// Notify 仅降低延迟；shutdownCtx 由信号驱动，退出时 30s 内等待在跑任务收尾。
 	shutdownCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if browserSessions != nil {
-		pruneCtx, cancelPrune := context.WithCancel(shutdownCtx)
-		pruned := make(chan struct{})
-		go func() {
-			defer close(pruned)
-			browserSessions.RunPruning(pruneCtx, 5*time.Minute, func(err error) {
-				if err != nil {
-					log.Warn("browser session pruning failed")
-				}
-			})
-		}()
-		defer func() { cancelPrune(); <-pruned }()
-	}
+	pruneCtx, cancelPrune := context.WithCancel(shutdownCtx)
+	pruned := make(chan struct{})
+	go func() {
+		defer close(pruned)
+		browserSessions.RunPruning(pruneCtx, 5*time.Minute, func(err error) {
+			if err != nil {
+				log.Warn("browser session pruning failed")
+			}
+		})
+	}()
+	defer func() { cancelPrune(); <-pruned }()
 
 	tocSvc := service.NewTOCService(pool, ft, sb)
 	contentSvc := service.NewContentService(pool, ft, sb, contentCache, storageProvider, log)
@@ -407,12 +353,11 @@ func runVariant(v2 bool) error {
 		shutdownWorkers(shutdownTimeout)
 	}()
 
-	bookSvc := service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb).WithImportedCovers(v2).WithJobNotifier(wp.Notify)
-	if v2 && os.Getenv("YLREADER_V2_COVER_CACHE") == "1" {
+	bookSvc := service.NewBookService(pool, storageProvider, log).WithFetcher(ft, sb).WithImportedCovers(true).WithJobNotifier(wp.Notify)
+	if os.Getenv("YLREADER_V2_COVER_CACHE") == "1" {
 		defer bookSvc.WithCoverCache(shutdownCtx, "/cover-cache", storageDir)()
 	}
 	srv := api.NewServer(api.Deps{
-		Auth:               authSvc,
 		Sources:            service.NewSourceService(pool).WithFetcher(sourceImportFetcher),
 		Debug:              service.NewDebugService(pool, ft, sb),
 		Search:             service.NewSearchService(pool, ft, sb).WithLogger(log).WithSearchDiagnostics(os.Getenv("YLREADER_SEARCH_DIAGNOSTICS") == "1").WithCoverRegistrar(bookSvc.AllowSearchCover),
@@ -424,8 +369,8 @@ func runVariant(v2 bool) error {
 		Content:            contentSvc,
 		Import:             service.NewImportService(pool, storageProvider, log).WithJobNotifier(wp.Notify),
 		ImportTimeout:      importTimeout,
-		BoundImportStaging: v2,
-		ReportOverdueJobs:  v2,
+		BoundImportStaging: true,
+		ReportOverdueJobs:  true,
 		Settings:           service.NewSettingsService(pool, log),
 		Bookmarks:          service.NewBookmarkService(pool, log),
 		ReplaceRules:       service.NewReplaceRuleService(pool, log),
@@ -442,11 +387,9 @@ func runVariant(v2 bool) error {
 	if opsAddr == "" {
 		opsAddr = "127.0.0.1:9090"
 	}
-	if v2 {
-		host, _, err := net.SplitHostPort(opsAddr)
-		if err != nil || (host != "127.0.0.1" && host != "::1") {
-			return errors.New("v2 operations listener must remain on loopback")
-		}
+	host, _, err := net.SplitHostPort(opsAddr)
+	if err != nil || (host != "127.0.0.1" && host != "::1") {
+		return errors.New("v2 operations listener must remain on loopback")
 	}
 	opsSrv := &http.Server{
 		Addr:              opsAddr,
@@ -458,30 +401,22 @@ func runVariant(v2 bool) error {
 	if port == "" {
 		port = "8080"
 	}
-	httpSrv := &http.Server{
-		Addr:              ":" + port,
-		Handler:           srv.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
+	handler := srv.BrowserHandler(authV2)
+	root := os.Getenv("YLREADER_V2_STATIC_DIR")
+	if root != "" {
+		handler, err = v2StaticHandler(root, handler)
+		if err != nil {
+			log.Error("v2 application shell missing")
+			return err
+		}
+	} else if !isDevelopmentEnv(env) {
+		return errors.New("v2 production requires a built Vue shell")
 	}
-
+	httpSrv := v2HTTPServer(endpoints.primary, ctx, authV2.AtEntrance(endpoints.primary.entrance, handler))
 	var publicHTTP *http.Server
-	if v2 {
-		handler := srv.BrowserHandler(authV2)
-		root := os.Getenv("YLREADER_V2_STATIC_DIR")
-		if root != "" {
-			handler, err = v2StaticHandler(root, handler)
-			if err != nil {
-				log.Error("v2 application shell missing")
-				return err
-			}
-		} else if !isDevelopmentEnv(env) {
-			return errors.New("v2 production requires a built Vue shell")
-		}
-		httpSrv = v2HTTPServer(endpoints.primary, ctx, authV2.AtEntrance(endpoints.primary.entrance, handler))
-		if endpoints.public != nil {
-			ep := *endpoints.public
-			publicHTTP = v2HTTPServer(ep, ctx, authV2.AtEntrance(ep.entrance, handler))
-		}
+	if endpoints.public != nil {
+		ep := *endpoints.public
+		publicHTTP = v2HTTPServer(ep, ctx, authV2.AtEntrance(ep.entrance, handler))
 	}
 
 	srvCtx, srvCancel := context.WithCancel(shutdownCtx)
@@ -505,16 +440,11 @@ func runVariant(v2 bool) error {
 	}()
 
 	log.Info("yreader backend listening", "port", port, "ops_addr", opsAddr)
-	var mainErr error
-	if v2 {
-		go endpoints.primary.cert.watch(srvCtx, log, "primary")
-		if endpoints.public != nil {
-			go endpoints.public.cert.watch(srvCtx, log, "public")
-		}
-		mainErr = serveV2WithDrain(srvCtx, httpSrv, publicHTTP, sharedDrainContext)
-	} else {
-		mainErr = serveUntilCanceledWithDrain(srvCtx, httpSrv, httpSrv.ListenAndServe, sharedDrainContext)
+	go endpoints.primary.cert.watch(srvCtx, log, "primary")
+	if endpoints.public != nil {
+		go endpoints.public.cert.watch(srvCtx, log, "public")
 	}
+	mainErr := serveV2WithDrain(srvCtx, httpSrv, publicHTTP, sharedDrainContext)
 	srvCancel()
 	opsErr := <-opsErrCh
 	if mainErr != nil {

@@ -101,7 +101,7 @@ func (s wave24Server) request(ctx context.Context, method, path string, body []b
 	if err != nil {
 		return wave24HTTP{err: err}
 	}
-	req.Header.Set("Authorization", "Bearer "+s.token)
+	applyTestAuth(req, s.token)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

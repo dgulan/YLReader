@@ -257,7 +257,7 @@ func TestWave17ImportURLIdempotencyContract(t *testing.T) {
 				t.Fatal(err)
 			}
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+token)
+			applyTestAuth(req, token)
 			for _, key := range tc.keys {
 				req.Header.Add("Idempotency-Key", key)
 			}
