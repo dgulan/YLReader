@@ -11,6 +11,9 @@ import ReaderView from './ReaderView.vue'
 
 const owner = 'field-r1-owner', id = 'field-r1-book', source = 'field-r1-source'
 const account = { id: owner, username: owner, role: 'user' as const, created_at: '' }
+const recoverAccount = async () => Response.json(account, {
+  headers: { 'X-YLReader-Session': '11111111-1111-4111-8111-111111111111' },
+})
 const book: Model<'Book'> = { id, name: '合成书', author: '', book_type: 'online', active_source_id: source, status: 'unknown', total_chapters: 3, version: 1, created_at: '', updated_at: '' }
 const chapter = (index: number): Model<'Chapter'> => ({ id: index + 1, chapter_index: index, sort_order: index, title: '章节' + index, normalized_title: 'n:' + index, url: 'https://fixture.invalid/' + index, word_count: 12, is_volume: false, is_overridden: false })
 const body = (index: number): Model<'ChapterContent'> => ({ chapter: chapter(index), source_id: source, content: '合成正文段落长文本' + index, cached: false, word_count: 12, is_overridden: false, prev_chapter_index: index > 0 ? index - 4 : null, next_chapter_index: index < 8 ? index + 4 : null })
@@ -66,7 +69,7 @@ it('A09 retains a valid sparse cache hit with zero redundant fetches', async () 
 it('A05 main.ts pagehide ordering checkpoints undebounced position before same-tick invalidation and fences later owner', async () => {
   await reset()
   // Real main.ts ordering: register lifecycle before ReaderView mounts.
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(account), { status: 200 })))
+  vi.stubGlobal('fetch', vi.fn(recoverAccount))
   await startSessionLifecycle()
   expect(sessionSnapshot().state).toBe('signed-in')
   const { save } = await mount(4)
@@ -102,7 +105,7 @@ it('A05 main.ts pagehide ordering checkpoints undebounced position before same-t
 
 it('R2-FE03 finishes the captured pagehide write across synchronous reader teardown', async () => {
   await reset()
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(account), { status:200 })))
+  vi.stubGlobal('fetch', vi.fn(recoverAccount))
   await startSessionLifecycle()
   await mount(4)
   vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -100, 1, 1))
@@ -120,7 +123,7 @@ it('R2-FE03 finishes the captured pagehide write across synchronous reader teard
 
 it('R2-FE03 completes the in-flight debounce write if the extra pagehide transaction fails', async () => {
   await reset()
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(account), { status:200 })))
+  vi.stubGlobal('fetch', vi.fn(recoverAccount))
   await startSessionLifecycle()
   const { save } = await mount(4)
   const key = bookKey(owner,id)

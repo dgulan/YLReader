@@ -82,7 +82,7 @@ func TestBatch1RealImportBackupRestore(t *testing.T) {
 	must(e)
 	var uid uuid.UUID
 	must(src.QueryRow(ctx, "INSERT INTO users(username,password_hash) VALUES('batch1', $1) RETURNING id", hash).Scan(&uid))
-	_, _, secret, e := auth.Login(ctx, "batch1", pw, false)
+	_, session, secret, e := auth.Login(ctx, "batch1", pw, false)
 	must(e)
 	const origin = "https://fixture.invalid"
 	a, e := api.NewBrowserAuth(auth, origin)
@@ -108,6 +108,7 @@ func TestBatch1RealImportBackupRestore(t *testing.T) {
 		req.Header.Set("Origin", origin)
 		req.Header.Set("X-YLReader-CSRF", "1")
 		req.Header.Set("X-YLReader-Account", uid.String())
+		req.Header.Set("X-YLReader-Session", session.ID.String())
 		req.AddCookie(&http.Cookie{Name: "__Host-ylreader_sid", Value: secret})
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)

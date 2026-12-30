@@ -15,6 +15,9 @@ export class BrowserSessionError extends Error {
 }
 
 const apiOrigin = '/api/v1'
+const pendingLogoutKey = 'ylreader-v2-pending-logout'
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+type LogoutTarget = { owner: string; device: string }
 type BrowserFetch = typeof fetch
 type Notify = () => void
 
@@ -50,31 +53,48 @@ export class BrowserSessionV2 {
   private generation = 0
   private device: string | null = null
   private loginIntent=0
-  private uncommittedLogin: {owner:string;device:string|null}|null=null
-  private pending: {owner: string; device: string | null} | null = null
+  private uncommittedLogin: LogoutTarget | null = null
+  private pending: LogoutTarget | null = null
   private mutation: Promise<void> = Promise.resolve()
   private recover: { generation: number; work: Promise<BrowserAccountV2 | null> } | undefined
 
   constructor(private readonly send: BrowserFetch = fetch, private readonly changed: Notify = () => {},
-    private readonly strictReceipt = false, private readonly announce: Notify = () => {},
+    private readonly strictReceipt = true, private readonly announce: Notify = () => {},
     private readonly pendingStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>) {
+    let raw: string | null | undefined
+    try { raw = pendingStorage?.getItem(pendingLogoutKey) } catch { return }
+    if (raw == null) return
     try {
-      const raw = pendingStorage?.getItem('ylreader-v2-pending-logout')
-      const p = raw ? JSON.parse(raw) : null
-      if (p && typeof p.owner === 'string' && typeof p.device === 'string') {
+      const p = JSON.parse(raw)
+      if (this.validID(p?.owner) && this.validID(p?.device)) {
         this.pending = { owner: p.owner, device: p.device }
         this.status = 'logout-unconfirmed'
-      }
-    } catch { /* In-memory fencing still applies. */ }
+      } else this.savePending(null)
+    } catch { this.savePending(null) }
   }
-  private savePending(p: {owner: string; device: string | null} | null) {
+  private savePending(p: LogoutTarget | null) {
     this.pending = p
-    try { if (p) this.pendingStorage?.setItem('ylreader-v2-pending-logout', JSON.stringify(p))
-    else this.pendingStorage?.removeItem('ylreader-v2-pending-logout') } catch { /* No credential is stored. */ }
+    try { if (p) this.pendingStorage?.setItem(pendingLogoutKey, JSON.stringify(p))
+    else this.pendingStorage?.removeItem(pendingLogoutKey) } catch { /* No credential is stored. */ }
   }
-  private receipt(r: Response) {
+  private validID(value: unknown): value is string {
+    return typeof value === 'string' && value.length > 0 &&
+      (this.strictReceipt ? uuid.test(value) : !/[\s,]/.test(value))
+  }
+  private sessionChanged(): never {
+    this.invalidate()
+    throw new BrowserSessionError(409, 'session_account_changed')
+  }
+  private requireDevice(value: string | null | undefined): string {
+    if (!this.validID(value)) this.sessionChanged()
+    return value
+  }
+  private receipt(r: Response, generation: number) {
     const v = r.headers.get('X-YLReader-Session')
-    if (this.strictReceipt && (!v || !/^[0-9a-f-]{36}$/i.test(v))) throw new BrowserSessionError(502, 'invalid_session_receipt')
+    if (!this.validID(v)) {
+      if (generation === this.generation && this.status === 'signed-in') this.invalidate()
+      throw new BrowserSessionError(502, 'invalid_session_receipt')
+    }
     return v
   }
   fixture(account: BrowserAccountV2 | null, device: string | null = null) {
@@ -124,8 +144,10 @@ export class BrowserSessionV2 {
     headers.delete('X-YLReader-Account')
     headers.delete('X-YLReader-CSRF')
     headers.delete('X-YLReader-Session')
-    if (device) headers.set('X-YLReader-Session', device)
-    if (owner) headers.set('X-YLReader-Account', owner)
+    if (owner !== undefined) {
+      headers.set('X-YLReader-Account', owner)
+      headers.set('X-YLReader-Session', this.requireDevice(device))
+    }
     if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) headers.set('X-YLReader-CSRF', '1')
     return this.send(browserPath(path), {...init, method, headers, credentials: 'same-origin', redirect: 'error', cache: 'no-store'})
   }
@@ -149,7 +171,7 @@ export class BrowserSessionV2 {
       if (generation !== this.generation) throw new BrowserSessionError(409, 'stale_session_projection')
       if (r.status === 401) { this.publish('signed-out', null); return null }
       if (!r.ok || !a) throw new BrowserSessionError(r.status, 'account_recovery_unavailable')
-      this.publish('signed-in', a, this.receipt(r))
+      this.publish('signed-in', a, this.receipt(r, generation))
       return a
     })().finally(() => { if (this.recover?.work === work) this.recover = undefined })
     this.recover = {generation, work}
@@ -166,9 +188,9 @@ export class BrowserSessionV2 {
         if(!r.ok) throw new BrowserSessionError(r.status,'login_failed')
         return {r,a:accountFrom(await r.json())}
       })
-      const device=this.receipt(r)
+      const device=this.receipt(r, g)
       if (intent!==this.loginIntent || this.generation!==g) {
-        if(device) this.uncommittedLogin={owner:a.id,device}
+        this.uncommittedLogin={owner:a.id,device}
         throw new BrowserSessionError(409, 'stale_session_projection')
       }
       this.uncommittedLogin=null
@@ -182,7 +204,8 @@ export class BrowserSessionV2 {
   logout(): Promise<void> {
     this.loginIntent++
     return this.queue(async () => {
-      const target=this.uncommittedLogin ?? this.pending ?? (this.account ? {owner:this.account.id,device:this.device} : null)
+      const target = this.uncommittedLogin ?? this.pending ??
+        (this.account ? { owner: this.account.id, device: this.requireDevice(this.device) } : null)
       if (!target) throw new BrowserSessionError(409, 'logout_owner_unknown')
       const firstAttempt = this.status !== 'logout-unconfirmed'
       this.savePending(target)
@@ -224,13 +247,12 @@ export class BrowserSessionV2 {
     if(g!==this.generation)throw new BrowserSessionError(409,'stale_session_projection')
     if(r.status===401)this.publish('signed-out',null)
     if(!r.ok)throw new BrowserSessionError(r.status, r.status===401?'unauthorized':'account_recovery_unavailable')
+    // A profile read cannot adopt a different login, even for the same user.
+    if (r.headers.get('X-YLReader-Session') !== this.requireDevice(device)) this.sessionChanged()
     const a=accountFrom(await r.json())
     throwIfAborted(signal)
     if(g!==this.generation)throw new BrowserSessionError(409,'stale_session_projection')
-    if(a.id!==owner || (device && this.receipt(r)!==device)){
-      this.invalidate()
-      throw new BrowserSessionError(409,'session_account_changed')
-    }
+    if (a.id !== owner) this.sessionChanged()
     return a
   }
 
@@ -280,7 +302,8 @@ export class BrowserSessionV2 {
     return this.queue(async () => {
       const {generation, user, device}=this.snapshot()
       if (generation!==submittedGeneration) throw new BrowserSessionError(409,unconfirmed)
-      if (!user || !device) throw new BrowserSessionError(401,'account_not_confirmed')
+      if (!user) throw new BrowserSessionError(401,'account_not_confirmed')
+      this.requireDevice(device)
       let r: Response
       try {
         r=await withDeadline(signal=>this.perform('/auth/'+kind,{

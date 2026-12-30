@@ -1,34 +1,39 @@
 import { describe, expect, it, vi } from 'vitest'
 import { BrowserSessionV2, clearLegacyBrowserCredentialKeys } from './browserSessionV2'
 
-const alice = {id:'fixture-a', username:'alice', created_at:'2026-12-15T00:00:00Z', role:'user'}
-const bob = {...alice,id:'fixture-b',username:'bob'}
+const alice = {id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', username:'alice', created_at:'2026-12-15T00:00:00Z', role:'user'}
+const bob = {...alice,id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',username:'bob'}
+const firstDevice = '11111111-1111-4111-8111-111111111111'
+const nextDevice = '22222222-2222-4222-8222-222222222222'
 const body = (v: unknown,status=200) => new Response(JSON.stringify(v),{status})
+const receipt = (user: typeof alice, device = firstDevice) =>
+  Response.json(user, {headers: {'X-YLReader-Session': device}})
 describe('v2 browser cookie transport', () => {
   it('uses a cookie only and defaults to temporary; correct origin header on writes', async () => {
-    const f=vi.fn<typeof fetch>().mockResolvedValueOnce(body({...alice,not_public:'drop'})).mockResolvedValueOnce(body([]))
+    const f=vi.fn<typeof fetch>().mockResolvedValueOnce(receipt(Object.assign({},alice,{not_public:'drop'}))).mockResolvedValueOnce(body([]))
     const s=new BrowserSessionV2(f)
     expect(await s.login('alice','fixture')).toEqual({...alice,display_name:undefined,last_login_at:undefined})
     expect(JSON.parse(String(f.mock.calls[0]?.[1]?.body))).toEqual({username:'alice',password:'fixture',remember:false})
     expect(f.mock.calls[0]?.[1]?.credentials).toBe('same-origin')
-    await s.productRequest('/books',{method:'POST',headers:{Authorization:'do-not-forward','X-YLReader-Account':'foreign'}})
+    await s.productRequest('/books',{method:'POST',headers:{Authorization:'do-not-forward','X-YLReader-Account':'foreign','X-YLReader-Session':nextDevice}})
     const h=new Headers(f.mock.calls[1]?.[1]?.headers)
     expect(h.get('Authorization')).toBeNull()
     expect(h.get('X-YLReader-CSRF')).toBe('1')
     expect(h.get('X-YLReader-Account')).toBe(alice.id)
+    expect(h.get('X-YLReader-Session')).toBe(firstDevice)
   })
   it('recovers only from authoritative me and preserves a confirmed account after ordinary network errors', async () => {
-    const f=vi.fn<typeof fetch>().mockResolvedValueOnce(body(alice)).mockRejectedValueOnce(new TypeError('offline'))
+    const f=vi.fn<typeof fetch>().mockResolvedValueOnce(receipt(alice)).mockRejectedValueOnce(new TypeError('offline'))
     const s=new BrowserSessionV2(f)
     expect((await s.restore())?.id).toBe(alice.id)
     await expect(s.restore()).rejects.toThrow('offline')
     expect(s.snapshot().user?.id).toBe(alice.id)
   })
   it('distinguishes stale-account 409 from business CAS and blocks writes until confirming the owner', async () => {
-    const f=vi.fn<typeof fetch>().mockResolvedValueOnce(body(alice))
+    const f=vi.fn<typeof fetch>().mockResolvedValueOnce(receipt(alice))
       .mockResolvedValueOnce(body({error:{code:'version_conflict'}},409))
       .mockResolvedValueOnce(body({error:{code:'session_account_changed'}},409))
-      .mockResolvedValueOnce(body(bob))
+      .mockResolvedValueOnce(receipt(bob, nextDevice))
     const s=new BrowserSessionV2(f)
     await s.restore()
     expect((await s.productRequest('/books')).status).toBe(409)
@@ -41,13 +46,13 @@ describe('v2 browser cookie transport', () => {
   it('does not adopt a late me response or automatically sign in after an unknown logout receipt', async () => {
     let reply!: (response:Response)=>void
     const f=vi.fn<typeof fetch>().mockImplementationOnce(()=>new Promise(resolve=>{reply=resolve}))
-      .mockResolvedValueOnce(body(alice)).mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(receipt(alice)).mockRejectedValueOnce(new TypeError('offline'))
       .mockResolvedValueOnce(new Response(null,{status:204}))
     const s=new BrowserSessionV2(f)
     const check=s.restore()
     await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(1))
     s.invalidate()
-    reply(body(alice))
+    reply(receipt(alice))
     await expect(check).rejects.toThrow('stale_session_projection')
     await s.restore()
     await expect(s.logout()).rejects.toThrow('offline')
@@ -68,9 +73,9 @@ it('YLB-009 releases only the stale logout intent after a confirmed account fenc
   sessionStorage.removeItem(key)
   const f=vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('offline'))
     .mockResolvedValueOnce(body({error:{code:'session_account_changed'}},409))
-    .mockResolvedValueOnce(body(bob))
-  const s=new BrowserSessionV2(f,()=>{},false,announce,sessionStorage)
-  s.fixture({...alice,role:'user'},'device-old')
+    .mockResolvedValueOnce(receipt(bob, nextDevice))
+  const s=new BrowserSessionV2(f,()=>{},true,announce,sessionStorage)
+  s.fixture({...alice,role:'user'},firstDevice)
   try {
     await expect(s.logout()).rejects.toThrow('offline')
     expect(s.snapshot().state).toBe('logout-unconfirmed')
@@ -82,7 +87,7 @@ it('YLB-009 releases only the stale logout intent after a confirmed account fenc
     expect(announce).not.toHaveBeenCalled()
     expect(f).toHaveBeenCalledTimes(2)
     expect(new Headers(f.mock.calls[1]![1]!.headers).get('X-YLReader-Account')).toBe(alice.id)
-    expect(new Headers(f.mock.calls[1]![1]!.headers).get('X-YLReader-Session')).toBe('device-old')
+    expect(new Headers(f.mock.calls[1]![1]!.headers).get('X-YLReader-Session')).toBe(firstDevice)
     expect((await s.restore())?.id).toBe(bob.id)
     expect(f.mock.calls[2]![0]).toMatch(/\/auth\/me$/)
     expect(announce).not.toHaveBeenCalled()
@@ -96,7 +101,7 @@ it('YLB-025 times out a stalled revocation and releases the serialized cookie lo
   Object.defineProperty(navigator,'locks',{configurable:true,value:{request:lock}})
   vi.useFakeTimers()
   const f=vi.fn<typeof fetch>().mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve})).mockResolvedValueOnce(new Response(null,{status:204}))
-  const s=new BrowserSessionV2(f);s.fixture({...alice,role:'user'},'device-old')
+  const s=new BrowserSessionV2(f);s.fixture({...alice,role:'user'},firstDevice)
   const revoke=s.revokeDevice('other').catch(e=>e)
   const logout=s.logout()
   try {
@@ -116,17 +121,17 @@ it('YLB-025 times out a stalled revocation and releases the serialized cookie lo
 
 it('keeps unconfirmed logout for an unrelated 409 and never clears a newer session on stale response',async()=>{
   const f=vi.fn<typeof fetch>().mockResolvedValueOnce(body({error:{code:'other_conflict'}},409))
-  const s=new BrowserSessionV2(f);s.fixture({...alice,role:'user'},'old')
+  const s=new BrowserSessionV2(f);s.fixture({...alice,role:'user'},firstDevice)
   await expect(s.logout()).rejects.toThrow('logout_unconfirmed')
   expect(s.snapshot().state).toBe('logout-unconfirmed')
   let finish!: (r:Response)=>void
   f.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
   const pending=s.logout()
   await vi.waitFor(()=>expect(f).toHaveBeenCalledTimes(2))
-  s.fixture({...bob,role:'user'},'new')
+  s.fixture({...bob,role:'user'},nextDevice)
   finish(body({error:{code:'session_account_changed'}},409))
   await expect(pending).rejects.toThrow('logout_unconfirmed')
-  expect(s.snapshot()).toMatchObject({state:'signed-in',user:{id:bob.id},device:'new'})
+  expect(s.snapshot()).toMatchObject({state:'signed-in',user:{id:bob.id},device:nextDevice})
 })
 
 it.each(['fetch', 'body'])('FM-5 times out stalled me %s and permits a new restore without stale publication', async mode => {
@@ -136,7 +141,7 @@ it.each(['fetch', 'body'])('FM-5 times out stalled me %s and permits a new resto
   const first = mode === 'fetch' ? hang as Promise<Response> : Promise.resolve({
     ok: true, status: 200, json: () => hang, headers: new Headers(),
   } as Response)
-  const f = vi.fn<typeof fetch>().mockReturnValueOnce(first).mockResolvedValueOnce(body(bob))
+  const f = vi.fn<typeof fetch>().mockReturnValueOnce(first).mockResolvedValueOnce(receipt(bob, nextDevice))
   const s = new BrowserSessionV2(f)
   try {
     const old = s.restore().catch(e => e)
@@ -147,17 +152,121 @@ it.each(['fetch', 'body'])('FM-5 times out stalled me %s and permits a new resto
     expect(await old).toMatchObject({ name: 'RequestDeadlineError' })
     expect((await s.restore())?.id).toBe(bob.id)
     expect(f).toHaveBeenCalledTimes(2)
-    late(mode === 'fetch' ? body(alice) : alice)
+    late(mode === 'fetch' ? receipt(alice) : alice)
     await vi.advanceTimersByTimeAsync(0)
     expect(s.snapshot().user?.id).toBe(bob.id)
-  } finally { late?.(mode === 'fetch' ? body(alice) : alice); vi.useRealTimers() }
+  } finally { late?.(mode === 'fetch' ? receipt(alice) : alice); vi.useRealTimers() }
 })
 
 it('P2-8 login deadline covers a stalled JSON body and releases serialized login queue',async()=>{
  vi.useFakeTimers();let finish!:(v:unknown)=>void
- const stalled=body(alice);vi.spyOn(stalled,'json').mockReturnValue(new Promise(resolve=>{finish=resolve}))
- const f=vi.fn<typeof fetch>().mockResolvedValueOnce(stalled).mockResolvedValueOnce(body(bob))
+ const stalled=receipt(alice);vi.spyOn(stalled,'json').mockReturnValue(new Promise(resolve=>{finish=resolve}))
+ const f=vi.fn<typeof fetch>().mockResolvedValueOnce(stalled).mockResolvedValueOnce(receipt(bob, nextDevice))
  const s=new BrowserSessionV2(f), first=s.login('alice','x').catch(e=>e)
  try {await vi.advanceTimersByTimeAsync(15000);expect(f.mock.calls[0]![1]!.signal!.aborted).toBe(true);expect(await first).toMatchObject({name:'RequestDeadlineError'});expect((await s.login('bob','x')).id).toBe(bob.id)}
  finally{finish?.(alice);await first;vi.useRealTimers()}
+})
+
+describe('required account and device headers', () => {
+  const key = 'ylreader-v2-pending-logout'
+  it.each(['login', 'restore'] as const)('never publishes a signed-in state without a valid %s receipt', async operation => {
+    const f = vi.fn<typeof fetch>()
+    const s = new BrowserSessionV2(f)
+    for (const response of [body(alice), receipt(alice, '-'.repeat(36)), receipt(alice, firstDevice + ', ' + firstDevice)]) {
+      f.mockResolvedValueOnce(response)
+      await expect(operation === 'login' ? s.login('alice', 'fixture') : s.restore())
+        .rejects.toMatchObject({status: 502, message: 'invalid_session_receipt'})
+      expect(s.snapshot()).toMatchObject({state: 'unknown', user: null, device: null})
+    }
+  })
+
+  it.each([null, nextDevice, firstDevice + ', ' + firstDevice])('invalidates the old tab on profile receipt %s and recovers only via me', async device => {
+    const f = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(receipt(alice))
+      .mockResolvedValueOnce(device === null ? body(alice) : receipt(alice, device))
+      .mockResolvedValueOnce(receipt(alice, nextDevice))
+      .mockResolvedValueOnce(body([]))
+    const s = new BrowserSessionV2(f)
+    await s.restore()
+    const before = s.snapshot().generation
+    await expect(s.profile()).rejects.toMatchObject({status: 409, message: 'session_account_changed'})
+    expect(s.snapshot()).toMatchObject({state: 'unknown', user: null, device: null, generation: before + 1})
+    await expect(s.productRequest('/books')).rejects.toThrow('account_not_confirmed')
+    expect(f).toHaveBeenCalledTimes(2)
+    await s.restore()
+    await s.devices()
+    const headers = new Headers(f.mock.calls[3]![1]!.headers)
+    expect(headers.get('X-YLReader-Account')).toBe(alice.id)
+    expect(headers.get('X-YLReader-Session')).toBe(nextDevice)
+  })
+
+  it('rejects incomplete signed-in projections before sending or persisting a logout', async () => {
+    const f = vi.fn<typeof fetch>()
+    const storage = {getItem: vi.fn(() => null), setItem: vi.fn(), removeItem: vi.fn()}
+    const s = new BrowserSessionV2(f, undefined, true, undefined, storage)
+    for (const run of [() => s.productRequest('/books'), () => s.devices(), () => s.revokeDevice(),
+      () => s.changePassword('x','y'), () => s.rename('x','y'), () => s.updateCredentials('x',{username:'y'}), () => s.logout()]) {
+      s.fixture({...alice, role:'user'}, null)
+      await expect(run()).rejects.toMatchObject({status:409, message:'session_account_changed'})
+      expect(s.snapshot().state).toBe('unknown')
+    }
+    expect(f).not.toHaveBeenCalled()
+    expect(storage.setItem).not.toHaveBeenCalled()
+  })
+
+  it.each(['{', '{}', JSON.stringify({owner:alice.id}), JSON.stringify({owner:alice.id,device:''}),
+    JSON.stringify({owner:alice.id,device:'invalid'}), JSON.stringify({device:firstDevice})])('discards incomplete pending logout %s', async raw => {
+    const f = vi.fn<typeof fetch>().mockResolvedValueOnce(receipt(alice, nextDevice))
+    const storage = {getItem: () => raw, setItem: vi.fn(), removeItem: vi.fn()}
+    const s = new BrowserSessionV2(f, undefined, true, undefined, storage)
+    expect(s.snapshot().state).toBe('unknown')
+    expect(storage.removeItem).toHaveBeenCalledWith(key)
+    await expect(s.logout()).rejects.toThrow('logout_owner_unknown')
+    expect(f).not.toHaveBeenCalled()
+    await s.restore()
+    expect(s.snapshot().device).toBe(nextDevice)
+  })
+
+  it('retries logout only for the persisted device, even after the same account logged in again', async () => {
+    const storage = {getItem: () => JSON.stringify({owner:alice.id, device:firstDevice}), setItem:vi.fn(), removeItem:vi.fn()}
+    const f = vi.fn<typeof fetch>().mockResolvedValueOnce(body({error:{code:'session_account_changed'}},409))
+      .mockResolvedValueOnce(receipt(alice, nextDevice))
+    const s = new BrowserSessionV2(f, undefined, true, undefined, storage)
+    await expect(s.restore()).rejects.toThrow('logout_unconfirmed')
+    await expect(s.logout()).rejects.toMatchObject({status:409, message:'session_account_changed'})
+    expect(storage.removeItem).toHaveBeenCalledWith(key)
+    const headers = new Headers(f.mock.calls[0]![1]!.headers)
+    expect(headers.get('X-YLReader-Account')).toBe(alice.id)
+    expect(headers.get('X-YLReader-Session')).toBe(firstDevice)
+    expect(headers.get('X-YLReader-CSRF')).toBe('1')
+    await s.restore()
+    expect(s.snapshot().device).toBe(nextDevice)
+    expect(f.mock.calls.map(([url]) => url)).toEqual(['/api/v1/auth/logout','/api/v1/auth/me'])
+  })
+})
+
+it('invalidates a previously confirmed session on a missing restore receipt', async () => {
+  const f = vi.fn<typeof fetch>().mockResolvedValueOnce(receipt(alice)).mockResolvedValueOnce(body(alice))
+  const s = new BrowserSessionV2(f)
+  await s.restore()
+  await expect(s.restore()).rejects.toMatchObject({status:502, message:'invalid_session_receipt'})
+  expect(s.snapshot()).toMatchObject({state:'unknown', user:null, device:null})
+  await expect(s.productRequest('/books')).rejects.toThrow('account_not_confirmed')
+  expect(f).toHaveBeenCalledTimes(2)
+})
+
+it('sends the current device when revoking another device or renaming the account', async () => {
+  const f = vi.fn<typeof fetch>().mockResolvedValueOnce(receipt(alice))
+    .mockResolvedValueOnce(new Response(null, {status:204}))
+    .mockResolvedValueOnce(new Response(null, {status:204}))
+  const s = new BrowserSessionV2(f)
+  await s.restore()
+  await s.revokeDevice(nextDevice)
+  await s.rename('current', 'renamed')
+  for (const [,init] of f.mock.calls.slice(1)) {
+    const headers = new Headers(init?.headers)
+    expect(headers.get('X-YLReader-Account')).toBe(alice.id)
+    expect(headers.get('X-YLReader-Session')).toBe(firstDevice)
+    expect(headers.get('X-YLReader-CSRF')).toBe('1')
+  }
 })

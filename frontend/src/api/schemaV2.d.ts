@@ -101,7 +101,7 @@ export interface paths {
         put?: never;
         /**
          * 登录并创建独立浏览器会话
-         * @description 默认临时，服务端24小时，持久默认30天可配1–90天，无滑动续期。只返回公开账号与安全 Cookie。
+         * @description 默认临时，服务端24小时，持久默认30天可配1–90天，无滑动续期。返回公开账号、安全 Cookie 和设备会话响应头。
          */
         post: operations["login"];
         delete?: never;
@@ -121,7 +121,7 @@ export interface paths {
         put?: never;
         /**
          * 撤销当前浏览器会话
-         * @description 无有效 Cookie 时204；已认证时核对当前账号，不枚举其他会话。
+         * @description 通过写请求校验后，无有效 Cookie 时清除 Cookie 并返回 204。已认证时必须同时校验账号和设备会话，校验失败不撤销会话或清除 Cookie。
          */
         post: operations["logout"];
         delete?: never;
@@ -1700,7 +1700,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Browser account or device changed */
+            /** @description 账号头或设备会话头缺失、重复或不匹配（session_account_changed） */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1758,7 +1758,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Name already in use or browser account or device changed */
+            /** @description Name already in use or invalid account/session headers (session_account_changed) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1821,7 +1821,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Name already in use or browser account or device changed */
+            /** @description Name already in use or invalid account/session headers (session_account_changed) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1874,7 +1874,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Browser account or device changed */
+            /** @description 账号头或设备会话头缺失、重复或不匹配（session_account_changed） */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1928,7 +1928,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Name conflict or browser account changed */
+            /** @description Name conflict or invalid account/session headers (session_account_changed) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1985,7 +1985,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Browser account or device changed */
+            /** @description 账号头或设备会话头缺失、重复或不匹配（session_account_changed） */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2019,7 +2019,7 @@ export interface operations {
             200: {
                 headers: {
                     /** @description 非秘密当前设备会话 UUID。 */
-                    "X-YLReader-Session"?: string;
+                    "X-YLReader-Session": string;
                     /** @description Secure、HttpOnly、SameSite=Lax、Path=/，不设 Domain。 */
                     "Set-Cookie"?: string;
                     [name: string]: unknown;
@@ -2070,7 +2070,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Cookie 当前账号已变化 */
+            /** @description 账号头或设备会话头缺失、重复或不匹配（session_account_changed） */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2099,7 +2099,7 @@ export interface operations {
             200: {
                 headers: {
                     /** @description 非秘密当前设备会话 UUID。 */
-                    "X-YLReader-Session"?: string;
+                    "X-YLReader-Session": string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2139,7 +2139,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            /** @description Cookie 当前账号已变化 */
+            /** @description 账号头或设备会话头缺失、重复或不匹配（session_account_changed） */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2179,7 +2179,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Cookie 当前账号已变化 */
+            /** @description 账号头或设备会话头缺失、重复或不匹配（session_account_changed） */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2222,7 +2222,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Cookie 当前账号已变化 */
+            /** @description 账号头或设备会话头缺失、重复或不匹配（session_account_changed） */
             409: {
                 headers: {
                     [name: string]: unknown;

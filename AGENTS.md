@@ -29,7 +29,9 @@
 
 - **开发语言与分层**：Go（纯静态编译，零 CGO），单向分层 `api -> service -> repository / engine`。
 - **认证与安全边界**：
-  - 仅允许同源 HTTPS 浏览器会话认证（`__Host-ylreader_sid` HttpOnly/Secure/SameSite=Lax Cookie + `X-YLReader-CSRF: 1` + `X-YLReader-Account` + `X-YLReader-Session`）。
+  - 仅允许同源 HTTPS 浏览器会话认证（`__Host-ylreader_sid` HttpOnly/Secure/SameSite=Lax Cookie）。`POST /api/v1/auth/login` 建立会话、`GET /api/v1/auth/me` 凭 Cookie 恢复会话，均无需账号头和设备会话头，成功时返回 `200` 和唯一的 `X-YLReader-Session` 设备会话 UUID。健康探针和独立运维端口不使用这两个请求头。
+  - 其他受保护请求（含有效 Cookie 的 `POST /api/v1/auth/logout`）须各携带一次 `X-YLReader-Account` 和 `X-YLReader-Session`，分别精确匹配 Cookie 对应的用户 UUID 与设备会话 UUID。认证成功后任一头缺失、重复或不匹配均返回 `409 session_account_changed`。无有效 Cookie 的注销仍清除 Cookie 并返回 `204`。
+  - 除 `GET/HEAD/OPTIONS` 外均须校验同源 `Origin`（仅缺失时回退至 `Referer`）及 `X-YLReader-CSRF: 1`，包括登录和注销。
   - 严禁接受 Bearer token 或 URL query 凭据；`/metrics` 与 `/debug/pprof/*` 仅暴露于回环运维端口（`OPS_ADDR`，默认 `127.0.0.1:9090`），公开 HTTPS 入口恒返回 `404`。
   - 书源 `header` 凭据由应用层 AES-256-GCM 信封加密（`YREADER_HEADER_KEY_<KID>`），日志/错误体严格脱敏。
 - **书源解析与沙箱隔离**：

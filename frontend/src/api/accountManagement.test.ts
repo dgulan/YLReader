@@ -1,11 +1,12 @@
 import { expect,it,vi } from 'vitest'
 import { BrowserSessionV2 } from './browserSessionV2'
 const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-const login=()=>new Response(JSON.stringify({id,username:'fixture',role:'user',created_at:''}),{headers:{'X-YLReader-Session':id}})
+const device='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const login=()=>new Response(JSON.stringify({id,username:'fixture',role:'user',created_at:''}),{headers:{'X-YLReader-Session':device}})
 it('keeps the account for a wrong current password; clears it only on confirmed change',async()=>{
   const f=vi.fn<typeof fetch>().mockResolvedValueOnce(login()).mockResolvedValueOnce(new Response(null,{status:422})).mockResolvedValueOnce(new Response(null,{status:204}))
   const announce=vi.fn()
-  const s=new BrowserSessionV2(f,undefined,false,announce)
+  const s=new BrowserSessionV2(f,undefined,true,announce)
   await s.login('fixture','synthetic')
   await expect(s.changePassword('wrong','replacementfixture')).rejects.toThrow('invalid_current_password')
   expect(s.snapshot().user?.id).toBe(id)
@@ -13,7 +14,7 @@ it('keeps the account for a wrong current password; clears it only on confirmed 
   expect(s.snapshot().state).toBe('signed-out')
   const h=new Headers(f.mock.calls[2]?.[1]?.headers)
   expect(h.get('X-YLReader-Account')).toBe(id)
-  expect(h.get('X-YLReader-Session')).toBe(id)
+  expect(h.get('X-YLReader-Session')).toBe(device)
   expect(h.get('X-YLReader-CSRF')).toBe('1')
   expect(announce).toHaveBeenCalledTimes(2)
 })
@@ -46,13 +47,13 @@ it.each([409,500,503,'network'] as const)('invalidates on uncertain combined res
 })
 it('combined credentials update sends one request with expected account/device and signs out once',async()=>{
  const f=vi.fn<typeof fetch>().mockResolvedValueOnce(login()).mockResolvedValueOnce(new Response(null,{status:204}))
- const announce=vi.fn(),s=new BrowserSessionV2(f,undefined,false,announce)
+ const announce=vi.fn(),s=new BrowserSessionV2(f,undefined,true,announce)
  await s.login('fixture','synthetic')
  await s.updateCredentials('old',{username:'new',password:'NewPass99'})
  expect(f).toHaveBeenCalledTimes(2);expect(f.mock.calls[1]![0]).toBe('/api/v1/auth/credentials')
  const init=f.mock.calls[1]![1]!,headers=new Headers(init.headers)
  expect(JSON.parse(String(init.body))).toEqual({current_password:'old',new_username:'new',new_password:'NewPass99'})
- expect(headers.get('X-YLReader-Account')).toBe(id);expect(headers.get('X-YLReader-Session')).toBe(id);expect(headers.get('X-YLReader-CSRF')).toBe('1')
+ expect(headers.get('X-YLReader-Account')).toBe(id);expect(headers.get('X-YLReader-Session')).toBe(device);expect(headers.get('X-YLReader-CSRF')).toBe('1')
  expect(s.snapshot().state).toBe('signed-out');expect(announce).toHaveBeenCalledTimes(2)
 })
 it('queued credential write does not cross a replaced account projection',async()=>{

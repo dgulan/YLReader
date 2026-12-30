@@ -12,11 +12,11 @@ info:
     ## 全局约定
     - 所有路径前缀 `/api/v1`（健康检查除外）。
     - 字段命名一律 `snake_case`，与 `docs/schema.sql` 对齐。
-    - 认证：同源 HTTPS Cookie。除 /auth/me 恢复外，受保护请求携带 X-YLReader-Account；所有写入同时要求同源 Origin（缺失时才核对 Referer）和 X-YLReader-CSRF: 1。无 Bearer 或 refresh。
+    - 认证：仅允许同源 HTTPS Cookie。POST /auth/login 建立会话，GET /auth/me 凭 Cookie 恢复会话，均无需账号头和设备会话头。健康探针和独立运维端口无需双头。除 GET/HEAD/OPTIONS 外（包括登录和注销），均要求同源 Origin（仅缺失时核对 Referer）和 X-YLReader-CSRF: 1。禁止 Bearer 和 URL query 凭据，无 refresh。
     - 分页：`page` 从 1 起，`page_size` 默认 20、最大 100。
     - 时间：RFC 3339 UTC。
     - 幂等：部分创建类 POST 预留 `Idempotency-Key`；当前未启用 24h 强去重，防重取决于端点业务规则。
-    - 会话代际：登录与 me 响应的 X-YLReader-Session 是当前设备会话 UUID，不是凭据。主应用在后续请求携带该值；如提供且不再匹配，返回 409 session_account_changed。其他 API 调用方仍至少须携带 X-YLReader-Account。
+    - 会话代际：登录和恢复成功时返回 200 和唯一的 X-YLReader-Session 设备会话 UUID。其他受保护请求（含有效 Cookie 的注销）必须各携带一个 X-YLReader-Account 和 X-YLReader-Session，分别精确匹配当前用户 UUID 和设备会话 UUID。认证成功后任一头缺失、重复或不匹配均返回 409 session_account_changed。这两个标识不能替代 Cookie。
     - 并发：进度写必须带 `If-Match: "<version>"`；书源/书籍写以请求体 `version` 做乐观锁。
 
     ## 错误模型
@@ -63,6 +63,7 @@ tags:
 security:
   - browserSession: []
     expectedAccount: []
+    expectedSession: []
 
 paths:
   /auth/password:
@@ -71,6 +72,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       operationId: changeOwnPassword
       summary: Change own password and revoke all previous sessions
@@ -89,7 +91,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Invalid trusted HTTPS origin or CSRF proof }
-        '409': { description: Browser account or device changed }
+        '409': { description: 账号头或设备会话头缺失、重复或不匹配（session_account_changed） }
         '422': { description: Current password did not match }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { description: Operation not confirmed }
@@ -99,6 +101,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       operationId: changeOwnUsername
       summary: Change own login name after confirming the password
@@ -117,7 +120,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Invalid trusted HTTPS origin or CSRF proof }
-        '409': { description: Name already in use or browser account or device changed }
+        '409': { description: Name already in use or invalid account/session headers (session_account_changed) }
         '422': { description: Current password did not match }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { description: Name change unavailable or its result not confirmed }
@@ -127,6 +130,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       operationId: updateOwnCredentials
       summary: Change own login name and/or password in one transaction
@@ -148,7 +152,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Invalid trusted HTTPS origin or CSRF proof }
-        '409': { description: Name already in use or browser account or device changed }
+        '409': { description: Name already in use or invalid account/session headers (session_account_changed) }
         '422': { description: Current password did not match }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { description: Name change unavailable or its result not confirmed }
@@ -170,13 +174,14 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Operator is not an enabled administrator }
-        '409': { description: Browser account or device changed }
+        '409': { description: 账号头或设备会话头缺失、重复或不匹配（session_account_changed） }
         '503': { description: Operation not confirmed }
     post:
       tags: [auth]
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       operationId: createOrdinaryAccount
       summary: Administrator-only creation of one ordinary account
@@ -199,7 +204,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Invalid origin, CSRF proof or actor role }
-        '409': { description: Name conflict or browser account changed }
+        '409': { description: Name conflict or invalid account/session headers (session_account_changed) }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { description: Operation not confirmed }
   /auth/users/{userId}:
@@ -208,6 +213,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       operationId: setOrdinaryAccountDisabled
       summary: Administrator-only disable or re-enable an ordinary account
@@ -231,7 +237,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Invalid origin, CSRF proof or actor role }
         '404': { description: Ordinary account not found }
-        '409': { description: Browser account or device changed }
+        '409': { description: 账号头或设备会话头缺失、重复或不匹配（session_account_changed） }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { description: Operation not confirmed }
   /auth/login:
@@ -241,7 +247,7 @@ paths:
         - writeCSRF: []
       operationId: login
       summary: 登录并创建独立浏览器会话
-      description: 默认临时，服务端24小时，持久默认30天可配1–90天，无滑动续期。只返回公开账号与安全 Cookie。
+      description: 默认临时，服务端24小时，持久默认30天可配1–90天，无滑动续期。返回公开账号、安全 Cookie 和设备会话响应头。
       requestBody:
         required: true
         content:
@@ -253,6 +259,7 @@ paths:
           headers:
             X-YLReader-Session:
               description: 非秘密当前设备会话 UUID。
+              required: true
               schema: { type: string, format: uuid }
             Set-Cookie:
               description: Secure、HttpOnly、SameSite=Lax、Path=/，不设 Domain。
@@ -271,15 +278,16 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
         - writeCSRF: []
       operationId: logout
       summary: 撤销当前浏览器会话
-      description: 无有效 Cookie 时204；已认证时核对当前账号，不枚举其他会话。
+      description: 通过写请求校验后，无有效 Cookie 时清除 Cookie 并返回 204。已认证时必须同时校验账号和设备会话，校验失败不撤销会话或清除 Cookie。
       responses:
         '204': { description: 幂等完成 }
         '403': { description: TLS、Origin 或 CSRF 闸门拒绝 }
-        '409': { description: Cookie 当前账号已变化 }
+        '409': { description: 账号头或设备会话头缺失、重复或不匹配（session_account_changed） }
         '503': { description: 会话存储暂不可用，注销未确认 }
   /auth/me:
     get:
@@ -294,6 +302,7 @@ paths:
           headers:
             X-YLReader-Session:
               description: 非秘密当前设备会话 UUID。
+              required: true
               schema: { type: string, format: uuid }
           content:
             application/json:
@@ -320,13 +329,14 @@ paths:
                 items: { $ref: '#/components/schemas/BrowserDeviceSession' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '409': { description: Cookie 当前账号已变化 }
+        '409': { description: 账号头或设备会话头缺失、重复或不匹配（session_account_changed） }
         '503': { description: 会话存储暂不可用 }
     delete:
       tags: [auth]
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       operationId: revokeAllBrowserSessions
       summary: 撤销当前账号全部设备会话
@@ -334,7 +344,7 @@ paths:
         '204': { description: 撤销成功 }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: TLS、Origin 或 CSRF 闸门拒绝 }
-        '409': { description: Cookie 当前账号已变化 }
+        '409': { description: 账号头或设备会话头缺失、重复或不匹配（session_account_changed） }
         '503': { description: 会话存储暂不可用 }
   /auth/sessions/{deviceSessionId}:
     delete:
@@ -342,6 +352,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       operationId: revokeBrowserSession
       summary: 仅撤销当前账号的指定会话
@@ -355,7 +366,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: TLS、Origin 或 CSRF 闸门拒绝 }
-        '409': { description: Cookie 当前账号已变化 }
+        '409': { description: 账号头或设备会话头缺失、重复或不匹配（session_account_changed） }
         '503': { description: 会话存储暂不可用 }
 
   /sources:
@@ -398,6 +409,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [sources]
       operationId: createSource
@@ -430,6 +442,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [sources]
       operationId: importSources
@@ -465,6 +478,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [sources]
       operationId: importSourcesFromUrl
@@ -547,6 +561,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [sources]
       operationId: updateSource
@@ -577,6 +592,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [sources]
       operationId: deleteSource
@@ -597,6 +613,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [sources]
       operationId: debugSourceRule
@@ -701,6 +718,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [books]
       operationId: addBook
@@ -739,6 +757,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [books]
       operationId: importLocalBook
@@ -834,6 +853,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [books]
       operationId: updateBook
@@ -868,6 +888,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [books]
       operationId: deleteBook
@@ -922,6 +943,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [reader]
       operationId: setChapterOverride
@@ -956,6 +978,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [reader]
       operationId: deleteChapterOverride
@@ -1029,6 +1052,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [progress]
       operationId: updateProgress
@@ -1066,6 +1090,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [progress]
       operationId: switchSource
@@ -1114,6 +1139,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [books]
       operationId: addMapping
@@ -1148,6 +1174,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [books]
       operationId: deleteMapping
@@ -1182,6 +1209,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [bookmarks]
       operationId: createBookmark
@@ -1217,6 +1245,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [bookmarks]
       operationId: deleteBookmark
@@ -1251,6 +1280,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [replace-rules]
       operationId: createReplaceRule
@@ -1284,6 +1314,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [replace-rules]
       operationId: updateReplaceRule
@@ -1310,6 +1341,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [replace-rules]
       operationId: deleteReplaceRule
@@ -1328,6 +1360,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [jobs]
       operationId: cacheBook
@@ -1384,6 +1417,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [jobs]
       operationId: cancelJob
@@ -1414,6 +1448,7 @@ paths:
       security:
         - browserSession: []
           expectedAccount: []
+          expectedSession: []
           writeCSRF: []
       tags: [settings]
       operationId: patchSettings
@@ -1495,6 +1530,11 @@ components:
       in: header
       name: X-YLReader-Account
       description: 浏览器已确认的账号 UUID，非秘密。仅凭该头不能认证。
+    expectedSession:
+      type: apiKey
+      in: header
+      name: X-YLReader-Session
+      description: 登录或恢复时确认的设备会话 UUID，必须与当前 Cookie 对应。仅凭该头不能认证。
     writeCSRF:
       type: apiKey
       in: header

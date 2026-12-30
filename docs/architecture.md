@@ -542,7 +542,8 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 | 项 | 约定 |
 |---|---|
 | Base | `/api/v1`；存活与就绪探针在 `/healthz`、`/readyz`（同时兼容 `/api/v1/healthz`、`/api/v1/readyz`） |
-| 认证（V2 唯一路径） | 同源 HTTPS 浏览器会话：`__Host-ylreader_sid` Cookie（`Secure; HttpOnly; SameSite=Lax; Path=/`），非安全方法必须校验同源 `Origin`/`Referer` + `X-YLReader-CSRF: 1`；除 `GET /auth/me` 与 `POST /auth/login` 外，均须携带 `X-YLReader-Account`（及可选 `X-YLReader-Session`）防止多标签页切号串台；**绝不接受** Bearer Token 或 URL query 凭据 |
+| 认证（V2 唯一路径） | 同源 HTTPS 浏览器会话 `__Host-ylreader_sid` Cookie（`Secure; HttpOnly; SameSite=Lax; Path=/`）。`POST /auth/login` 建立会话，`GET /auth/me` 凭 Cookie 恢复会话，两者均无需账号头和设备会话头，成功时返回 `200` 及一个 `X-YLReader-Session` 设备会话 UUID。健康探针和独立运维端口无需双头。**绝不接受** Bearer Token 或 URL query 凭据 |
+| 账号和设备会话校验 | 其他受保护请求（含有效 Cookie 的 `POST /auth/logout`）须各携带一次 `X-YLReader-Account` 和 `X-YLReader-Session`，分别精确匹配当前用户 UUID 和设备会话 UUID。即使同一账号再次登录，旧标签页也不能注销新会话。注销时 Cookie 缺失或失效则清除 Cookie 并返回 `204`。 |
 | 内容类型 | 请求/响应 `application/json; charset=utf-8`（本地书导入为 `application/octet-stream`，搜索流为 `application/x-ndjson`） |
 | 命名 | JSON 一律 `snake_case`（与 DB 对齐，减少映射歧义） |
 | 分页 | `page`（1 起）+ `page_size`（默认 20，最大 100）；响应 `{items,total,page,page_size}` |
@@ -593,7 +594,7 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 | `validation_error` | 400 | 参数/JSON 结构错误 | 否 |
 | `unauthorized` | 401 | 无有效 V2 会话 Cookie / 会话已过期或被吊销 / 账号已禁用 | 否 |
 | `forbidden` | 403 | 越权访问他人资源或跨源写请求未通过 CSRF/Origin 校验 | 否 |
-| `session_account_changed` | 409 | 请求头 `X-YLReader-Account`/`X-YLReader-Session` 与当前 Cookie 所属账号/会话不一致 | 否 |
+| `session_account_changed` | 409 | 认证成功后，`X-YLReader-Account` 或 `X-YLReader-Session` 缺失、重复或与当前 Cookie 对应身份不匹配 | 否 |
 | `not_found` | 404 | 资源不存在 | 否 |
 | `conflict` | 409 | 唯一键/状态冲突（非进度） | 否 |
 | `progress_conflict` | 409 | `If-Match` 版本不匹配 | 否 |
@@ -725,7 +726,7 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 | 面 | 控制 |
 |---|---|
 | 认证 | 密码 Argon2id（`m=64MiB,t=3,p=2`）；V2 同源 HTTPS 会话 Cookie（`__Host-ylreader_sid`，数据库仅存 SHA-256 摘要，永不落盘明文令牌），配合登录并发/账号/IP 限流预算与恒定时间防枚举校验 |
-| CSRF 与切号隔离 | 所有非安全 HTTP 方法校验 `Origin`/`Referer` 精确匹配配置的 V2 Origin + `X-YLReader-CSRF: 1`；受保护端点校验 `X-YLReader-Account` / `X-YLReader-Session` 防多标签页串号 |
+| CSRF 与切号隔离 | 除 `GET/HEAD/OPTIONS` 外，所有请求（包括登录和注销）均校验 `X-YLReader-CSRF: 1` 与同源 `Origin`，仅当 `Origin` 缺失时核对 `Referer`。受保护请求同时校验账号和设备会话，详见认证约定。 |
 | 授权 | 所有查询强制 `user_id = $current_user`；`admin` 仅可管理账号，不跨租户读取书籍。`GET /content` 在读取缓存、对象存储或网络回源前，必须在 Service 首层执行 `books.Get(ctx, pool, user_id, book_id)` 校验归属 |
 | 传输 | 主服务原生 TLS 1.2+（支持证书热加载，禁用 Session Tickets）；支持主入口与可选公网入口双监听 |
 | SSRF | §3.5；`blocked_private_address` 记安全审计与 Prometheus 指标 |

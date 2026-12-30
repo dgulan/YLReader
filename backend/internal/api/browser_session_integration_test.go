@@ -139,9 +139,8 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 	t.Cleanup(ts.Close)
 	client := ts.Client()
 	client.Timeout = 8 * time.Second
-	owners := make(map[string]uuid.UUID)
-	var overrideOwner uuid.UUID
-	h := func(method, path, body string, cookie *http.Cookie, sendOrigin, csrf string) (*http.Response, []byte) {
+	receipts := make(map[string]service.BrowserPrincipal)
+	h := func(t *testing.T, method, path, body string, cookie *http.Cookie, sendOrigin, csrf string, edit func(http.Header)) (*http.Response, []byte) {
 		t.Helper()
 		r, e := http.NewRequestWithContext(ctx, method, ts.URL+"/api/v1/"+path, strings.NewReader(body))
 		if e != nil {
@@ -155,12 +154,13 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 		}
 		if cookie != nil {
 			r.AddCookie(cookie)
-			if owner := owners[cookie.Value]; owner != uuid.Nil {
-				if overrideOwner != uuid.Nil {
-					owner = overrideOwner
-				}
-				r.Header.Set(browserAccountHeader, owner.String())
+			if p, ok := receipts[cookie.Value]; ok && !(method == "GET" && path == "auth/me") {
+				r.Header.Set(browserAccountHeader, p.UserID.String())
+				r.Header.Set(browserDeviceHeader, p.DeviceSessionID.String())
 			}
+		}
+		if edit != nil {
+			edit(r.Header)
 		}
 		resp, e := client.Do(r)
 		if e != nil {
@@ -178,7 +178,7 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 	}
 	expect := func(code int, method, path, body string, cookie *http.Cookie, o, csrf string) (*http.Response, []byte) {
 		t.Helper()
-		r, b := h(method, path, body, cookie, o, csrf)
+		r, b := h(t, method, path, body, cookie, o, csrf, nil)
 		if r.StatusCode != code {
 			t.Fatalf("%s %s: wanted %d got %d", method, path, code, r.StatusCode)
 		}
@@ -209,7 +209,15 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 		if name == "bob" {
 			a = bob
 		}
-		owners[c.Value] = a
+		values := response.Header.Values(browserDeviceHeader)
+		if len(values) != 1 {
+			t.Fatal("login must return exactly one device session header")
+		}
+		device, err := uuid.Parse(values[0])
+		if err != nil || device == uuid.Nil || device.String() != values[0] {
+			t.Fatal("invalid device session receipt")
+		}
+		receipts[c.Value] = service.BrowserPrincipal{UserID: a, DeviceSessionID: device}
 		return c
 	}
 	expect(403, "POST", "auth/login", body("alice", false), nil, origin, "")
@@ -234,6 +242,9 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 	if err != nil || p3.UserID != bob {
 		t.Fatal("valid foreign account authentication failed")
 	}
+	if receipts[tmp.Value] != p1 || receipts[pers.Value] != p2 || receipts[foreign.Value] != p3 {
+		t.Fatal("login receipt does not identify the cookie's session")
+	}
 	bounds := func(id uuid.UUID, want time.Duration) time.Time {
 		var c, e time.Time
 		var d int
@@ -256,16 +267,49 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 		bounds(si.ID, time.Duration(n)*24*time.Hour)
 	}
 	for n := 0; n < 2; n++ {
-		expect(200, "GET", "auth/me", "", pers, "", "")
+		me, _ := expect(200, "GET", "auth/me", "", pers, "", "")
+		if ids := me.Header.Values(browserDeviceHeader); len(ids) != 1 || ids[0] != p2.DeviceSessionID.String() {
+			t.Fatal("headerless recovery must return the current device session")
+		}
 	}
 	if !bounds(p2.DeviceSessionID, 30*24*time.Hour).Equal(exp) {
 		t.Fatal("sliding extension")
 	}
 	expect(401, "GET", "books", "", nil, "", "")
-	overrideOwner = bob
-	expect(409, "GET", "books", "", tmp, "", "")
-	expect(409, "POST", "auth/logout", "", tmp, origin, "1")
-	overrideOwner = uuid.Nil
+	expect(404, "POST", "auth/refresh", "", nil, origin, "1")
+	// The second login replaced the shared cookie. A stale tab still has
+	// the first login's device ID, even though the account is unchanged.
+	for _, route := range []struct{ method, path string }{
+		{"GET", "books"}, {"POST", "books"}, {"DELETE", "auth/sessions"},
+		{"GET", "auth/sessions"}, {"POST", "auth/logout"},
+	} {
+		for _, tc := range []struct {
+			name string
+			edit func(http.Header)
+		}{
+			{"missing-device", func(h http.Header) { h.Del(browserDeviceHeader) }},
+			{"duplicate-device", func(h http.Header) { h.Add(browserDeviceHeader, p2.DeviceSessionID.String()) }},
+			{"old-tab", func(h http.Header) { h.Set(browserDeviceHeader, p1.DeviceSessionID.String()) }},
+			{"missing-account", func(h http.Header) { h.Del(browserAccountHeader) }},
+			{"duplicate-account", func(h http.Header) { h.Add(browserAccountHeader, alice.String()) }},
+			{"foreign-account", func(h http.Header) { h.Set(browserAccountHeader, bob.String()) }},
+		} {
+			t.Run(route.method+"/"+route.path+"/"+tc.name, func(t *testing.T) {
+				resp, data := h(t, route.method, route.path, "", pers, origin, "1", tc.edit)
+				var problem struct{ Error struct{ Code string } }
+				if resp.StatusCode != 409 || json.Unmarshal(data, &problem) != nil || problem.Error.Code != "session_account_changed" {
+					t.Fatalf("expected 409 session_account_changed, got %d %q", resp.StatusCode, problem.Error.Code)
+				}
+				if len(resp.Cookies()) != 0 {
+					t.Fatal("rejected request changed the shared cookie")
+				}
+			})
+		}
+	}
+	expect(200, "GET", "books", "", pers, "", "")
+	expect(200, "GET", "auth/me", "", pers, "", "")
+	expect(403, "POST", "auth/logout", "", pers, origin, "")
+	expect(403, "POST", "auth/logout", "", nil, "", "1")
 	_, b := expect(200, "GET", "books", "", tmp, "", "")
 	if !bytes.Contains(b, []byte("Fixture A")) || bytes.Contains(b, []byte("Fixture B")) {
 		t.Fatal("actual bookshelf handler returned a foreign account projection")
@@ -331,6 +375,7 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 	uploaded.Header.Set("Origin", origin)
 	uploaded.Header.Set(browserCSRFHeader, "1")
 	uploaded.Header.Set(browserAccountHeader, alice.String())
+	uploaded.Header.Set(browserDeviceHeader, p1.DeviceSessionID.String())
 	uploaded.Header.Set("Content-Type", "application/octet-stream")
 	uploadResp, e := client.Do(uploaded)
 	if e != nil {
@@ -459,21 +504,6 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 	expect(204, "DELETE", "auth/sessions/"+p3.DeviceSessionID.String(), "", pers, origin, "1")
 	expect(204, "DELETE", "auth/sessions/"+uuid.NewString(), "", pers, origin, "1")
 	expect(200, "GET", "auth/me", "", foreign, "", "")
-	reqDevice, err := http.NewRequestWithContext(ctx, "GET", ts.URL+"/api/v1/books", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reqDevice.AddCookie(tmp)
-	reqDevice.Header.Set(browserAccountHeader, alice.String())
-	reqDevice.Header.Set(browserDeviceHeader, p2.DeviceSessionID.String())
-	resDevice, err := client.Do(reqDevice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resDevice.Body.Close()
-	if resDevice.StatusCode != 409 {
-		t.Fatal("stale same-account device was not fenced")
-	}
 	expect(403, "POST", "auth/logout", "", tmp, "https://other.invalid", "1")
 	expect(200, "GET", "auth/me", "", tmp, "", "")
 	expect(204, "POST", "auth/logout", "", tmp, origin, "1")
@@ -483,6 +513,19 @@ func TestBrowserSessionV2IsolatedHTTPS(t *testing.T) {
 	// Absolute expiry uses PostgreSQL statement time, including equality.
 	exec(migrator, "UPDATE browser_sessions SET created_at=statement_timestamp()-interval '1 day',expires_at=statement_timestamp() WHERE id=$1", p3.DeviceSessionID)
 	expect(401, "GET", "auth/me", "", foreign, "", "")
+	for name, cookie := range map[string]*http.Cookie{"missing": nil, "expired": foreign, "revoked": tmp} {
+		t.Run("logout/"+name, func(t *testing.T) {
+			resp, data := h(t, "POST", "auth/logout", "", cookie, origin, "1", func(h http.Header) {
+				h.Del(browserAccountHeader)
+				h.Del(browserDeviceHeader)
+			})
+			cs := resp.Cookies()
+			if resp.StatusCode != 204 || len(data) != 0 || len(cs) != 1 || cs[0].Name != browserCookieName ||
+				cs[0].MaxAge >= 0 || cs[0].Path != "/" || !cs[0].Secure || !cs[0].HttpOnly {
+				t.Fatalf("expected 204 and cleared cookie, got %d, cookies=%d", resp.StatusCode, len(cs))
+			}
+		})
+	}
 	// Transaction rollback must preserve an otherwise good session.
 	tx, e := migrator.Begin(ctx)
 	if e != nil {

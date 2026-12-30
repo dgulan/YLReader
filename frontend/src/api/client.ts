@@ -26,7 +26,11 @@ const browser = new BrowserSessionV2((...args)=>fetch(...args),()=>sessionEvents
 export function getSessionGeneration() { return browser.snapshot().generation }
 export function getSession() { const {user}=browser.snapshot(); return user ? {user} : null }
 export function sessionSnapshot() { return browser.snapshot() }
-export function setSession(value: {user: BrowserAccountV2 & {token_version?: number}; access_token?: string; refresh_token?: string; token_type?: string; expires_in?: number} | null) { browser.fixture(value?.user ?? null,value?.access_token ?? null) }
+export function setSession(value: {user: BrowserAccountV2 & {token_version?: number}; access_token?: string; refresh_token?: string; token_type?: string; expires_in?: number} | null) {
+  // Component fixtures that only specify a user still represent a complete login.
+  const fixtureDevice = import.meta.env.MODE === 'test' && value ? '00000000-0000-4000-8000-000000000001' : null
+  browser.fixture(value?.user ?? null, value?.access_token ?? fixtureDevice)
+}
 export class ApiError extends Error {
   constructor(public status: number, public code: string, public data: unknown) { super(code) }
 }
