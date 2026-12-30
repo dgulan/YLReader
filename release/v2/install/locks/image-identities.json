@@ -1,9 +1,9 @@
 {
   "phase": "PUBLIC-RELEASE",
   "public_executable": true,
-  "app_remote_digest": "sha256:1a66cca2e68e00de80ea1fe3225fc666a933c536f0604dc344eb9252bec96eff",
-  "product_source_commit": "1f3061e18531925535d60fb0fa06a0dc58e50cbb",
-  "product_source_tree": "2b1bce8d32971a437637346094b4abfceb4faf65",
+  "app_remote_digest": "sha256:287a365d1243fff1632d07bdf6e77e64bb79d3c89a829a6e648a41b68f554ecf",
+  "product_source_commit": "d5a42d50a999fedd46e40972c1d820e9bc0448dd",
+  "product_source_tree": "94ef883f2d911c2ff34ea3795d3f8995da4a18da",
   "images": {
     "pg": {
       "ref": "docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84",
@@ -40,36 +40,36 @@
       ]
     },
     "app": {
-      "ref": "ghcr.io/dgulan/ylreader@sha256:1a66cca2e68e00de80ea1fe3225fc666a933c536f0604dc344eb9252bec96eff",
-      "platform_manifest": "sha256:1a66cca2e68e00de80ea1fe3225fc666a933c536f0604dc344eb9252bec96eff",
-      "config_digest": "sha256:812bfa0781dc81776e1e5a39c40f26bd1c92359172be736b6e698ef2084756c7",
+      "ref": "ghcr.io/dgulan/ylreader@sha256:287a365d1243fff1632d07bdf6e77e64bb79d3c89a829a6e648a41b68f554ecf",
+      "platform_manifest": "sha256:287a365d1243fff1632d07bdf6e77e64bb79d3c89a829a6e648a41b68f554ecf",
+      "config_digest": "sha256:0b7365d6db3140758a4983a0bcf30556755980edac46e83934ce26160fa3d2c0",
       "diff_ids": [
-        "sha256:0dc52a03aaf9651d1edb6fe898a05c2119bb27b4e830bafd995fc0dd2353329c",
-        "sha256:a93c78932416b38484f84f08096dabe68ab1928b1e15d729fc345403e9fde76a",
-        "sha256:8a95a59b180a1a1a226c54efcb1e98b8414cab8a15c8ba6939286d0d7c793258",
+        "sha256:334dc5d92bb650efbcadd8129d568d681211ba7aa6237e51ec3c9e5c87975d13",
+        "sha256:467e53b2a291afe4c9186d0b06445bbbc7876084980c8870778048638460e445",
+        "sha256:ef7976f62e1593da5e3bb850da8656005b31d7b7beaf312e9f4d5f6d67c1d4d6",
         "sha256:b88ccbd29c5b3bf6f90a12d3d8ffa2c67a410e2cd72aff2acf1a643701359cd1",
-        "sha256:9379e02933f2dc16cb29c1e9df12b52b49a73718f2ea654b3bb4b22aa1e5fdd7"
+        "sha256:1ae959073bb9e13326b1fc37c4d1c5f5e450431aacccc69c036194025ea8042b"
       ],
-      "archive_sha256": "sha256:7e3feaecea745b7dd74c6c7b35e97c54787e77075bee34524134cb640817370c",
+      "archive_sha256": "sha256:de9c4615a17828906d165a6c47af8e7589b7696a9b974d978af77215705b7983",
       "remote_manifest_verified": true,
-      "registry_tag_digest": "sha256:1a66cca2e68e00de80ea1fe3225fc666a933c536f0604dc344eb9252bec96eff",
-      "local_platform_manifest": "sha256:1a66cca2e68e00de80ea1fe3225fc666a933c536f0604dc344eb9252bec96eff",
+      "registry_tag_digest": "sha256:287a365d1243fff1632d07bdf6e77e64bb79d3c89a829a6e648a41b68f554ecf",
+      "local_platform_manifest": "sha256:287a365d1243fff1632d07bdf6e77e64bb79d3c89a829a6e648a41b68f554ecf",
       "remote_equivalence_verified": true
     },
     "worker": {
-      "ref": "ghcr.io/dgulan/ylreader-worker@sha256:a088170efedfcaaf4a4e12d5eee06f4c97b039c418d8d8081afde3595056fca7",
-      "platform_manifest": "sha256:a088170efedfcaaf4a4e12d5eee06f4c97b039c418d8d8081afde3595056fca7",
-      "config_digest": "sha256:c67216cf07d415d14c1ea89c4231113048987c0609e72cb80597cd1810a27fb9",
+      "ref": "ghcr.io/dgulan/ylreader-worker@sha256:d53ad2219ce9f1dec5f5917a1107f330ccaa974e78caa8bd93787cc216303f42",
+      "platform_manifest": "sha256:d53ad2219ce9f1dec5f5917a1107f330ccaa974e78caa8bd93787cc216303f42",
+      "config_digest": "sha256:4ef64de1307c1bb2ff649a0ccaac1d189eb6ab1e37c023c06eafd49f29bd7fb7",
       "diff_ids": [
-        "sha256:a63f50509d5fba324d2511b5707cc85172802eeec72bfe03cb4da11cd2998016"
+        "sha256:80d7818d176ced522c79acd37e7d03d609f920cce6ddf442e3d3be21f066d8da"
       ],
-      "archive_sha256": "sha256:7e3feaecea745b7dd74c6c7b35e97c54787e77075bee34524134cb640817370c",
+      "archive_sha256": "sha256:de9c4615a17828906d165a6c47af8e7589b7696a9b974d978af77215705b7983",
       "remote_manifest_verified": true,
-      "registry_tag_digest": "sha256:a088170efedfcaaf4a4e12d5eee06f4c97b039c418d8d8081afde3595056fca7",
-      "local_platform_manifest": "sha256:a088170efedfcaaf4a4e12d5eee06f4c97b039c418d8d8081afde3595056fca7",
+      "registry_tag_digest": "sha256:d53ad2219ce9f1dec5f5917a1107f330ccaa974e78caa8bd93787cc216303f42",
+      "local_platform_manifest": "sha256:d53ad2219ce9f1dec5f5917a1107f330ccaa974e78caa8bd93787cc216303f42",
       "remote_equivalence_verified": true
     }
   },
-  "public_engineering_commit": "1f3061e18531925535d60fb0fa06a0dc58e50cbb",
-  "public_engineering_tree": "2b1bce8d32971a437637346094b4abfceb4faf65"
+  "public_engineering_commit": "d5a42d50a999fedd46e40972c1d820e9bc0448dd",
+  "public_engineering_tree": "94ef883f2d911c2ff34ea3795d3f8995da4a18da"
 }

@@ -2,15 +2,15 @@
 
 **YLReader** 是一款现代化、安全隔离的自托管私人书房，支持本地 EPUB / TXT 导入、兼容阅读 3.0（Legado）书源生态、多账号数据隔离、沉浸式移动端 / PWA 阅读与跨设备进度同步。
 
-服务端采用 **Go + Vue 3 / TypeScript + PostgreSQL 16 + Valkey 8 + 双无网络沙箱 Worker** 架构：所有书源脚本在无网络、只读、非 root 的独立 Worker 容器中执行，内建 SSRF 防护与资源预算限制，数据库与缓存仅在容器内部私网通信。
+服务端采用 **Go + Vue 3 / TypeScript + PostgreSQL 16 + 双 Valkey 8（限流/准入与正文缓存物理隔离）+ 双无网络沙箱 Worker** 架构：所有书源脚本在无网络、只读、非 root 的独立 Worker 容器中执行，内建 SSRF 防护与资源预算限制，数据库与缓存仅在容器内部私网通信。
 
 ---
 
 ## 核心特性
 
-- **多格式与书源生态**：支持本地 EPUB / TXT 书籍导入，兼容 Legado 书源（CSS / XPath / JSONPath / 正则 / Goja JS 沙箱）、多源并发搜索、受控封面预览代理、换源与单章覆盖、正文净化替换规则。
-- **沉浸式阅读与 PWA**：自研轻量级高性能阅读器，支持 5 套阅读主题（日间 / 书卷 / 羊皮纸 / 护眼 / 夜间）、自定义字体导入、栏宽/行距/段间距/点击翻屏定制、IndexedDB 离线章节缓存与离线翻页恢复同步、iOS / Android 主屏幕 PWA 体验。
-- **多账号与安全隔离**：多账号独立书架/书签/进度/替换规则；App 非 root 只读运行，双 Worker 彻底断网（`network_mode: none`），PG / Valkey 不暴露宿主机端口。
+- **多格式与书源生态**：支持本地 EPUB（含锚点分段与卷目录去重）/ TXT 书籍导入，兼容 Legado 书源（CSS / XPath / JSONPath / 正则 / Goja JS 沙箱、`concurrentRate` 限速语义）、多源并发搜索、受控封面预览代理、换源与单章覆盖、正文净化替换规则。
+- **沉浸式阅读与 PWA**：自研轻量级高性能阅读器，支持 5 套阅读主题（日间 / 书卷 / 羊皮纸 / 护眼 / 夜间）、自定义字体导入、栏宽/行距/段间距/点击翻屏定制、IndexedDB 离线章节缓存、章节身份写校验与离线翻页重定位同步、iOS / Android 主屏幕 PWA 体验。
+- **多账号与安全隔离**：多账号独立书架/书签/进度/替换规则；App 非 root 只读运行，双 Worker 彻底断网（`network_mode: none`），双 Valkey 8（`valkey` `16mb/noeviction/AOF` 专职限流与准入，`valkey-cache` `64mb/allkeys-lru` 专职正文缓存）与 PG 均不暴露宿主机端口。
 - **可靠运维与灾备**：内置固定镜像摘要核验、同代免参原地升级与受控回退（`--rollback`）、以及 Format 2 认证加密备份与独立空目标恢复工具。
 
 ---
@@ -34,15 +34,15 @@
 
 前置依赖：Linux/amd64、Python 3.9+、Bash、OpenSSL、iproute2（`ip`）与管理员 Docker 权限（`root` 或 `sudo -i`）。
 
-从 [Releases](https://github.com/dgulan/YLReader/releases/latest) 下载同一版本的 5 件发布资产（`YLReader-v2.0.3-linux-amd64-install.zip`、`ylreader-install.py`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`SHA256SUMS`）到新目录，核对官方摘要后运行：
+从 [Releases](https://github.com/dgulan/YLReader/releases/latest) 下载同一版本的 5 件发布资产（`YLReader-v2.0.4-linux-amd64-install.zip`、`ylreader-install.py`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`SHA256SUMS`）到新目录，核对官方摘要后运行：
 
 ```bash
 set -euo pipefail
 mkdir -p /opt/ylreader-v2-download && cd /opt/ylreader-v2-download
 
-BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.3"
+BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.4"
 for f in \
-  YLReader-v2.0.3-linux-amd64-install.zip \
+  YLReader-v2.0.4-linux-amd64-install.zip \
   ylreader-install.py \
   IMAGE-IDENTITIES.json \
   RELEASE-NOTES.md \
@@ -84,17 +84,17 @@ python3 -B ylreader-install.py
 
 ## 原地升级、回退与日常维护
 
-### 从 `v2.0.0` / `v2.0.1` / `v2.0.2` 原地升级至 `v2.0.3`
+### 从 `v2.0.0` / `v2.0.1` / `v2.0.2` / `v2.0.3` 原地升级至 `v2.0.4`
 
-`v2.0.3` 与 `v2.0.0` / `v2.0.1` / `v2.0.2` 保持 PostgreSQL 16.16、Valkey 8.1.13、现代 Compose 链及数据库 Schema 完全兼容，支持零参数安全原地升级（仅替换 App / Worker 镜像，保留全部 6 个数据卷、密码与证书）：
+`v2.0.4` 与 `v2.0.0`–`v2.0.3` 保持 PostgreSQL 16.16、Valkey 8.1.13 镜像、现代/兼容 Compose 链及数据库 Schema 完全兼容，支持零参数安全原地升级（自动补充独立无持久化 `valkey-cache` 正文缓存容器并清理旧 Valkey 正文键，保留全部 6 个数据卷、密码与证书）：
 
 ```bash
 set -euo pipefail
-mkdir -p /tmp/ylreader-v2.0.3 && cd /tmp/ylreader-v2.0.3
+mkdir -p /tmp/ylreader-v2.0.4 && cd /tmp/ylreader-v2.0.4
 
-BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.3"
+BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.4"
 for f in \
-  YLReader-v2.0.3-linux-amd64-install.zip \
+  YLReader-v2.0.4-linux-amd64-install.zip \
   ylreader-install.py \
   IMAGE-IDENTITIES.json \
   RELEASE-NOTES.md \
@@ -121,7 +121,7 @@ bash /opt/ylreader-v2-install/maintain.sh ylreader-v2 /opt/ylreader-v2-config/.e
 bash /opt/ylreader-v2-install/maintain.sh ylreader-v2 /opt/ylreader-v2-config/.env recreate-app
 ```
 
-> 若升级至 `v2.0.3`，维护目录为 `/opt/ylreader-v2.0.3-install`。
+> 若升级至 `v2.0.4`，维护目录为 `/opt/ylreader-v2.0.4-install`。
 
 ---
 

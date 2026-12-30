@@ -11,15 +11,15 @@ import subprocess
 import sys
 import zipfile
 
-BASE = "1f3061e18531925535d60fb0fa06a0dc58e50cbb"
-IDENTITIES_HASH = "d1e01a50be0aea760bd1608b675ed592a62cfd416b9425426bd56f909644ae28"
+BASE = "d5a42d50a999fedd46e40972c1d820e9bc0448dd"
+IDENTITIES_HASH = "a67a2ec5d26d0fe284c6b1b76eb9bef8a031a6782a9bb4b8e57f2e4c9a8cc71e"
 ROOT = "release/v2/install"
 IDENTITIES = "IMAGE-IDENTITIES.json"
 NOTES = "RELEASE-NOTES.md"
 LAUNCHER = "ylreader-install.py"
 SUMS = "SHA256SUMS"
-NAME = "YLReader-v2.0.3-linux-amd64-install.zip"
-FIXED_DATE = (2026, 12, 29, 0, 0, 0)
+NAME = "YLReader-v2.0.4-linux-amd64-install.zip"
+FIXED_DATE = (2026, 12, 30, 0, 0, 0)
 PAYLOAD = frozenset("""
 AUTHOR-RULE-MIGRATION.md INSTALL.md RELEASE-NOTES.md compose-chain.sh compose.compat.yaml compose.edge-compat.yaml compose.public.yaml
 compose.source-egress-compat.yaml compose.source-egress.yaml compose.yaml env.example install-fresh.sh install_plan.py maintain.sh preflight.py setup.py ylreader-install.py upgrade.py
