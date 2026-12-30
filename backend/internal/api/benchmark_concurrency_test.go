@@ -300,9 +300,9 @@ func setupIntegrationConcurrencyFixture(tb testing.TB, dsn string) *concurrencyF
 		tb.Fatalf("seed book: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO book_source_mappings (book_id, source_id, book_url, name, author, sync_status)
-		VALUES ($1, $2, $3, '并发基准书', '作者', 'active'),
-		       ($1, $4, $5, '并发基准书', '作者', 'active')`,
+		INSERT INTO book_source_mappings (book_id, source_id, book_url, name, author, sync_status, last_synced_at)
+		VALUES ($1, $2, $3, '并发基准书', '作者', 'active', NOW()),
+		       ($1, $4, $5, '并发基准书', '作者', 'active', NOW())`,
 		bookID, s1, book1URL, s2, book2URL); err != nil {
 		cleanupAll()
 		tb.Fatalf("seed mappings: %v", err)

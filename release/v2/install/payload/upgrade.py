@@ -566,7 +566,10 @@ def upgrade_locked(a,cfg):
             print("当前实例已运行该版本固定镜像，无需重复升级")
             return
         print(f"项目：{a.project_name}\n配置：{cfg}\nApp：{old[KEYS['app']]} → {new[KEYS['app']]}\nWorker：{old[KEYS['worker']]} → {new[KEYS['worker']]}")
-        print("PG / Valkey / 6 个数据卷 / 密码 / 证书保持不变；待拉取："+(", ".join(sorted(missing)) or "无"))
+        if legacy_valkey:
+            print("PG / 6 个具名卷（含原 Valkey cache 卷）/ 密码 / 证书保持不变；单转双将重建控制容器 valkey 并启动 valkey-cache；待拉取："+(", ".join(sorted(missing)) or "无"))
+        else:
+            print("PG / Valkey / 6 个数据卷 / 密码 / 证书保持不变；待拉取："+(", ".join(sorted(missing)) or "无"))
         setup.confirm("确认回退到备份配置中的旧版 App/Worker 镜像？" if a.rollback else "确认执行轻量原地升级？")
         for r in sorted(missing):
             print("拉取 "+r+"（失败请检查 Docker 代理及网络）",flush=True)

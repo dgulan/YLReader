@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -57,6 +58,57 @@ func TestWave26CF0105Debug(t *testing.T) {
 				t.Errorf("failed step=%+v", last)
 			}
 		})
+	}
+}
+
+type blockingDebugSandboxClient struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c blockingDebugSandboxClient) Do(context.Context, string, string, []byte) ([]byte, error) {
+	close(c.entered)
+	<-c.release
+	return []byte("ok"), nil
+}
+
+func TestDebugSandboxQueueTimeoutPropagates(t *testing.T) {
+	debug, user, source := wave26Debug(t)
+	client := blockingDebugSandboxClient{entered: make(chan struct{}), release: make(chan struct{})}
+	sb := sandbox.New(sandbox.Config{
+		ScriptTimeout: 500 * time.Millisecond,
+		QueueTimeout:  20 * time.Millisecond,
+		MaxConcurrent: 1,
+	}, client)
+	debug.sb = sb
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := sb.Eval(t.Context(), `java.ajax("https://synthetic.invalid")`, nil)
+		done <- err
+	}()
+	select {
+	case <-client.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("sandbox slot holder never entered")
+	}
+	defer func() {
+		close(client.release)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("holder eval: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("holder eval stuck")
+		}
+	}()
+
+	const input = `<span class="value">selected</span>`
+	// Step 1 (CSS) succeeds and emits a step trace; step 2 (JS) hits sandbox queue saturation.
+	got, steps, err := debug.Debug(t.Context(), user, source, "content", ".value@text@js:result + '-next'", nil, map[string]any{"html": input}, 64)
+	if !errors.Is(err, sandbox.ErrSandboxQueueTimeout) || got != "" || steps != nil {
+		t.Fatalf("Debug()=(%q, %+v, %v); want ErrSandboxQueueTimeout with empty result/steps", got, steps, err)
 	}
 }
 

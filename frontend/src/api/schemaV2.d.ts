@@ -2522,6 +2522,15 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["SessionAccountChanged"];
             422: components["responses"]["UnprocessableEntity"];
+            /** @description 沙箱执行排队超时，服务暂不可用（service_unavailable） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             504: components["responses"]["GatewayTimeout"];
         };
     };

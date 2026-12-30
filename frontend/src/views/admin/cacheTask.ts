@@ -1,7 +1,7 @@
-import { computed, onScopeDispose, ref, shallowRef, toRaw, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { api } from '@/api/reader'
 import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
-import { db, bookKey, jobClearSnapshot, type CachedJob } from '@/db/chapters'
+import { db, bookKey, cacheSnapshot, jobClearSnapshot, type CachedJob } from '@/db/chapters'
 
 export const jobLabels: Record<Model<'Job'>['status'], string> = { queued: '排队中', running: '正在缓存', succeeded: '已完成', failed: '失败', canceled: '已取消' }
 export const isActiveJob = (job?: Model<'Job'>) => job?.status === 'queued' || job?.status === 'running'
@@ -13,7 +13,7 @@ export function cacheRequest(first: number, last: number, total: number, source:
 }
 
 export function rememberCacheJob(owner: string, bookId: string, job: Model<'Job'>, clearSnapshot?: string) {
-  const row = { key: bookKey(owner, bookId), owner, bookId, job: toRaw(job) }
+  const row = cacheSnapshot({ key: bookKey(owner, bookId), owner, bookId, job })
   if (clearSnapshot === undefined) return db.jobs.put(row)
   return db.transaction('rw', db.jobs, db.jobClears, async () => {
     if (await jobClearSnapshot(owner,bookId) !== clearSnapshot) throw new Error('本机任务登记已清理')
@@ -108,7 +108,7 @@ export function useCacheTask(bookId: Ref<string>, selection?: Ref<string | undef
         const saved = await db.transaction('rw', db.jobs, async () => {
           const current = await db.jobs.get(at.key)
           if (!currentTask(at, tracked) || !matches(current, at, id)) return false
-          await db.jobs.put({ ...current, job: toRaw(result) })
+          await db.jobs.put(cacheSnapshot({ ...current, job: result }))
           if (!currentTask(at, tracked)) throw new DOMException('任务上下文已失效', 'AbortError')
           return true
         })

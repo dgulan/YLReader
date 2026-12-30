@@ -188,7 +188,7 @@ export const db = new ReaderDB()
 
 // Reader DTOs are plain data. A spread of a reactive object can still contain
 // proxies (progress, TOC rows, etc.) that IndexedDB cannot structured-clone.
-function cacheSnapshot<T>(value: T): T {
+export function cacheSnapshot<T>(value: T): T {
   if (value === null || typeof value !== 'object') return value
   const raw = toRaw(value)
   if (isRef(raw)) return cacheSnapshot(raw.value) as T
@@ -211,7 +211,7 @@ export async function writePreferences(row: CachedPreferences, prior: LogicalPre
   const tx=Dexie.currentTransaction
   if(!tx||tx.db!==db||tx.mode!=='readwrite'||!tx.storeNames.includes('preferences')||!tx.storeNames.includes('preferenceProtections'))
     throw new Error('preference protection and legacy projection require one read/write transaction')
-  const next=splitPreferences(row,prior,baselineOverrides,explicit)
+  const next=splitPreferences(cacheSnapshot(row),prior,baselineOverrides,explicit)
   if(next.protection)await db.preferenceProtections.put(next.protection)
   await db.preferences.put(next.legacy)
   return joinPreferences(row.owner,next.legacy,next.protection)!
