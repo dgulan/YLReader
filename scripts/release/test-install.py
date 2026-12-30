@@ -275,7 +275,11 @@ class InstallContract(unittest.TestCase):
         cls.pkg.mkdir()
         cls.cli = [sys.executable, str(ROOT / "scripts/release/package-install.py")]
         cls.pins = ["--repo", str(ROOT), "--commit", ARGS.commit, "--tree", ARGS.tree]
-        cls.result = execute(cls.cli + ["build", *cls.pins, "--output", str(cls.out)], cls.scratch)
+        if ARGS.release:
+            cls.out = ARGS.frozen_dir
+            cls.result = execute(cls.cli + ["verify-release", *cls.pins, "--output", str(cls.out)], cls.scratch)
+        else:
+            cls.result = execute(cls.cli + ["build", *cls.pins, "--output", str(cls.out)], cls.scratch)
         if cls.result.returncode:
             raise AssertionError(cls.result.stderr)
         print(cls.result.stdout.strip(), flush=True)
@@ -335,7 +339,8 @@ class InstallContract(unittest.TestCase):
         self.assertEqual({p.name for p in ARGS.frozen_dir.iterdir()}, REFS)
         for n in sorted(REFS):
             self.assertEqual((self.out / n).read_bytes(), (ARGS.frozen_dir / n).read_bytes(), n)
-        r = execute(self.cli + ["verify", *self.pins, "--output", str(self.out)], self.scratch)
+        verify_action = "verify-release" if ARGS.release else "verify"
+        r = execute(self.cli + [verify_action, *self.pins, "--output", str(self.out)], self.scratch)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout, self.result.stdout)
         print("BYTE_IDENTICAL", ",".join(sorted(REFS)), flush=True)
@@ -355,32 +360,30 @@ class InstallContract(unittest.TestCase):
         run.assert_called_once()
 
     def test_01c_external_launcher_tamper(self):
-        path=self.out/"ylreader-install.py"
-        old=path.read_bytes()
-        try:
-            path.write_bytes(old+b"x")
-            with self.assertRaisesRegex(ValueError,"external ylreader-install.py"):
-                self.builder.check_output(self.out,self.builder.pinned_inputs(ROOT,ARGS.commit,ARGS.tree))
-        finally:
-            path.write_bytes(old)
+        scratch_out = self.scratch / "tamper-check"
+        shutil.copytree(self.out, scratch_out)
+        path=scratch_out/"ylreader-install.py"
+        path.write_bytes(path.read_bytes()+b"x")
+        with self.assertRaisesRegex(ValueError,"external ylreader-install.py"):
+            self.builder.check_output(scratch_out,self.builder.pinned_inputs(ROOT,ARGS.commit,ARGS.tree,allow_release_merge=ARGS.release))
 
     def test_02_candidate_identity_allowlist_and_payload_lock(self):
         b = self.builder
         commit, tree = ARGS.commit, ARGS.tree
         with self.assertRaisesRegex(ValueError, "candidate tree mismatch"):
-            b.pinned_inputs(ROOT, commit, "0" * 40)
+            b.pinned_inputs(ROOT, commit, "0" * 40, allow_release_merge=ARGS.release)
         original = b.tree_rows
         with patch.object(b, "tree_rows", side_effect=lambda *a: original(*a) |
                          {"release/v2/install/payload/unexpected.txt": ("100644", "blob", "0" * 40)}):
             with self.assertRaisesRegex(ValueError, "input allowlist"):
-                b.pinned_inputs(ROOT, commit, tree)
+                b.pinned_inputs(ROOT, commit, tree, allow_release_merge=ARGS.release)
         rows = original(ROOT, commit, "release/v2/install")
         target = rows["release/v2/install/payload/INSTALL.md"]
         blob = b.blob
         with patch.object(b, "blob", side_effect=lambda repo, row, mode:
                           b"unexpected bytes" if row == target else blob(repo, row, mode)):
             with self.assertRaisesRegex(ValueError, "locked payload digest mismatch: INSTALL.md"):
-                b.pinned_inputs(ROOT, commit, tree)
+                b.pinned_inputs(ROOT, commit, tree, allow_release_merge=ARGS.release)
 
     def test_03_archive_mode_guard(self):
         modified = io.BytesIO()
@@ -392,7 +395,7 @@ class InstallContract(unittest.TestCase):
                 dst.writestr(entry, src.read(i))
         b = self.builder
         with self.assertRaisesRegex(ValueError, "wrong permissions"):
-            b.check_archive(modified.getvalue(), b.pinned_inputs(ROOT, ARGS.commit, ARGS.tree))
+            b.check_archive(modified.getvalue(), b.pinned_inputs(ROOT, ARGS.commit, ARGS.tree, allow_release_merge=ARGS.release))
 
     def test_04_origin_suffix_refusals(self):
         for origin in ("https://fixture.123:18443", "https://fixture.0x12:18443"):
@@ -537,6 +540,8 @@ if __name__ == "__main__":
                    help="private directory with the reviewed candidate ZIP and four sidecars")
     p.add_argument("--expected-sha256", required=True)
     p.add_argument("--expected-size", required=True, type=int)
+    p.add_argument("--release", action="store_true",
+                   help="verify an official two-parent release merge commit via verify-release")
     ARGS = p.parse_args()
     DIGEST = ARGS.expected_sha256
     if len(DIGEST)!=64 or any(c not in "0123456789abcdef" for c in DIGEST) or ARGS.expected_size<=0:

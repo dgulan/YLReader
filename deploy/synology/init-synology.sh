@@ -9,23 +9,51 @@ if [[ $# -lt 1 || $# -gt 3 ]]; then
   exit 2
 fi
 
-if [[ $EUID -ne 0 ]]; then
-  echo "请使用 root / sudo 执行（需要为容器 UID/GID 10001 设置 TLS 证书权限）。" >&2
-  exit 1
-fi
-
 LAN_IP="$1"
 PORT="${2:-18443}"
 TARGET_DIR="${3:-$(pwd -P)}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 
-if ! [[ $LAN_IP =~ ^(10\.([0-9]{1,3}\.){2}[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3})$ ]]; then
-  echo "错误：请提供合法的局域网 RFC1918 IPv4 地址（例如 192.168.1.10 或 172.16.1.5）。" >&2
+validate_rfc1918_ipv4() {
+  local ip="$1"
+  local octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+  if ! [[ $ip =~ ^${octet}\.${octet}\.${octet}\.${octet}$ ]]; then
+    return 1
+  fi
+  local o1 o2 o3 o4
+  IFS='.' read -r o1 o2 o3 o4 <<<"$ip"
+  if (( 10#$o1 == 10 )); then
+    return 0
+  fi
+  if (( 10#$o1 == 172 && 10#$o2 >= 16 && 10#$o2 <= 31 )); then
+    return 0
+  fi
+  if (( 10#$o1 == 192 && 10#$o2 == 168 )); then
+    return 0
+  fi
+  return 1
+}
+
+validate_port() {
+  local p="$1"
+  if ! [[ $p =~ ^[1-9][0-9]{0,4}$ ]]; then
+    return 1
+  fi
+  (( 10#$p >= 1 && 10#$p <= 65535 ))
+}
+
+if ! validate_rfc1918_ipv4 "$LAN_IP"; then
+  echo "错误：请提供合法的局域网 RFC1918 IPv4 地址（每段 0–255、不含前导零，例如 192.168.1.10 或 172.16.1.5）。" >&2
   exit 1
 fi
 
-if ! [[ $PORT =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
-  echo "错误：端口必须为 1–65535 的整数。" >&2
+if ! validate_port "$PORT"; then
+  echo "错误：端口必须为 1–65535 的十进制整数（不含前导零）。" >&2
+  exit 1
+fi
+
+if [[ $EUID -ne 0 ]]; then
+  echo "请使用 root / sudo 执行（需要为容器 UID/GID 10001 设置 TLS 证书权限）。" >&2
   exit 1
 fi
 
