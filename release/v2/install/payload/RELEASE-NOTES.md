@@ -1,29 +1,31 @@
-# YLReader v2.0.5 · 单→双 Valkey 原地升级修复与 v2.0.4 全量加固版
+# YLReader v2.0.6 · 长期稳定加固版（章节覆盖保护、升级续跑、EPUB/离线可靠性与运维打磨）
 
-**YLReader v2.0.5（Latest）** 为 `v2.0.4` 的紧急升级器补丁版本，包含 `v2.0.4` 的全部 17 项深度审计修复（双 Valkey 8 物理隔离、Legado 生态对齐、章节身份核对、EPUB 目录解析加固等），并专门修复了从 `v2.0.0`–`v2.0.3` 单 Valkey 实例执行 `ylreader-install.py --upgrade` 原地升级至双 Valkey 时的前置变量插值报错。
+**YLReader v2.0.6（Latest）** 基于三轮独立深度审计与回归验收，完整闭环 `v2.0.5` 后确认的全部 19 项可靠性、数据一致性、升级续跑与运维细节修复（PR #114、#116、#117），同时保持 PostgreSQL 16.16、Valkey 8.1.13、冻结数据库 Schema 与同代原地升级完全兼容。
 
-## 本版新增修复（相对 `v2.0.4`）
+## 本版核心修复（相对 `v2.0.5`）
 
-- **修复单 Valkey → 双 Valkey 原地升级报错（`upgrade.py`）**：
-  - 修复 `observed(final=False)` 在替换 `.env` 之前误用旧 `.env`（尚未写入 `YLREADER_V2_VALKEY_CACHE_IP`）调用新版 `compose.yaml` 执行 `docker compose ps`，导致 Docker Compose 报缺少必填变量并中止的问题；现统一在切换前使用含候选配置的 `nc`，切换后使用正式 `c`。
-  - 加固单→双 Valkey 升级中断后的续跑逻辑，保留历史单 Valkey 识别状态并避免重复重建已就绪的 `valkey` / `valkey-cache`。
-  - 在 `scripts/release/test-upgrade.py` 中补充缺变量强拒绝校验与中断续跑回归测试。
-
-## 包含的 `v2.0.4` 核心能力与修复摘要
-
-- **双 Valkey 8 物理隔离与资源/安全加固**：`valkey`（`16mb / noeviction / AOF`）与 `valkey-cache`（`64mb / allkeys-lru / 无持久化`）拆分，App 启动自动清理旧 Valkey 正文缓存键；动态派生备份/恢复 `statement_timeout`；XPath/JSONPath/TXT/替换规则内存与超时边界；`/readyz` 并发合并与 1s 缓存；登录限速按 `(entrance, ip, account)` 隔离。
-- **Legado 书源兼容、目录刷新韧性与沙箱排队隔离**：对齐 Legado `concurrentRate` 语义；目录跳过空白标题占位与同 URL 保留末条；目录刷新回退归一化标题匹配且单条失效不阻断整本更新；JS 沙箱排队超时（`503`）不计入书源故障率。
-- **章节身份写保护与阅读/EPUB 体验修复**：新增 `409 chapter_identity_mismatch` 与行锁内章节身份核对；修复离线滚动保草稿身份、重定位刷新上下章索引、首章抓取失败仍可从目录切章、比例换源 500、Dexie Proxy `DataCloneError`、删旧源后书签误改、`$1章` 吞字、书架最近更新排序、禁用书源简介抓取，以及 EPUB 首项无锚点切分与父子同文件去重。
+- **单章覆盖防误删与章节身份一致性**：
+  - 目录与正文响应新增 `override_revision`，清除单章覆盖支持通过 `X-YLReader-Override-Revision` 在书籍 `FOR UPDATE` 行锁内核对，目录重排或跨设备变更后返回 `409 chapter_identity_mismatch`，保留无记录幂等 204 与旧客户端兼容。
+  - 阅读器进度二次校正触发切章失败时保留新版本与目标位置并清除上一章正文，支持直接从目录切章；跨书源离线缓存拒绝旧 `book.version` 回退，单事务核对目录上下文后再写入正文；Dexie 任务与偏好写入统一递归脱壳（`cacheSnapshot`）；虚拟目录搜索恢复后重挂载自动定位选中行与 Tab 入口。
+- **目录重定位、正文清洗与 EPUB/TXT 解析加固**：
+  - `textnorm` 与目录重定位识别繁体「兩」并兼容历史目录键（如「第兩百章」正确定位，避免移错章节）；CSS 纯文本提取规则跳过二次 HTML 清洗以保留 `a<b且c>d` 类比较符，并自动刷新受影响正文缓存指纹。
+  - EPUB 解析在路径反转义前先剥离查询串与锚点（区分编码后的字面 `%3F`），同文件无锚点别名不再重复输出正文，缺失或坏损主阅读文档写入 `warnings`；替换规则按正文/标题各自 256 条有序前缀与指纹一致截断并支持取消；TXT 编码分章评分纳入有界上限与取消检查。
+- **双 Valkey 启动隔离、探针韧性与沙箱 503 契约**：
+  - 生产环境严格拒绝纯空白 `VALKEY_URL`；双 Valkey 同时配置时启动前实测两端 `INFO server` `run_id` 与 `standalone` 模式，防止别名配置导致控制面与缓存面混用。
+  - `/readyz` 探针在依赖 panic 时释放所有等待者并允许下次重建探测；规则调试接口在沙箱排队超时（`ErrSandboxQueueTimeout`）时透传 HTTP `503 service_unavailable`（保留普通规则错误返回 200 逐步 trace）。
+- **单→双 Valkey 原地升级续跑与维护体验打磨**：
+  - 加固 `upgrade.py` 单转双中断续跑：经校验升级记录与原 `cache` 卷身份后可恢复缺失/`created`/`exited`/`starting` 状态的控制与缓存容器；通过冻结历史基础摘要放行保留的 PG/Worker 链（修复成功后重跑误报漂移）并拒绝真实漂移。
+  - 对齐 `INSTALL.md` 与 `upgrade.py` 的单转双重建提示；修复 `maintain.sh diagnose` 在新版 Compose 下表格列头显示 `<no value>` 的问题（统一输出 `SERVICE / STATE / STATUS` 及逐容器明细）。
 
 ## 固定运行镜像摘要（linux/amd64）
 
-- **App**：`ghcr.io/dgulan/ylreader@sha256:c952112aa0a0e808a2ad9e3f878a0a8724e85a2300c698cc87edc67a901a4bbc`（同时提供 `:v2.0.5` / `:latest` 标签）
-- **Worker**：`ghcr.io/dgulan/ylreader-worker@sha256:0c7e9820091d4b14ae2cb589001cc8b33efa2e34cdc5b3b72c8362b90fa9b83a`（同时提供 `:v2.0.5` / `:latest` 标签）
+- **App**：`ghcr.io/dgulan/ylreader@sha256:768323e176698bd1b5e3fd580504eb4c664255222fa679ee8bb90ff603c8b929`（同时提供 `:v2.0.6` / `:latest` 标签）
+- **Worker**：`ghcr.io/dgulan/ylreader-worker@sha256:36a4a9b54c45bafc3a79205637a56040025e8e434bc23d8dba147bbd2afef94f`（同时提供 `:v2.0.6` / `:latest` 标签）
 - **PostgreSQL 16.16**：`docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84`
 - **Valkey 8.1.13**：`docker.io/valkey/valkey@sha256:714a930c76d0122f7233ef9a8a86341156e08db5cbeecb3ba8ca745d4e41d7cf`
 
 ## 安装与原地升级
 
 - **全新安装（Debian / PVE LXC Debian / 群晖 SSH）**：下载本页五件资产，核对 `sha256sum -c SHA256SUMS` 后运行 `python3 -B ylreader-install.py`。
-- **群晖 Container Manager GUI 安装**：按仓库 `deploy/synology/README.md` 准备项目目录并在 Container Manager「项目 → 新增」导入（内置 `:v2.0.5` 镜像与双 Valkey 编排，全新建库自动启用改名权限）。
-- **从 `v2.0.0` / `v2.0.1` / `v2.0.2` / `v2.0.3` / `v2.0.4` 原地升级至 `v2.0.5`**：保持 PostgreSQL 16.16、Valkey 8.1.13 镜像与数据库 Schema 完全不变，核验五件资产后直接运行 `python3 -B ylreader-install.py --upgrade`（从旧版单 Valkey 升级时自动写入 `YLREADER_V2_VALKEY_CACHE_IP` 并启动独立 `valkey-cache` 容器，保留全部数据卷、账号与证书）。
+- **群晖 Container Manager GUI 安装**：按仓库 `deploy/synology/README.md` 准备项目目录并在 Container Manager「项目 → 新增」导入（内置 `:v2.0.6` 镜像与双 Valkey 编排，全新建库自动启用改名权限）。
+- **从 `v2.0.0`–`v2.0.5` 原地升级至 `v2.0.6`**：保持 PostgreSQL 16.16、Valkey 8.1.13 镜像与数据库 Schema 完全不变，核验五件资产后直接运行 `python3 -B ylreader-install.py --upgrade`（保留全部 6 个数据卷、账号与证书；双实例之间升级支持按提示执行 `upgrade.py --rollback` 受控回退）。
