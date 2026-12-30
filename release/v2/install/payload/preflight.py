@@ -61,10 +61,10 @@ def find_openssl_bin():
 
 def check_daemon_api(docker,env,require_gw_priority=False,compat=False):
  # Modern mode requires Engine 25.0+ (API 1.44) or 28.0+ (API 1.48 for gw_priority).
- # Compat mode supports Docker Engine 24.0.2+ (API 1.43, e.g. Synology DSM 7.x).
+ # Compat mode gates on Daemon API >= 1.43 (Docker 24.0.x; verified baseline Synology DSM 7.x / Docker 24.0.2).
  if compat:
   minimum=(1,43)
-  failure='Docker Engine API >= 1.43 required (Docker >= 24.0.2)'
+  failure='Docker Engine API >= 1.43 required (Docker 24.0.x; verified baseline 24.0.2)'
  else:
   minimum=(1,48) if require_gw_priority else (1,44)
   failure=('Docker Engine API >= 1.48 required for source egress gw_priority' if require_gw_priority else

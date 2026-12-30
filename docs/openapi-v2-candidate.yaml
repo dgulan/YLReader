@@ -405,6 +405,8 @@ paths:
                 $ref: '#/components/schemas/SourcePage'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     post:
       security:
         - browserSession: []
@@ -472,6 +474,8 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /sources/import-url:
     post:
@@ -539,6 +543,8 @@ paths:
                   $ref: '#/components/schemas/Source'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /sources/{sourceId}:
     parameters:
@@ -557,6 +563,8 @@ paths:
                 $ref: '#/components/schemas/Source'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     put:
       security:
         - browserSession: []
@@ -638,6 +646,8 @@ paths:
           $ref: '#/components/responses/UnprocessableEntity'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /search:
     get:
@@ -683,6 +693,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '429':
           $ref: '#/components/responses/RateLimited'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /books:
     get:
@@ -714,6 +726,8 @@ paths:
                 $ref: '#/components/schemas/BookPage'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     post:
       security:
         - browserSession: []
@@ -849,6 +863,8 @@ paths:
                 $ref: '#/components/schemas/Book'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     patch:
       security:
         - browserSession: []
@@ -899,6 +915,8 @@ paths:
           description: 已删除
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /books/{bookId}/chapters:
     parameters:
@@ -930,6 +948,8 @@ paths:
           $ref: '#/components/responses/UnprocessableEntity'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /books/{bookId}/chapters/{chapterIndex}/override:
     parameters:
@@ -974,6 +994,8 @@ paths:
           $ref: '#/components/responses/ServerError'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     delete:
       security:
         - browserSession: []
@@ -989,6 +1011,8 @@ paths:
           description: 已重置
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /books/{bookId}/content:
     parameters:
@@ -1030,6 +1054,8 @@ paths:
           $ref: '#/components/responses/UnprocessableEntity'
         '504':
           $ref: '#/components/responses/GatewayTimeout'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /books/{bookId}/progress:
     parameters:
@@ -1048,6 +1074,8 @@ paths:
                 $ref: '#/components/schemas/Progress'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     put:
       security:
         - browserSession: []
@@ -1135,6 +1163,8 @@ paths:
                   $ref: '#/components/schemas/BookSourceMapping'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     post:
       security:
         - browserSession: []
@@ -1205,6 +1235,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/Bookmark'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     post:
       security:
         - browserSession: []
@@ -1256,6 +1288,8 @@ paths:
           description: 已删除
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /replace-rules:
     get:
@@ -1276,6 +1310,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/ReplaceRule'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     post:
       security:
         - browserSession: []
@@ -1303,6 +1339,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /replace-rules/{ruleId}:
     parameters:
@@ -1337,6 +1375,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     delete:
       security:
         - browserSession: []
@@ -1352,6 +1392,8 @@ paths:
           description: 已删除
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /books/{bookId}/cache:
     parameters:
@@ -1413,6 +1455,8 @@ paths:
                 $ref: '#/components/schemas/Job'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     delete:
       security:
         - browserSession: []
@@ -1444,6 +1488,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Settings'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
     patch:
       security:
         - browserSession: []
@@ -1471,6 +1517,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
 
   /healthz:
     get:
@@ -1598,7 +1646,12 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
     Conflict:
-      description: 唯一键/版本/状态冲突
+      description: 唯一键/版本/状态冲突或会话代际冲突（session_account_changed）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    SessionAccountChanged:
+      description: 会话账号头或设备会话头缺失、重复或不匹配（session_account_changed）
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
