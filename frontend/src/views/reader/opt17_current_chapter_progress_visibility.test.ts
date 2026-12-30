@@ -26,6 +26,7 @@ async function open() {
   vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('unexpected fetch'))))
   vi.spyOn(api, 'book').mockResolvedValue({ id: 'book', book_type: 'online', name: '样书', author: '', active_source_id: 'fixture-source', status: 'unknown', total_chapters: 2, version: 1, created_at: '', updated_at: '' })
   vi.spyOn(api, 'settings').mockResolvedValue({})
+  vi.spyOn(api, 'replaceRules').mockResolvedValue([])
   vi.spyOn(api, 'chapters').mockResolvedValue({ book_id: 'book', source_id: 'fixture-source', total: 2, items: rows })
   vi.spyOn(api, 'progress').mockResolvedValue({ book_id: 'book', chapter_index: 0, char_offset: 0, chapter_ratio: 0, version: 1 })
   vi.spyOn(api, 'saveProgress').mockImplementation(async (book, value, version) => ({ book_id: book, chapter_index: value.chapter_index, char_offset: value.char_offset, chapter_ratio: value.chapter_ratio ?? 0, version: version + 1 }))

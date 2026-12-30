@@ -26,6 +26,7 @@ export interface ChapterRequest {
   readonly refresh?: boolean
   readonly preferCache?: boolean
   readonly skipLocal?: boolean
+  readonly skipCacheWrite?: boolean
   readonly matches?: (cached: Model<'ChapterContent'>) => boolean
 }
 interface ChapterIO {
@@ -36,7 +37,7 @@ interface ChapterIO {
 }
 export async function loadChapter(request: ChapterRequest, io: ChapterIO) {
   // Destructure before awaiting even if a caller passes a reactive object.
-  const { owner, bookId, context, index, signal, refresh, preferCache, skipLocal, matches } = request
+  const { owner, bookId, context, index, signal, refresh, preferCache, skipLocal, skipCacheWrite, matches } = request
   const check = readingCacheValidity(owner, bookId, signal)
   check()
   if (!refresh && !skipLocal && preferCache) {
@@ -64,9 +65,11 @@ export async function loadChapter(request: ChapterRequest, io: ChapterIO) {
   if (matches && !matches(result)) {
     return { result, cached: false, mismatched: true as const }
   }
-  try { await io.write(owner, bookId, index, context, result) }
-  catch { check(); io.cacheError() }
-  check()
+  if (!skipCacheWrite) {
+    try { await io.write(owner, bookId, index, context, result) }
+    catch { check(); io.cacheError() }
+    check()
+  }
   return { result, cached: false }
 }
 

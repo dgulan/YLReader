@@ -4,7 +4,7 @@ import { computed, ref, watch, nextTick, toRaw, onMounted, onBeforeUnmount } fro
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { api } from '@/api/reader'
 import { getSession, getSessionGeneration, sessionSnapshot, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
-import { jobClearSnapshot, db, bookKey, chapterContext, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache, readingCacheValidity, type DraftChapterIdentity, type LocalPosition } from '@/db/chapters'
+import { jobClearSnapshot, db, bookKey, chapterContext, contentRulesVersion, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache, readingCacheValidity, type DraftChapterIdentity, type LocalPosition } from '@/db/chapters'
 import { useReaderDeviceAppearance } from '@/stores/readerDeviceAppearance'
 import ReaderFontPicker from './ReaderFontPicker.vue'
 import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
@@ -17,7 +17,7 @@ import { bookmarkExcerpt } from './bookmarks'
 import { visibleOffset, readingTop, utf16Offset, codePointLength, chapterFraction } from './position'
 import { isOwnPut, reconcileProgress, remoteProgressState, resolveDraftChapter, type UnconfirmedPut } from './progress'
 import { loadChapter, matchesChapter, preloadChapters, type ChapterRequest } from './chapterLoading'
-import { loadBookBootstrap } from './bookBootstrap'
+import { loadBookBootstrap, type RulesVersionState } from './bookBootstrap'
 import { singleFlight, watchPageCheckpoint } from './checkpoint'
 import { anySignal, throwIfAborted, withDeadline, RequestDeadlineError } from '@/api/deadline'
 import { detectHorizontalSwipe, detectTapZoneAction, type TouchPoint } from './touchNavigation'
@@ -504,7 +504,7 @@ const chapterDetails = computed(() => {
   else if (staleOverride.value) details.push('单章覆盖已失效')
   return details.join(' · ')
 })
-const status = computed(() => conflict.value ? '进度有冲突' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
+const status = computed(() => conflict.value ? '进度有冲突' : chapterIdentityUnverified.value ? '目录待确认，已暂停保存进度' : recovery.value ? '原阅读位置未改动' : reviewing.value ? '正在核对进度…' : saving.value ? '正在保存…' : uncertain.value ? '进度保存结果待确认' : dirty.value ? '进度等待同步' : localFault.value ? '进度已同步，本机记录待更新' : '进度已同步')
 class NewerReadingCheckpoint extends Error {}
 type Departure = { epoch: number; checkpoint: Promise<void>; hadPut: boolean; resume?:()=>void }
 let departure: Departure | undefined
@@ -546,7 +546,7 @@ async function saveCheckpoint(requestedBook: string, session: number, version: n
 
 async function persistLocal(selectedRemote?: Model<'Progress'>, acknowledgement = false) {
   const base = selectedRemote ?? baseProgress.value
-  if ((!selectedRemote && recovery.value) || !base || !sameSession(ownerSession) || disposed) return
+  if ((!selectedRemote && (recovery.value || chapterIdentityUnverified.value)) || !base || !sameSession(ownerSession) || disposed) return
   // A checkpoint must not queue the old position behind an in-flight remote selection.
   if (!selectedRemote && remotePositionWrite) return remotePositionWrite
   const book = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
@@ -603,8 +603,8 @@ function readingOffset() {
   return Math.min(start + visibleOffset(text, viewport.value, threshold), codePointLength(content.value?.content ?? ''))
 }
 function capture(active = false) {
-  // A previewed remote chapter must not replace the unresolved local position.
-  if (!baseProgress.value || recovery.value || localBeforeRemote || error.value || loading.value || restoring.value || !body.value || !viewport.value) return
+  // A previewed remote chapter or unverified chapter identity must not replace the local position.
+  if (!baseProgress.value || recovery.value || chapterIdentityUnverified.value || localBeforeRemote || error.value || loading.value || restoring.value || !body.value || !viewport.value) return
   const next = readingOffset()
   // Passive checkpoints (e.g. tab hide on a short chapter where scrollTop cannot
   // reach the restored offset) must not bump revision and bypass NewerReadingCheckpoint.
@@ -647,7 +647,7 @@ async function adoptOwnPut(remote: Model<'Progress'>): Promise<boolean> {
   }
 }
 function createProgressTask() { return singleFlight(async (): Promise<boolean> => {
-  if (reviewing.value || recovery.value || needsLiveDirectoryVerify.value) return false
+  if (reviewing.value || recovery.value || needsLiveDirectoryVerify.value || chapterIdentityUnverified.value) return false
   if (disposed || !sameSession(ownerSession) || !baseProgress.value || !book.value) return true
   if (departure?.epoch === saveEpoch || saving.value) return false
   const requestedBook = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
@@ -830,40 +830,92 @@ function fetchChapter(request: ChapterRequest) {
   })
 }
 const rulesVersion = ref('')
+const rulesState = ref<RulesVersionState>('confirmed')
+const chapterIdentityUnverified = ref(false)
 function activeChapterContext(b: Model<'Book'>) { return chapterContext(b, rulesVersion.value) }
 async function openChapter(i: number, at = 0, options: ChapterOptions = {}) {
   if (!book.value) return false
   controller.abort(); controller = new AbortController(); const signal = controller.signal, serial = ++generation
-  const request = { owner, bookId: bookId.value, context: activeChapterContext(book.value), index: i, signal, refresh: options.refresh, skipLocal: options.skipLocal, preferCache: options.preferCache ?? !options.refresh }, total = book.value.total_chapters
+  const rulesUnknown = rulesState.value === 'unknown'
+  const request = {
+    owner,
+    bookId: bookId.value,
+    context: activeChapterContext(book.value),
+    index: i,
+    signal,
+    refresh: options.refresh,
+    skipLocal: options.skipLocal || rulesUnknown,
+    skipCacheWrite: rulesUnknown,
+    preferCache: options.preferCache ?? !options.refresh,
+  }, total = book.value.total_chapters
   const current = () => !signal.aborted && serial === generation && sameSession(ownerSession)
   activeChapter={index:i,offset:at,options}
   loading.value = true; restoring.value = true; error.value = ''; failedChapter = undefined
   try {
     const loaded = await fetchChapter(request)
     if (!current()) return false
+    let identityVerified = true
     if ('mismatched' in loaded && loaded.mismatched && !bootstrapOffline.value) {
       // Directory reordered mid-read: refresh TOC so chapter identity matches
       // the live response before caching or recording progress.
+      identityVerified = false
       try {
         const refreshed = await boundDeadline(signal, 8_000, sig => api.chapters(request.bookId, false, undefined, sig))
         if (!current()) return false
+        const currentBook = book.value
+        const updatedBook = currentBook ? { ...currentBook, total_chapters: refreshed.total } : undefined
+        const matched = matchesChapter(refreshed, i, loaded.result)
         toc.value = refreshed
+        if (updatedBook) book.value = updatedBook
         liveDirectory.value = true
-        if (matchesChapter(refreshed, i, loaded.result)) {
-          await putChapter(request.owner, request.bookId, i, request.context, loaded.result).catch(() => undefined)
+        const persistKey = bookKey(request.owner, request.bookId)
+        const shouldCacheChapter = matched && !request.skipCacheWrite && cacheOwnerActive.value &&
+          Boolean(updatedBook && activeChapterContext(updatedBook) === request.context)
+        const writeTables = shouldCacheChapter ? [db.books, db.chapters] : [db.books]
+        await db.transaction('rw', writeTables, async () => {
+          if (!current()) return
+          const existing = await db.books.get(persistKey)
+          if (!current()) return
+          const canUpdateBook = Boolean(updatedBook) &&
+            !(updatedBook!.book_type === 'online' && updatedBook!.active_source_id && refreshed.source_id !== updatedBook!.active_source_id) &&
+            (!existing || chapterContext(existing.book) === chapterContext(updatedBook!)) &&
+            !(existing?.toc?.source_version != null && refreshed.source_version != null && existing.toc.source_version > refreshed.source_version)
+          if (canUpdateBook && updatedBook) {
+            const persistedRules = rulesState.value === 'confirmed' && rulesVersion.value
+              ? rulesVersion.value
+              : existing?.rulesVersion
+            await db.books.put({
+              key: persistKey,
+              owner: request.owner,
+              book: updatedBook,
+              toc: refreshed,
+              ...(persistedRules ? { rulesVersion: persistedRules } : {}),
+            })
+          }
+          if (shouldCacheChapter && canUpdateBook) {
+            await putChapter(request.owner, request.bookId, i, request.context, loaded.result)
+          }
+        }).catch(() => undefined)
+        if (!current()) return false
+        if (matched) {
+          identityVerified = true
         } else {
           saveError.value = '目录已更新，请重新从目录选择本章'
         }
       } catch {
-        if (current()) saveError.value = '目录已变化，正文未写入本机缓存，请刷新目录后重试'
+        if (!current()) return false
+        saveError.value = '目录已变化，正文未写入本机缓存，请刷新目录后重试'
       }
     }
+    if (!current()) return false
+    chapterIdentityUnverified.value = !identityVerified
     content.value = loaded.result; index.value = i; offset.value = Math.min(Math.max(0, at), codePointLength(loaded.result.content)); offline.value = loaded.cached
     loading.value = false; await restorePosition(current)
+    if (!current()) return false
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
     if (!current()) return false
     restoring.value = false
-    if (!bootstrapOffline.value && cacheOwnerActive.value && request.bookId === bookId.value &&
+    if (identityVerified && !bootstrapOffline.value && cacheOwnerActive.value && request.bookId === bookId.value &&
         book.value && activeChapterContext(book.value) === request.context) {
       const order = readableChapterOrder.value, pos = order.indexOf(i)
       let neighbors: number[], keep: ReadonlySet<number> | undefined
@@ -889,10 +941,10 @@ async function openChapter(i: number, at = 0, options: ChapterOptions = {}) {
       // Prune before neighbors can stall, retaining known sparse positions.
       void retainWindow(request.owner, request.bookId, i, keep).catch(() => undefined)
       void preloadChapters(neighbors, signal, async index => {
-        if (current()) await fetchChapter({ ...request, index, refresh: false, skipLocal: false, preferCache: true })
+        if (current()) await fetchChapter({ ...request, index, refresh: false, skipLocal: rulesUnknown, skipCacheWrite: rulesUnknown, preferCache: !rulesUnknown })
       })
     }
-    return true
+    return identityVerified
   } catch (e) {
     if (current()) {
       failedChapter = { index: i, offset: at }
@@ -941,7 +993,7 @@ async function boot(refresh = false) {
   const signal = bookController.signal, requestedBook = bookId.value
   function check() { throwIfAborted(signal); if (!owner || getSession()?.user.id !== owner) throw new DOMException('Aborted', 'AbortError') }
   booting.value = true; loading.value = true; restoring.value = false; offline.value = false; content.value = undefined; error.value = ''; conflict.value = undefined; dirty.value = false; saveError.value = ''
-  book.value = undefined; toc.value = undefined; baseProgress.value = undefined; failedChapter = undefined; rulesVersion.value = ''
+  book.value = undefined; toc.value = undefined; baseProgress.value = undefined; failedChapter = undefined; rulesVersion.value = ''; rulesState.value = 'confirmed'; chapterIdentityUnverified.value = false
   recovery.value = undefined; liveDirectory.value = false; bootstrapOffline.value = false
   recoveryDraft.value = undefined; recoveryTrusted.value = false; draftIdentityAmbiguous.value = false; needsLiveDirectoryVerify.value = false
   try {
@@ -975,6 +1027,7 @@ async function boot(refresh = false) {
     check()
     book.value = bootstrap.book; toc.value = bootstrap.toc; offline.value = bootstrap.offline; bootstrapOffline.value = bootstrap.offline
     rulesVersion.value = bootstrap.rulesVersion ?? ''
+    rulesState.value = bootstrap.rulesState
     liveDirectory.value = liveTOC === bootstrap.toc
     const current = bootstrap.progress
     if (!toc.value.total) throw new Error('目录中没有可读章节，请检查书源或导入内容')
@@ -1017,7 +1070,12 @@ async function boot(refresh = false) {
     const initialOffset = initialChapter !== restoredIndex ? 0 : restored.offset
     if (!await openChapter(initialChapter, initialOffset, {
       refresh: refresh && book.value.book_type === 'online',
-    })) return
+    })) {
+      if (chapterIdentityUnverified.value && !signal.aborted && sameSession(ownerSession)) {
+        baseProgress.value = confirmedBase; dirty.value = restored.dirty; conflict.value = restored.conflict
+      }
+      return
+    }
     check()
     if (!restored.dirty && !offline.value && current.char_offset === 0 && current.chapter_ratio > 0) {
       try {
@@ -1162,7 +1220,7 @@ async function leave() {
   }
   if (disposed || saveEpoch !== epoch || !sameSession(session) || session !== ownerSession ||
       leaving.hadPut || saving.value || !dirty.value || uncertain.value || conflict.value ||
-      reviewing.value || recovery.value || !baseProgress.value || !book.value) return
+      reviewing.value || recovery.value || chapterIdentityUnverified.value || !baseProgress.value || !book.value) return
   const version = baseProgress.value.version, sentRevision = revision
   const data = progressData(index.value, offset.value)
   saving.value = true; departurePutEpoch = epoch
@@ -1199,6 +1257,16 @@ function online() {
   const epoch = saveEpoch, requestedBook = bookId.value
   void saveProgressTask.afterPending(async () => {
     if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || getSession()?.user.id !== owner || !navigator.onLine) return false
+    if (rulesState.value === 'unknown') {
+      try {
+        const rules = await boundDeadline(bookController.signal, 8_000, sig => api.replaceRules(sig))
+        if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || getSession()?.user.id !== owner) return false
+        if (Array.isArray(rules)) {
+          rulesVersion.value = contentRulesVersion(rules)
+          rulesState.value = 'confirmed'
+        }
+      } catch { /* Remain unknown until rules endpoint recovers. */ }
+    }
     if (needsLiveDirectoryVerify.value && dirty.value && !conflict.value && !recovery.value) {
       try {
         const liveToc = await boundDeadline(bookController.signal, 8_000, sig => api.chapters(requestedBook, false, undefined, sig))
@@ -1228,7 +1296,7 @@ function online() {
   })
 }
 function checkpoint(pageHide = false) {
-  if (!sameSession(ownerSession) || disposed) return
+  if (!sameSession(ownerSession) || disposed || chapterIdentityUnverified.value) return
   clearTimeout(timer); capture()
   const epoch = saveEpoch
   if (pageHide) hidingEpoch = epoch

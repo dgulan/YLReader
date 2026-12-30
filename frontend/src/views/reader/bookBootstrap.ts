@@ -22,12 +22,15 @@ export interface BootstrapRequest {
   readonly signal: AbortSignal
 }
 
+export type RulesVersionState = 'confirmed' | 'offline_cached' | 'unknown'
+
 export interface BootstrapResult {
   book: Model<'Book'>
   toc: Model<'ChapterList'>
   progress: Model<'Progress'>
   offline: boolean
   rulesVersion?: string
+  rulesState: RulesVersionState
 }
 
 /** Resolve book metadata, directory and progress without letting a recoverable TOC failure discard cached reading state. */
@@ -76,6 +79,7 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
       progress: local.base,
       offline: true,
       rulesVersion: cached.rulesVersion,
+      rulesState: 'offline_cached',
     }
   }
 
@@ -107,7 +111,24 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
     ? undefined
     : await Promise.resolve(io.readCachedBook(owner, bookId)).catch(() => undefined)
   check()
-  const rulesVersion = rulesOutcome.ok ? rulesOutcome.version : priorCached?.rulesVersion
+  let rulesVersion: string | undefined
+  let rulesState: RulesVersionState
+  if (!io.fetchReplaceRules) {
+    rulesVersion = undefined
+    rulesState = 'confirmed'
+  } else if (rulesOutcome.ok) {
+    rulesVersion = rulesOutcome.version
+    rulesState = 'confirmed'
+  } else if (offline) {
+    rulesVersion = priorCached?.rulesVersion
+    rulesState = 'offline_cached'
+  } else {
+    // Online bootstrap succeeded, but replace rules could not be confirmed.
+    // Do not reuse a potentially stale rulesVersion for live reads/writes.
+    rulesVersion = undefined
+    rulesState = 'unknown'
+  }
+  const persistedRulesVersion = rulesOutcome.ok ? rulesVersion : priorCached?.rulesVersion
 
   let toc: Model<'ChapterList'>
   if (tocResult.status === 'fulfilled') {
@@ -121,7 +142,7 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
       owner,
       book: liveBook,
       toc,
-      ...(rulesVersion ? { rulesVersion } : {}),
+      ...(persistedRulesVersion ? { rulesVersion: persistedRulesVersion } : {}),
     }).catch(() => undefined)
     check()
   } else {
@@ -165,5 +186,6 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
     progress,
     offline,
     rulesVersion,
+    rulesState,
   }
 }

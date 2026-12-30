@@ -241,13 +241,14 @@ it('W34 0283 trims the active book window even if obsolete neighbors never finis
     chapter: chapter(i), content: 'body ' + i, cached: false, word_count: 6, source_id: 'source', is_overridden: false,
     prev_chapter_index: i === 0 ? null : i - 1, next_chapter_index: i === 7 ? null : i + 1,
   })
-  const context = chapterContext(makeBook(id))
+  const context = chapterContext(makeBook(id), 'r1:empty')
   for (const [u, b, i] of [[owner, id, 0], [owner, id, 2], [owner, other, 0], [peer, id, 0]] as const)
     await putChapter(u, b, i, context, u === owner && b === id && i === 2
       ? { ...body(i), chapter: { ...chapter(i), url: 'https://fixture.invalid/stale-chapter/2' } }
       : body(i))
   await db.positions.put({ owner: peer, key: bookKey(peer, id), base: { book_id: id, chapter_index: 0, char_offset: 7, chapter_ratio: 0, version: 1 }, index: 0, offset: 7, dirty: true })
   vi.spyOn(api, 'settings').mockResolvedValue({})
+  vi.spyOn(api, 'replaceRules').mockResolvedValue([])
   vi.spyOn(api, 'book').mockImplementation(async id => makeBook(id))
   vi.spyOn(api, 'chapters').mockImplementation(async id => ({ book_id: id, source_id: 'source', total: 8, items: Array.from({ length: 8 }, (_, i) => chapter(i)) }))
   vi.spyOn(api, 'progress').mockResolvedValue({ book_id: id, chapter_index: 3, char_offset: 0, chapter_ratio: 0, version: 1 })
