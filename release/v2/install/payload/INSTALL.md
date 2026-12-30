@@ -1,6 +1,6 @@
-# YLReader v2.0.0 · 安装向导（Linux/amd64）
+# YLReader v2.0.1 · 安装向导（Linux/amd64）
 
-支持 **Debian**、**PVE LXC Debian** 与 **群晖 Synology DSM 7.2 / 7.4+**（实测对齐 SA6400 DSM 7.4.1 / Docker 24.0.2 / Compose v2.20.1）三平台部署。App / Worker 使用固定摘要 OCI 镜像，PG 16.16 与 Valkey 8.1.13 固定不变；`v2.0.0-rc.8–rc.15` 支持同代免参原地升级与回退。
+支持 **Debian**、**PVE LXC Debian** 与 **群晖 Synology DSM 7.2 / 7.4+**（实测对齐 SA6400 DSM 7.4.1 / Docker 24.0.2 / Compose v2.20.1）三平台部署。App / Worker 使用固定摘要 OCI 镜像，PG 16.16 与 Valkey 8.1.13 固定不变；`v2.0.0` 支持同代免参原地升级与回退。
 
 > 群晖用户若偏好图形界面部署，也可直接使用仓库 `deploy/synology/` 下的 Container Manager GUI 项目模板（见 `deploy/synology/README.md`）。
 
@@ -52,7 +52,7 @@ python3 -B setup.py --archive /opt/ylreader-v2-download/<精确ZIP文件名> --c
 PROJECT=ylreader-v2
 CONFIG=/opt/ylreader-v2-config/.env
 INSTALL_DIR=/opt/ylreader-v2-install
-ZIP=/opt/ylreader-v2-download/YLReader-v2.0.0-linux-amd64-install.zip
+ZIP=/opt/ylreader-v2-download/YLReader-v2.0.1-linux-amd64-install.zip
 SHA='替换为独立核验的64位ZIP摘要'
 python3 preflight.py --project-name "$PROJECT" --env-file "$CONFIG" --archive "$ZIP" --sha256 "$SHA" --check-loaded
 YLREADER_INSTALL_SHA256="$SHA" bash install-fresh.sh "$PROJECT" "$CONFIG" "$ZIP"

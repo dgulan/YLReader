@@ -34,15 +34,15 @@
 
 前置依赖：Linux/amd64、Python 3.9+、Bash、OpenSSL、iproute2（`ip`）与管理员 Docker 权限（`root` 或 `sudo -i`）。
 
-从 [Releases](https://github.com/dgulan/YLReader/releases/latest) 下载同一版本的 5 件发布资产（`YLReader-v2.0.0-linux-amd64-install.zip`、`ylreader-install.py`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`SHA256SUMS`）到新目录，核对官方摘要后运行：
+从 [Releases](https://github.com/dgulan/YLReader/releases/latest) 下载同一版本的 5 件发布资产（`YLReader-v2.0.1-linux-amd64-install.zip`、`ylreader-install.py`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`SHA256SUMS`）到新目录，核对官方摘要后运行：
 
 ```bash
 set -euo pipefail
 mkdir -p /opt/ylreader-v2-download && cd /opt/ylreader-v2-download
 
-BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.0"
+BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.1"
 for f in \
-  YLReader-v2.0.0-linux-amd64-install.zip \
+  YLReader-v2.0.1-linux-amd64-install.zip \
   ylreader-install.py \
   IMAGE-IDENTITIES.json \
   RELEASE-NOTES.md \
@@ -84,17 +84,17 @@ python3 -B ylreader-install.py
 
 ## 原地升级、回退与日常维护
 
-### 从 `v2.0.0-rc.8–rc.15` 原地升级至 `v2.0.0`
+### 从 `v2.0.0` 原地升级至 `v2.0.1`
 
-`v2.0.0` 与 `RC.8–RC.15` 保持 PostgreSQL 16.16、Valkey 8.1.13、现代 Compose 链及数据库 Schema 完全兼容，支持零参数安全原地升级（仅替换 App / Worker 镜像，保留全部 6 个数据卷、密码与证书）：
+`v2.0.1` 与 `v2.0.0` 保持 PostgreSQL 16.16、Valkey 8.1.13、现代 Compose 链及数据库 Schema 完全兼容，支持零参数安全原地升级（仅替换 App / Worker 镜像，保留全部 6 个数据卷、密码与证书）：
 
 ```bash
 set -euo pipefail
-mkdir -p /tmp/ylreader-v2.0.0 && cd /tmp/ylreader-v2.0.0
+mkdir -p /tmp/ylreader-v2.0.1 && cd /tmp/ylreader-v2.0.1
 
-BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.0"
+BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.1"
 for f in \
-  YLReader-v2.0.0-linux-amd64-install.zip \
+  YLReader-v2.0.1-linux-amd64-install.zip \
   ylreader-install.py \
   IMAGE-IDENTITIES.json \
   RELEASE-NOTES.md \
@@ -121,7 +121,7 @@ bash /opt/ylreader-v2-install/maintain.sh ylreader-v2 /opt/ylreader-v2-config/.e
 bash /opt/ylreader-v2-install/maintain.sh ylreader-v2 /opt/ylreader-v2-config/.env recreate-app
 ```
 
-> 若从 `v2.0.0-rc.15` 升级至 `v2.0.0`，维护目录为 `/opt/ylreader-v2.0.0-install`。
+> 若升级至 `v2.0.1`，维护目录为 `/opt/ylreader-v2.0.1-install`。
 
 ---
 
