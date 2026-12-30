@@ -517,9 +517,9 @@ class SetupTest(unittest.TestCase):
     def test_compose_healthcheck_render_qualified(self):
         model = {"services": {role: {"healthcheck": {"interval": "15s", "start_interval": "2s",
                   "start_period": period, "timeout": timeout, "retries": retries}}
-                 for role,period,timeout,retries in (("pg","30s","2s",4),("valkey","20s","2s",3),("app","30s","4s",3))}}
+                 for role,period,timeout,retries in (("pg","30s","2s",4),("valkey","20s","2s",3),("valkey-cache","20s","2s",3),("app","30s","4s",3))}}
         setup.preflight.check_healthcheck_render(model)
-        for role in ("pg","valkey","app"):
+        for role in ("pg","valkey","valkey-cache","app"):
             for key in ("start_interval", "interval", "start_period", "timeout", "retries"):
                 with self.subTest(role=role, key=key):
                     bad=json.loads(json.dumps(model))
@@ -559,6 +559,7 @@ class SetupTest(unittest.TestCase):
                 self.assertEqual(actual, values)
                 self.assertEqual(actual["YLREADER_V2_PG_IP"],"10.253.1.10")
                 self.assertEqual(actual["YLREADER_V2_VALKEY_IP"],"10.253.1.11")
+                self.assertEqual(actual["YLREADER_V2_VALKEY_CACHE_IP"],"10.253.1.12")
                 self.assertEqual(cfg.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(access, "dual" if public else "lan-only")
                 self.assertEqual(sources, "enabled" if egress else "disabled")
@@ -897,9 +898,10 @@ c(){
     'ps --all --quiet app') printf 'aaaaaaaaaaaa\n';;
     'ps --all --quiet pg') printf 'cccccccccccc\n';;
     'ps --all --quiet valkey') printf 'dddddddddddd\n';;
+    'ps --all --quiet valkey-cache') printf '999999999999\n';;
     'ps --all --quiet worker1') printf 'bbbbbbbbbbbb\n';;
     'ps --all --quiet worker2') if [[ $FIXTURE_DUPLICATE == yes ]]; then printf 'eeeeeeeeeeee\nffffffffffff\n'; else printf 'eeeeeeeeeeee\n'; fi;;
-    'stop app worker1 worker2 valkey pg'|'down') :;;
+    'stop app worker1 worker2 valkey-cache valkey pg'|'down') :;;
     'config --hash app') printf 'app %064d\n' 1;;
     'ps --all') printf 'SYNTHETIC STATUS\n';;
     'ps --all --format table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}') printf 'SERVICE STATE HEALTH EXIT CODE\napp running healthy 0\n';;
@@ -926,7 +928,7 @@ d(){
         esac;;
       *) return 99;;
     esac
-  elif [[ "$*" == 'container start cccccccccccc' || "$*" == 'container start dddddddddddd' || "$*" == 'container start bbbbbbbbbbbb eeeeeeeeeeee' || "$*" == 'container start aaaaaaaaaaaa' ]]; then
+  elif [[ "$*" == 'container start cccccccccccc' || "$*" == 'container start dddddddddddd' || "$*" == 'container start 999999999999' || "$*" == 'container start bbbbbbbbbbbb eeeeeeeeeeee' || "$*" == 'container start aaaaaaaaaaaa' ]]; then
     :
   elif [[ "$*" == 'container ls -a --quiet --filter label=com.docker.compose.project=synthetic-project' ]]; then
     printf 'aaaaaaaaaaaa\nbbbbbbbbbbbb\n'
@@ -998,13 +1000,13 @@ d(){
     def test_em1_stop(self):
         code,out,trace=self.run_fixture(action="stop")
         self.assertEqual(code,0,out)
-        self.assertEqual([x for x in trace.splitlines() if x.startswith("c stop")],["c stop app worker1 worker2 valkey pg"])
+        self.assertEqual([x for x in trace.splitlines() if x.startswith("c stop")],["c stop app worker1 worker2 valkey-cache valkey pg"])
 
     def test_em1_start_only_existing_containers_in_order(self):
         code,out,trace=self.run_fixture(action="start")
         self.assertEqual(code,0,out)
         operations=[x for x in trace.splitlines() if x.startswith("d container start") or ".State.Status" in x]
-        self.assertEqual([x.split()[-1] for x in operations],["cccccccccccc","cccccccccccc","dddddddddddd","dddddddddddd","eeeeeeeeeeee","aaaaaaaaaaaa","aaaaaaaaaaaa"])
+        self.assertEqual([x.split()[-1] for x in operations],["cccccccccccc","cccccccccccc","dddddddddddd","dddddddddddd","999999999999","999999999999","eeeeeeeeeeee","aaaaaaaaaaaa","aaaaaaaaaaaa"])
         self.assertIn("d container start bbbbbbbbbbbb eeeeeeeeeeee",operations)
         self.assertNotIn("c up",trace); self.assertNotIn("migrate",trace); self.assertNotIn("permissions",trace)
 

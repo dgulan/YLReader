@@ -68,7 +68,8 @@ flowchart LR
 | `worker1` / `worker2` | 无网络 `FROM scratch` 容器（`cmd/sandboxworker`） | `network_mode: none` + 只读根文件系统，经 `0700` 目录内 `0600` Unix socket 执行书源 JS，出网经主进程 SSRF 防护代理 |
 | `migrate` | 一次性初始化容器（`cmd/migrator schema-v2 up`） | 使用库属主 `ylreader_migrator` 执行幂等建表与账本校验 |
 | `pg` | PostgreSQL 16.16 | 唯一权威存储；JSONB + GIN + `pg_trgm`；运行期仅开放低权限角色 `ylreader_app` |
-| `valkey` | Valkey 8.1.13（`VALKEY_URL`） | 正文缓存（TTL 7 天）、域名级出网限流及 V2 实例准入连续性绑定；**不是**业务权威存储 |
+| `valkey` | Valkey 8.1.13（`VALKEY_URL`） | 域名/书源出网限流及 V2 实例准入连续性绑定（`16mb / noeviction / AOF`）；**不是**业务权威存储 |
+| `valkey-cache` | Valkey 8.1.13（`VALKEY_CACHE_URL`） | 正文缓存（TTL 7 天，`64mb / allkeys-lru / 无持久化`），与限流实例物理隔离；**不是**业务权威存储 |
 | `StorageProvider` | LocalFS 持久卷 | 本地上传书源正文（EPUB/TXT）、封面与备份控制面；启动时持有排他维护租约防止与离线备份冲突 |
 
 **MUST NOT**：书源引擎不得直接依赖 `database/sql`、Valkey 客户端或 `net/http` 的默认全局客户端；`engine` 只接受 `fetcher.Fetcher` 接口注入。
@@ -691,13 +692,14 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 
 ### 6.1 Valkey（Redis 协议兼容）用途与边界
 
-生产环境通过 `VALKEY_URL` 连接 Valkey 8.1.13（开发模式未配置时回退进程内内存实现）：
+生产环境采用双实例物理隔离控制面与数据面（开发模式未配置时回退进程内内存实现）：
 
-- **正文缓存**：`yreader:cache:content:<book_id>:<source_id>:<chapter_index>`，TTL 7 天，仅 `Get` / `SetEX`（见 §6.3）。
-- **域名级出网限流**：`fetcher.NewDomainLimiter` 基于共享限流存储实现按目标域名限速。
-- **V2 准入连续性绑定**：启动时通过 `BindV2Admission(instance_id, pristine)` 绑定数据库实例 ID，防止误连旧实例缓存或跨实例串库；`/readyz` 探针同步校验 `CheckV2Admission`。
+- **控制面 `valkey`（`VALKEY_URL`）**：`--maxmemory 16mb --maxmemory-policy noeviction --appendonly yes --appendfsync always`，仅承载：
+  - **域名/书源级出网限流**：`fetcher.NewDomainLimiter` 基于共享限流存储实现按目标域名与书源限速。
+  - **V2 准入连续性绑定**：启动时通过 `BindV2Admission(instance_id, pristine)` 绑定数据库实例 ID，防止误连旧实例缓存或跨实例串库；`/readyz` 探针同步校验 `CheckV2Admission`；启动时幂等清理旧版遗留的 `yreader:cache:content:*` 键以实现旧单实例平滑自愈。
+- **数据面 `valkey-cache`（`VALKEY_CACHE_URL`）**：`--maxmemory 64mb --maxmemory-policy allkeys-lru --save "" --appendonly no`，仅承载正文缓存（`yreader:cache:content:<book_id>:<source_id>:<chapter_index>`，TTL 7 天，见 §6.3），淘汰或重启不影响出网限流与 V2 准入身份。
 
-**MUST**：Valkey 只做缓存、限流与准入保护，**不得**作为任何业务数据的唯一副本；Valkey 重启或清空后业务数据仍以 PostgreSQL 为唯一权威。
+**MUST**：两个 Valkey 实例都只做缓存、限流与准入保护，**不得**作为任何业务数据的唯一副本；Valkey 重启或清空后业务数据仍以 PostgreSQL 为唯一权威。
 
 ### 6.2 异步任务（DB 队列，非 Redis 队列）
 

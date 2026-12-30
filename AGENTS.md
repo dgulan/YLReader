@@ -42,7 +42,7 @@
 ### 2.3 数据、缓存与存储
 
 - **PostgreSQL 16.16**：最低权限双角色隔离——`ylreader_migrator`（库属主，仅迁移时运行 `cmd/migrator schema-v2 up`）与 `ylreader_app`（运行期无建表权限）。书源检索列提升为关系列，规则存 `JSONB` 并建 GIN 索引；阅读进度精确到 `(chapter_index, char_offset, version)` 乐观锁。
-- **Valkey 8.1.13**：承载正文缓存（TTL 7 天）、域名级出网限流及 V2 实例准入连续性绑定；不作为业务权威存储。
+- **Valkey 8.1.13（双实例物理隔离）**：`valkey`（`16mb / noeviction / AOF`）专职域名/书源出网限流及 V2 实例准入连续性绑定；`valkey-cache`（`64mb / allkeys-lru / 无持久化`）专职正文缓存（TTL 7 天），二者互不抢占内存；均不作为业务权威存储。
 - **文件存储（`StorageProvider`）**：统一接口抽象，当前生产部署基于 LocalFS 卷并持有维护租约锁，禁止硬编码裸路径绕过抽象层。
 
 ---

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -205,8 +206,8 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				b.rejectAuth(w, r, keyErr)
 				return
 			}
-			if !b.loginBudget.account(b.now(), key) {
-				w.Header().Set("Retry-After", "12")
+			if ok, retryAfter := b.loginBudget.accountForPeer(b.now(), browserTarget(r).origin, r.RemoteAddr, key); !ok {
+				w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 				writeErrorCode(w, r, http.StatusTooManyRequests, "rate_limited")
 				return
 			}

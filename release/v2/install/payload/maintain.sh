@@ -90,16 +90,19 @@ case $3 in
     d container start "$app" >/dev/null
     wait_healthy "$app" App
     ;;
-  stop) c stop app worker1 worker2 valkey pg ;;
+  stop) c stop app worker1 worker2 valkey-cache valkey pg ;;
   start)
     pg=$(existing_id pg)
     valkey=$(existing_id valkey)
+    valkey_cache=$(existing_id valkey-cache)
     worker1=$(existing_id worker1)
     worker2=$(existing_id worker2)
     d container start "$pg" >/dev/null
     wait_healthy "$pg" PG
     d container start "$valkey" >/dev/null
     wait_healthy "$valkey" Valkey
+    d container start "$valkey_cache" >/dev/null
+    wait_healthy "$valkey_cache" Valkey-Cache
     d container start "$worker1" "$worker2" >/dev/null
     d container start "$app" >/dev/null
     wait_healthy "$app" App

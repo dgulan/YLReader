@@ -40,7 +40,7 @@ services:
     command:
       - sh
       - -ec
-      - 'exec valkey-server --requirepass "$$VALKEY_PASSWORD" --appendonly yes --appendfsync always --no-appendfsync-on-rewrite no --aof-load-truncated no --maxmemory 64mb --maxmemory-policy noeviction --dir /data'
+      - 'exec valkey-server --requirepass "$$VALKEY_PASSWORD" --appendonly yes --appendfsync always --no-appendfsync-on-rewrite no --aof-load-truncated no --maxmemory 16mb --maxmemory-policy noeviction --dir /data'
     volumes:
       - cache:/data
     depends_on:
@@ -49,7 +49,34 @@ services:
     networks:
       private:
         ipv4_address: ${YLREADER_V2_VALKEY_IP:-172.30.88.11}
-    mem_limit: 192m
+    mem_limit: 64m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$VALKEY_PASSWORD" valkey-cli ping | grep -qx PONG']
+      interval: 10s
+      timeout: 2s
+      retries: 3
+      start_period: 20s
+
+  valkey-cache:
+    restart: unless-stopped
+    image: ${YLREADER_VALKEY_IMAGE:-docker.io/valkey/valkey:8.1.13}
+    read_only: true
+    user: "999:999"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      VALKEY_PASSWORD: ${YLREADER_VALKEY_PASSWORD:?请在 .env 中配置 YLREADER_VALKEY_PASSWORD}
+    command:
+      - sh
+      - -ec
+      - 'exec valkey-server --requirepass "$$VALKEY_PASSWORD" --save "" --appendonly no --maxmemory 64mb --maxmemory-policy allkeys-lru'
+    networks:
+      private:
+        ipv4_address: ${YLREADER_V2_VALKEY_CACHE_IP:-172.30.88.12}
+    mem_limit: 128m
     pids_limit: 64
     healthcheck:
       test: ["CMD-SHELL", 'REDISCLI_AUTH="$$VALKEY_PASSWORD" valkey-cli ping | grep -qx PONG']
@@ -156,6 +183,7 @@ services:
       YREADER_SANDBOX_MAX_CONCURRENT: "2"
       DATABASE_URL: postgres://ylreader_app:${YLREADER_APP_PASSWORD:?}@${YLREADER_V2_PG_IP:-172.30.88.10}:5432/ylreader_v2?sslmode=disable
       VALKEY_URL: redis://:${YLREADER_VALKEY_PASSWORD:?}@${YLREADER_V2_VALKEY_IP:-172.30.88.11}:6379/0
+      VALKEY_CACHE_URL: redis://:${YLREADER_VALKEY_PASSWORD:?}@${YLREADER_V2_VALKEY_CACHE_IP:-172.30.88.12}:6379/0
       YREADER_HEADER_KEY_primary: ${YLREADER_HEADER_KEY:?请在 .env 中配置 32 字节 Base64 密钥 YLREADER_HEADER_KEY}
       SEED_USERNAME: ${YLREADER_SEED_USER:-admin}
       SEED_PASSWORD: ${YLREADER_SEED_PASSWORD:?请在 .env 中配置 YLREADER_SEED_PASSWORD}
@@ -175,6 +203,8 @@ services:
       migrate:
         condition: service_completed_successfully
       valkey:
+        condition: service_healthy
+      valkey-cache:
         condition: service_healthy
       worker1:
         condition: service_started

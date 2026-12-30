@@ -21,7 +21,7 @@ IMAGES = json.loads((ROOT.parent/"locks/image-identities.json").read_text())["im
 KEY = {r: "YLREADER_"+r.upper()+"_IMAGE" for r in IMAGES}
 NEW = {r: i["ref"] for r,i in IMAGES.items()}
 OLD = NEW | {"app":NEW["app"].split("@")[0]+"@sha256:"+"1"*64}
-SERVICES = {"pg":"pg","valkey":"valkey","app":"app","worker1":"worker","worker2":"worker"}
+SERVICES = {"pg":"pg","valkey":"valkey","valkey-cache":"valkey","app":"app","worker1":"worker","worker2":"worker"}
 SCHEMA_OK = "schema-v2 check: ok (instance 12345678-1234-1234-1234-123456789abc)\n"
 
 
@@ -86,7 +86,7 @@ class UpgradeTest(unittest.TestCase):
     def command(self,args,stream=False):
         self.calls.append((args,stream))
         if "compose" in args:
-            start=args.index("--env-file"); cfg=Path(args[start+1]); vals=u.read_config(self.root,cfg)[0]
+            start=args.index("--env-file"); cfg=Path(args[start+1]); vals=u.read_config(self.root,cfg,allow_legacy_valkey_cache=True)[0]
             tail=args[args.index("-f")+2*len(self.plan):]
             if tail[:3]==["ps","--all","--quiet"]:
                 return self.ids[tail[3]] if tail[3]!=self.missing else ""
@@ -464,6 +464,25 @@ class UpgradeTest(unittest.TestCase):
         old=self.prepare_rollback(); self.missing="app"
         self.execute()
         self.assertEqual(self.cfg.read_bytes(),old.read_bytes())
+
+    def test_v204_legacy_single_valkey_upgrade_to_dual_valkey(self):
+        legacy_values=dict(self.values)
+        legacy_values.pop("YLREADER_V2_VALKEY_CACHE_IP")
+        self.write(self.cfg,legacy_values)
+        self.initial=self.cfg.read_bytes()
+        # Simulate pre-v2.0.4 installed compose.yaml (single-Valkey) and absent valkey-cache container.
+        (self.old/"compose.yaml").write_text("# legacy single-valkey v2.0.3 compose\n")
+        self.missing="valkey-cache"
+        out=self.execute()
+        self.assertIn("升级完成",out)
+        upgraded=u.read_config(self.root,self.cfg)[0]
+        self.assertEqual(upgraded["YLREADER_V2_VALKEY_CACHE_IP"],"10.253.1.12")
+        self.assertEqual(upgraded[KEY["app"]],NEW["app"])
+        ups=[a[-1] for a,_ in self.calls if "up" in a]
+        self.assertEqual(ups,["valkey","valkey-cache","app"])
+        backups=list(self.cfgdir.glob(".env.pre-upgrade-*.bak"))
+        self.assertEqual(len(backups),1)
+        self.assertEqual(backups[0].read_bytes(),self.initial)
 
     def test_rollback_refuses_non_image_change(self):
         old=self.prepare_rollback()

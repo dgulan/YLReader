@@ -35,14 +35,37 @@ services:
     cap_drop: [ALL]
     environment:
       VALKEY_PASSWORD: ${YLREADER_VALKEY_PASSWORD:?valkey secret required}
-    command: ["sh","-ec","exec valkey-server --requirepass \"$$VALKEY_PASSWORD\" --appendonly yes --appendfsync always --no-appendfsync-on-rewrite no --aof-load-truncated no --maxmemory 64mb --maxmemory-policy noeviction --dir /data"]
+    command: ["sh","-ec","exec valkey-server --requirepass \"$$VALKEY_PASSWORD\" --appendonly yes --appendfsync always --no-appendfsync-on-rewrite no --aof-load-truncated no --maxmemory 16mb --maxmemory-policy noeviction --dir /data"]
     volumes: [cache:/data]
     depends_on:
       permissions: {condition: service_completed_successfully}
     networks:
       private:
         ipv4_address: ${YLREADER_V2_VALKEY_IP:?private Valkey IPv4 required}
-    mem_limit: 192m
+    mem_limit: 64m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD-SHELL","REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping | grep -qx PONG"]
+      interval: 15s
+      timeout: 2s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+  valkey-cache:
+    restart: unless-stopped
+    image: ${YLREADER_VALKEY_IMAGE:?Valkey immutable local digest required}
+    pull_policy: never
+    read_only: true
+    user: "999:999"
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    environment:
+      VALKEY_PASSWORD: ${YLREADER_VALKEY_PASSWORD:?valkey secret required}
+    command: ["sh","-ec","exec valkey-server --requirepass \"$$VALKEY_PASSWORD\" --save \"\" --appendonly no --maxmemory 64mb --maxmemory-policy allkeys-lru"]
+    networks:
+      private:
+        ipv4_address: ${YLREADER_V2_VALKEY_CACHE_IP:?private Valkey cache IPv4 required}
+    mem_limit: 128m
     pids_limit: 64
     healthcheck:
       test: ["CMD-SHELL","REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping | grep -qx PONG"]
@@ -125,6 +148,7 @@ services:
       YREADER_SANDBOX_MAX_CONCURRENT: "2"
       DATABASE_URL: postgres://ylreader_app:${YLREADER_APP_PASSWORD:?app secret required}@${YLREADER_V2_PG_IP:?private PostgreSQL IPv4 required}:5432/ylreader_v2?sslmode=disable
       VALKEY_URL: redis://:${YLREADER_VALKEY_PASSWORD:?valkey secret required}@${YLREADER_V2_VALKEY_IP:?private Valkey IPv4 required}:6379/0
+      VALKEY_CACHE_URL: redis://:${YLREADER_VALKEY_PASSWORD:?valkey secret required}@${YLREADER_V2_VALKEY_CACHE_IP:?private Valkey cache IPv4 required}:6379/0
       YREADER_HEADER_KEY_primary: ${YLREADER_HEADER_KEY:?header key required}
       SEED_USERNAME: ${YLREADER_SEED_USER:?seed user required for first run}
       SEED_PASSWORD: ${YLREADER_SEED_PASSWORD:?seed password required for first run}
@@ -141,6 +165,7 @@ services:
     depends_on:
       migrate: {condition: service_completed_successfully}
       valkey: {condition: service_healthy}
+      valkey-cache: {condition: service_healthy}
       worker1: {condition: service_started}
       worker2: {condition: service_started}
     healthcheck:

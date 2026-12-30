@@ -267,7 +267,8 @@ func parseTXTRaw(ctx context.Context, text, bookTitle string) (*parsedBook, []st
 			// 数字标题仅作回退，避免正文编号盖过明确的分章。
 			continue
 		}
-		locs := p.re.FindAllStringIndex(text, -1)
+		// Stop once the chapter limit is exceeded so short-line inputs cannot allocate unbounded match slices.
+		locs := p.re.FindAllStringIndex(text, txtMaxChapters+1)
 		if n := len(locs); n > bestCount {
 			bestIdx, bestCount, bestLocs = i, n, locs
 		}

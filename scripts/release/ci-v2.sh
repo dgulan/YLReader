@@ -101,7 +101,7 @@ import json
 import sys
 want = {
     "yreader/backend/cmd/backup": {"TestBackupCLIRouting", "TestBackupCLIRejectsLegacyAndUnknown", "TestBatch1LibraryCheckCLI"},
-    "yreader/backend/internal/backup": {"TestV2ArchiveAuthenticationAndInventory", "TestAppRestoreOnlineURL", "TestAppArchiveStreamEndAndIdentity", "TestYLB003EmptyChapterSeal", "TestYLB021HeaderKeyCategory", "TestYLB003AndHistoricalLibraryCheck", "TestRestoreHeaderAuthentication", "TestRestoreHeaderUnicodeEscapes"},
+    "yreader/backend/internal/backup": {"TestV2ArchiveAuthenticationAndInventory", "TestAppRestoreOnlineURL", "TestAppArchiveStreamEndAndIdentity", "TestYLB003EmptyChapterSeal", "TestYLB021HeaderKeyCategory", "TestYLB003AndHistoricalLibraryCheck", "TestRestoreHeaderAuthentication", "TestRestoreHeaderUnicodeEscapes", "TestV2StatementTimeoutFromContext"},
 }
 tops = {p: set() for p in want}
 packages = set()
@@ -150,6 +150,7 @@ YLREADER_SEED_USER=invalid-model-fixture
 YLREADER_SEED_PASSWORD=NOT_A_CREDENTIAL
 YLREADER_V2_PG_IP=172.30.81.10
 YLREADER_V2_VALKEY_IP=172.30.81.11
+YLREADER_V2_VALKEY_CACHE_IP=172.30.81.12
 YLREADER_V2_ORIGIN=https://127.0.0.1:8443
 YLREADER_V2_HTTPS_PORT=8443
 YLREADER_V2_TLS_DIR=/nonexistent-ylreader-ci-tls
@@ -165,7 +166,7 @@ def require(ok, message):
 with open(sys.argv[1], encoding="utf-8") as stream:
     model = json.load(stream)
 services = model["services"]
-require(set(services) == {"pg", "valkey", "permissions", "migrate", "app", "worker1", "worker2"}, "Unexpected v2 Compose services")
+require(set(services) == {"pg", "valkey", "valkey-cache", "permissions", "migrate", "app", "worker1", "worker2"}, "Unexpected v2 Compose services")
 for name, service in services.items():
     require(service.get("pull_policy") == "never", f"Unexpected pull policy: {name}")
     if name.startswith("worker"):
