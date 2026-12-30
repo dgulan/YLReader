@@ -59,6 +59,45 @@ func (r *JobRepository) Create(ctx context.Context, q Querier, userID uuid.UUID,
 		RETURNING `+jobColumns, userID, jobType, payload))
 }
 
+// CreateDelayed 插入一条延迟可认领的 queued 任务（通过 expires_at 表达最早执行时间）。
+func (r *JobRepository) CreateDelayed(ctx context.Context, q Querier, userID uuid.UUID, jobType string, payload json.RawMessage, delay time.Duration) (*Job, error) {
+	delayMS := delay.Milliseconds()
+	if delayMS <= 0 {
+		return r.Create(ctx, q, userID, jobType, payload)
+	}
+	return scanJob(q.QueryRow(ctx, `INSERT INTO jobs (user_id, type, payload, expires_at)
+		VALUES ($1, $2::job_type, $3, now() + ($4::bigint * interval '1 millisecond'))
+		RETURNING `+jobColumns, userID, jobType, payload, delayMS))
+}
+
+// CompleteQueuedCleanup 在导入事务提交或同步清理成功后关闭尚未被认领的内部对账/清理任务。
+func (r *JobRepository) CompleteQueuedCleanup(ctx context.Context, q Querier, jobID uuid.UUID) error {
+	if jobID == uuid.Nil {
+		return nil
+	}
+	_, err := q.Exec(ctx, `UPDATE jobs
+		SET status = 'succeeded', progress = 100, finished_at = now(), expires_at = NULL
+		WHERE id = $1 AND status = 'queued' AND COALESCE(payload->>'op', '') = $2`,
+		jobID, LocalBookCleanupOp)
+	return err
+}
+
+// ScheduleQueuedCleanup 调整尚未被认领的内部本地书清理/对账任务的执行延迟。
+func (r *JobRepository) ScheduleQueuedCleanup(ctx context.Context, q Querier, jobID uuid.UUID, delay time.Duration) error {
+	if jobID == uuid.Nil {
+		return nil
+	}
+	delayMS := delay.Milliseconds()
+	if delayMS < 0 {
+		delayMS = 0
+	}
+	_, err := q.Exec(ctx, `UPDATE jobs
+		SET expires_at = CASE WHEN $3::bigint > 0 THEN now() + ($3::bigint * interval '1 millisecond') ELSE NULL END
+		WHERE id = $1 AND status = 'queued' AND COALESCE(payload->>'op', '') = $2`,
+		jobID, LocalBookCleanupOp, delayMS)
+	return err
+}
+
 // LocalBookCleanupOp marks internal jobs table rows created atomically inside
 // local-book deletion so orphaned storage prefixes are cleaned up idempotently.
 const LocalBookCleanupOp = "cleanup_local_book"

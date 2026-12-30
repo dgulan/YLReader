@@ -26,6 +26,9 @@ func TestOPT13SingleCSSChapterGroupAvoidsDuplicateWork(t *testing.T) {
 		}
 	})
 	t.Run("single_group_keeps_one_projection_only", func(t *testing.T) {
+		if raceDetectorEnabled {
+			t.Skip("exact allocation budget is disabled under -race instrumentation")
+		}
 		var observed, reference []RuleNode
 		var err error
 		got := testing.AllocsPerRun(16, func() { observed, err = engine.EvalListNodes(ctx, ".chapter", input) })
