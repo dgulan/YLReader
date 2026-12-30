@@ -32,6 +32,9 @@ func TestOfflineSequenceContract(t *testing.T) {
 var sequenceResult []string
 
 func TestOfflineSequenceAllocations(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("exact allocation budget is disabled under -race instrumentation")
+	}
 	many := make([][]string, 32)
 	for i := range many {
 		many[i] = []string{"甲", "乙", "丙", "丁"}

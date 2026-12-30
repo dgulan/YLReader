@@ -413,7 +413,7 @@ erDiagram
 - 重名章节（大量「第1章」重复）→ Level 2 阈值 0.6 会全部命中，必须用「距离最近」打破平局。
 - 目标源章节数远少于旧源 → Level 3 可能落到最后一章，允许但标记低置信度。
 - 旧进度 `normalized_title` 为空（历史数据）→ 跳过 Level 1，直接 Level 2/3。
-- 书签不随换源改写；UI 按 `chapter_title` 展示，避免误导。
+- 换源时，非冲突书签同步迁移 `chapter_index` 与 `chapter_title` 并保留备注；若多条书签映射到同一目标 `(chapter_index, char_offset)` 产生碰撞，预览（`dry_run=true`）与正式换源均拒绝（`relocation_failed`），不执行有损合并。
 
 ### 4.3 JSONB + GIN 访问契约
 

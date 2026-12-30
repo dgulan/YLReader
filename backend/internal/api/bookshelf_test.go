@@ -477,6 +477,22 @@ func TestOverrideUpsertTenantAndIdempotentDelete(t *testing.T) {
 		t.Fatalf("disabled source status = %d, want 400", status)
 	}
 
+	// 目录缺少目标索引 → 400
+	status, _ = doJSON(t, http.MethodPost, base+"/books/"+book.ID.String()+"/chapters/5/override", token,
+		mustJSON(t, map[string]any{"chapter_url": "https://src1.example.com/c/5", "source_id": s1.String()}))
+	if status != http.StatusBadRequest {
+		t.Fatalf("missing catalogue index status = %d, want 400", status)
+	}
+
+	// 写入真实活跃目录（含卷标题与可读第 5 章）
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO chapters (book_id, source_id, sort_order, chapter_index, title, normalized_title, url, url_hash, is_volume)
+		 VALUES ($1, $2, 0, NULL, '第一卷', '第一卷', '', 'vol-0', true),
+		        ($1, $2, 1, 5, '第五章', '第五章', 'https://src1.example.com/orig/5', 'orig-5', false)`,
+		book.ID, s1); err != nil {
+		t.Fatal(err)
+	}
+
 	// 设置第 5 章覆盖
 	status, raw := doJSON(t, http.MethodPost, base+"/books/"+book.ID.String()+"/chapters/5/override", token,
 		mustJSON(t, map[string]any{"chapter_url": "https://src1.example.com/c/5", "source_id": s1.String()}))

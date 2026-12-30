@@ -75,17 +75,20 @@ type transactionPool interface {
 
 // ImportService 负责本地 EPUB / TXT 的解析、落库与正文落盘。
 type ImportService struct {
-	pool        transactionPool
-	books       *repository.BookRepository
-	chapters    *repository.ChapterRepository
-	mappings    *repository.MappingRepository
-	jobs        *repository.JobRepository
-	localSource *LocalSourceService
-	storage     storage.Provider
-	importSem   *semaphore.Weighted
-	notifyJobs  func()
-	log         *slog.Logger
+	pool           transactionPool
+	books          *repository.BookRepository
+	chapters       *repository.ChapterRepository
+	mappings       *repository.MappingRepository
+	jobs           *repository.JobRepository
+	localSource    *LocalSourceService
+	storage        storage.Provider
+	importSem      *semaphore.Weighted
+	notifyJobs     func()
+	reconcileDelay time.Duration
+	log            *slog.Logger
 }
+
+const defaultImportReconcileDelay = 10 * time.Minute
 
 // NewImportService 构造导入服务。
 func NewImportService(pool *pgxpool.Pool, st storage.Provider, log *slog.Logger) *ImportService {
@@ -105,6 +108,12 @@ func NewImportService(pool *pgxpool.Pool, st storage.Provider, log *slog.Logger)
 // WithJobNotifier 注入后台任务唤醒函数，在导入确定失败且同步清理失败时触发重试。
 func (s *ImportService) WithJobNotifier(fn func()) *ImportService {
 	s.notifyJobs = fn
+	return s
+}
+
+// WithReconcileDelay 设置导入前写入的持久化对账任务保护延迟（默认 10 分钟）。
+func (s *ImportService) WithReconcileDelay(d time.Duration) *ImportService {
+	s.reconcileDelay = d
 	return s
 }
 
@@ -227,9 +236,17 @@ func (s *ImportService) ImportBook(
 		return nil, fmt.Errorf("%w: no readable chapters", repository.ErrInvalidArgument)
 	}
 
+	// 写文件前先持久化对账意图任务（带活跃导入保护窗口）：
+	// 若后续崩溃、数据库短暂中断或提交结果不明，恢复后 Worker 将核对 books 表，
+	// 仅在确认未落库时清理孤儿文件；若事务成功提交则在同一事务内原子关闭此任务。
+	reconcileJobID, err := s.createImportReconcileJob(ctx, userID, bookID, s.effectiveReconcileDelay())
+	if err != nil {
+		return nil, fmt.Errorf("record import reconciliation intent: %w", err)
+	}
+
 	// 正文先落盘（并发 8），失败即整体清理。
 	if err := s.writeChapterFiles(ctx, bookID, pBook.Chapters); err != nil {
-		s.cleanupBook(userID, bookID)
+		s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 		return nil, err
 	}
 	if len(pBook.Cover) > 0 {
@@ -251,13 +268,13 @@ func (s *ImportService) ImportBook(
 		if attempt > 0 && !explicitTitle {
 			newName, newNorm, nerr := s.nextAvailableName(ctx, userID, baseName, authorName)
 			if nerr != nil {
-				s.cleanupBook(userID, bookID)
+				s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 				return nil, fmt.Errorf("retry import name: %w", nerr)
 			}
 			book.Name, book.NormalizedName = newName, newNorm
 		}
 
-		err := s.importTx(ctx, userID, src, book, toc, readableCount, latestTitle)
+		err := s.importTxWithReconcile(ctx, userID, src, book, toc, readableCount, latestTitle, reconcileJobID)
 		if err == nil {
 			committed = true
 			break
@@ -265,7 +282,7 @@ func (s *ImportService) ImportBook(
 
 		// ① Commit 错误优先：In-doubt 时由三态决策判定能否清理，绝不先删文件。
 		if errors.Is(err, ErrCommitFailed) {
-			s.handleCommitError(ctx, userID, bookID, err)
+			s.handleCommitErrorWithJob(ctx, userID, bookID, reconcileJobID, err)
 			return nil, err
 		}
 
@@ -275,7 +292,7 @@ func (s *ImportService) ImportBook(
 			pgErr.Code == "23505" && pgErr.ConstraintName == "uq_books_user_file_hash" {
 			existing, waitErr := s.waitFileHash(ctx, userID, fileHash, 40)
 			if existing != nil {
-				s.cleanupBook(userID, bookID)
+				s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 				return &ImportBookResult{
 					Book:         existing,
 					ChapterCount: int(existing.TotalChapters),
@@ -284,7 +301,7 @@ func (s *ImportService) ImportBook(
 					Created:      false,
 				}, nil
 			}
-			s.cleanupBook(userID, bookID)
+			s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 			if waitErr != nil {
 				return nil, waitErr
 			}
@@ -298,7 +315,7 @@ func (s *ImportService) ImportBook(
 			if explicitTitle {
 				existing, hashErr := s.books.GetByFileHash(ctx, s.pool, userID, fileHash)
 				if hashErr == nil && existing != nil {
-					s.cleanupBook(userID, bookID)
+					s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 					return &ImportBookResult{
 						Book:         existing,
 						ChapterCount: int(existing.TotalChapters),
@@ -308,10 +325,10 @@ func (s *ImportService) ImportBook(
 					}, nil
 				}
 				if hashErr != nil && !errors.Is(hashErr, repository.ErrNotFound) {
-					s.cleanupBook(userID, bookID)
+					s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 					return nil, fmt.Errorf("check file hash after conflict: %w", hashErr)
 				}
-				s.cleanupBook(userID, bookID)
+				s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 				return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
 			}
 			continue
@@ -319,17 +336,17 @@ func (s *ImportService) ImportBook(
 
 		// 显式标题的其他重复冲突 → 直接 409，不进重试。
 		if explicitTitle && errors.Is(err, repository.ErrDuplicate) {
-			s.cleanupBook(userID, bookID)
+			s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 			return nil, fmt.Errorf("%w: book with same name and author already exists", repository.ErrDuplicate)
 		}
 
 		// ④ 其他错误（事务异常等）：清理后原样返回。
-		s.cleanupBook(userID, bookID)
+		s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 		return nil, err
 	}
 
 	if !committed {
-		s.cleanupBook(userID, bookID)
+		s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 		return nil, fmt.Errorf("%w: too many books with the same name; please specify a title", repository.ErrDuplicate)
 	}
 
@@ -348,11 +365,19 @@ func (s *ImportService) ImportBook(
 }
 
 // importTx 在单事务内完成 Create → ReplaceTOC → mapping.Upsert → Commit。
-// 失败时不清理文件，由调用方 ImportBook 在重试耗尽后统一 cleanupBook。
+// 失败时不清理文件，由调用方 ImportBook 在重试耗尽后统一 cleanupBookWithJob。
 func (s *ImportService) importTx(
 	ctx context.Context, userID uuid.UUID, src *repository.BookSource,
 	book *repository.Book, toc []repository.Chapter,
 	readableCount int, latestTitle string,
+) error {
+	return s.importTxWithReconcile(ctx, userID, src, book, toc, readableCount, latestTitle, uuid.Nil)
+}
+
+func (s *ImportService) importTxWithReconcile(
+	ctx context.Context, userID uuid.UUID, src *repository.BookSource,
+	book *repository.Book, toc []repository.Chapter,
+	readableCount int, latestTitle string, reconcileJobID uuid.UUID,
 ) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -380,6 +405,15 @@ func (s *ImportService) importTx(
 		TotalChapters: int32(readableCount),
 	}); err != nil {
 		return fmt.Errorf("upsert mapping: %w", err)
+	}
+	if reconcileJobID != uuid.Nil {
+		jobs := s.jobs
+		if jobs == nil {
+			jobs = repository.NewJobRepository()
+		}
+		if err := jobs.CompleteQueuedCleanup(ctx, tx, reconcileJobID); err != nil {
+			return fmt.Errorf("complete import reconcile job: %w", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: %w", ErrCommitFailed, err)
@@ -412,12 +446,17 @@ func (s *ImportService) waitFileHash(
 // 行存在或提交结果不确定时保留；仅明确回滚且行不存在时清理。
 // 原则：宁留孤儿文件，绝不冒误删正文风险。
 func (s *ImportService) handleCommitError(ctx context.Context, userID, bookID uuid.UUID, commitErr error) {
+	s.handleCommitErrorWithJob(ctx, userID, bookID, uuid.Nil, commitErr)
+}
+
+func (s *ImportService) handleCommitErrorWithJob(ctx context.Context, userID, bookID, reconcileJobID uuid.UUID, commitErr error) {
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer probeCancel()
 
 	_, probeErr := s.books.Get(probeCtx, s.pool, userID, bookID)
 	if probeErr == nil {
-		// 状态 ①：DB 已提交生效 → 保留
+		// 状态 ①：DB 已提交生效 → 保留，并兜底关闭可能残留的待对账任务
+		s.completeReconcileJob(reconcileJobID)
 		if s.log != nil {
 			s.log.Warn("commit error but book row exists, retain storage files",
 				"book_id", bookID, "err", commitErr)
@@ -432,12 +471,13 @@ func (s *ImportService) handleCommitError(ctx context.Context, userID, bookID uu
 		definite := errors.Is(commitErr, pgx.ErrTxCommitRollback) ||
 			(errors.As(commitErr, &pgErr) && (strings.HasPrefix(pgErr.Code, "23") || pgErr.Code == "40001" || pgErr.Code == "40P01"))
 		if !definite {
+			s.scheduleImportReconciliation(userID, bookID, reconcileJobID, 5*time.Second)
 			if s.log != nil {
 				s.log.Warn("commit outcome uncertain, book row absent, files retained for gc", "book_id", bookID, "err", commitErr)
 			}
 			return
 		}
-		s.cleanupBook(userID, bookID)
+		s.cleanupBookWithJob(userID, bookID, reconcileJobID)
 		if s.log != nil {
 			s.log.Error("commit error, book row absent, cleaned up",
 				"book_id", bookID, "err", commitErr)
@@ -445,7 +485,8 @@ func (s *ImportService) handleCommitError(ctx context.Context, userID, bookID uu
 		return
 	}
 
-	// 状态 ③：探查本身失败 → 保守保留，记录 probe_err
+	// 状态 ③：探查本身失败 → 保守保留并依赖持久化对账任务在 DB 恢复后核对清理
+	s.scheduleImportReconciliation(userID, bookID, reconcileJobID, 5*time.Second)
 	if s.log != nil {
 		s.log.Error("commit error, probe failed, files retained for gc",
 			"book_id", bookID, "err", commitErr, "probe_err", probeErr)
@@ -532,6 +573,83 @@ func (s *ImportService) writeChapterFiles(ctx context.Context, bookID uuid.UUID,
 // cleanupBook 用独立 Context 清理已落盘文件（与业务 ctx 解耦）；
 // 对确定未提交的导入，若同步删除失败则持久化 cleanup_local_book 任务异步重试。
 func (s *ImportService) cleanupBook(userID, bookID uuid.UUID) {
+	s.cleanupBookWithJob(userID, bookID, uuid.Nil)
+}
+
+func (s *ImportService) effectiveReconcileDelay() time.Duration {
+	if s.reconcileDelay > 0 {
+		return s.reconcileDelay
+	}
+	return defaultImportReconcileDelay
+}
+
+func (s *ImportService) createImportReconcileJob(ctx context.Context, userID, bookID uuid.UUID, delay time.Duration) (uuid.UUID, error) {
+	if s.pool == nil || userID == uuid.Nil || bookID == uuid.Nil {
+		return uuid.Nil, nil
+	}
+	jobs := s.jobs
+	if jobs == nil {
+		jobs = repository.NewJobRepository()
+	}
+	raw, err := json.Marshal(map[string]any{
+		"op":        repository.LocalBookCleanupOp,
+		"book_id":   bookID.String(),
+		"prefix":    "local/" + bookID.String() + "/",
+		"reconcile": true,
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	job, err := jobs.CreateDelayed(ctx, s.pool, userID, "full_cache", raw, delay)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return job.ID, nil
+}
+
+func (s *ImportService) completeReconcileJob(jobID uuid.UUID) {
+	if jobID == uuid.Nil || s.pool == nil {
+		return
+	}
+	jobs := s.jobs
+	if jobs == nil {
+		jobs = repository.NewJobRepository()
+	}
+	cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := jobs.CompleteQueuedCleanup(cctx, s.pool, jobID); err != nil {
+		s.warn("complete import reconcile job failed", "job_id", jobID, "err", err)
+	}
+}
+
+func (s *ImportService) scheduleImportReconciliation(userID, bookID, reconcileJobID uuid.UUID, delay time.Duration) {
+	if s.pool == nil || userID == uuid.Nil || bookID == uuid.Nil {
+		return
+	}
+	jobs := s.jobs
+	if jobs == nil {
+		jobs = repository.NewJobRepository()
+	}
+	cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if reconcileJobID != uuid.Nil {
+		if err := jobs.ScheduleQueuedCleanup(cctx, s.pool, reconcileJobID, delay); err != nil {
+			s.warn("accelerate import reconcile job failed", "job_id", reconcileJobID, "book_id", bookID, "err", err)
+			return
+		}
+		if s.notifyJobs != nil {
+			s.notifyJobs()
+		}
+		return
+	}
+	if _, err := s.createImportReconcileJob(cctx, userID, bookID, delay); err != nil {
+		s.warn("enqueue import reconcile job failed", "book_id", bookID, "err", err)
+	} else if s.notifyJobs != nil {
+		s.notifyJobs()
+	}
+}
+
+func (s *ImportService) cleanupBookWithJob(userID, bookID, reconcileJobID uuid.UUID) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	prefix := "local/" + bookID.String() + "/"
@@ -542,15 +660,23 @@ func (s *ImportService) cleanupBook(userID, bookID uuid.UUID) {
 			if jobs == nil {
 				jobs = repository.NewJobRepository()
 			}
+			// DeletePrefix may have exhausted its entire budget.
+			enqueueCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			if reconcileJobID != uuid.Nil {
+				if jerr := jobs.ScheduleQueuedCleanup(enqueueCtx, s.pool, reconcileJobID, 0); jerr == nil {
+					if s.notifyJobs != nil {
+						s.notifyJobs()
+					}
+					return
+				}
+			}
 			raw, merr := json.Marshal(map[string]any{
 				"op":      repository.LocalBookCleanupOp,
 				"book_id": bookID.String(),
 				"prefix":  prefix,
 			})
 			if merr == nil {
-				// DeletePrefix may have exhausted its entire budget.
-				enqueueCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-				defer stop()
 				if _, jerr := jobs.Create(enqueueCtx, s.pool, userID, "full_cache", raw); jerr != nil {
 					s.warn("enqueue local book cleanup job failed", "book_id", bookID, "err", jerr)
 				} else if s.notifyJobs != nil {
@@ -558,7 +684,9 @@ func (s *ImportService) cleanupBook(userID, bookID uuid.UUID) {
 				}
 			}
 		}
+		return
 	}
+	s.completeReconcileJob(reconcileJobID)
 }
 
 func (s *ImportService) warn(msg string, args ...any) {

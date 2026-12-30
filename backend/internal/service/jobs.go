@@ -548,6 +548,7 @@ func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxC
 	var p struct {
 		Op          string `json:"op"`
 		Prefix      string `json:"prefix"`
+		Reconcile   bool   `json:"reconcile"`
 		BookID      string `json:"book_id"`
 		SourceID    string `json:"source_id"`
 		FromChapter *int   `json:"from_chapter"`
@@ -557,7 +558,7 @@ func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxC
 		return s.failJob(ctx, x, "internal_error", "invalid job payload")
 	}
 	if maxChapters == 0 && p.Op == repository.LocalBookCleanupOp {
-		return s.executeLocalBookCleanup(ctx, x, p.BookID, p.Prefix)
+		return s.executeLocalBookCleanup(ctx, x, p.BookID, p.Prefix, p.Reconcile)
 	}
 	if s.content == nil || s.content.ft == nil {
 		return s.failJob(ctx, x, "internal_error", "content executor unavailable")
@@ -702,7 +703,7 @@ func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxC
 		"succeeded": succeeded, "target_source_id": sourceID.String(), "skipped_out_of_range": skipped})
 }
 
-func (s *JobService) executeLocalBookCleanup(ctx context.Context, x *jobExecution, rawBookID, prefix string) error {
+func (s *JobService) executeLocalBookCleanup(ctx context.Context, x *jobExecution, rawBookID, prefix string, reconcile bool) error {
 	bookID, err := uuid.Parse(rawBookID)
 	if err != nil {
 		return s.failJob(ctx, x, "internal_error", "invalid book id in cleanup payload")
@@ -713,6 +714,22 @@ func (s *JobService) executeLocalBookCleanup(ctx context.Context, x *jobExecutio
 	}
 	if prefix != expectedPrefix {
 		return s.failJob(ctx, x, "internal_error", "invalid cleanup prefix in payload")
+	}
+	if reconcile {
+		if s.pool == nil || s.books == nil {
+			return s.requeueLocalBookCleanup(ctx, x, "reconcile_db_unavailable", "database unavailable for local book reconciliation", 15*time.Second)
+		}
+		_, err := s.books.Get(ctx, s.pool, x.job.UserID, bookID)
+		switch {
+		case err == nil:
+			// Book row exists: the uncertain import actually committed. Retain files.
+			return s.succeedJob(ctx, x, 100, map[string]any{"book_id": bookID.String(), "prefix": prefix, "retained": true})
+		case !errors.Is(err, repository.ErrNotFound):
+			if s.log != nil {
+				s.log.Warn("local book reconciliation db lookup failed; requeueing", "job_id", x.job.ID, "book_id", bookID, "err", err)
+			}
+			return s.requeueLocalBookCleanup(ctx, x, "reconcile_db_unavailable", "database lookup failed during local book reconciliation", 15*time.Second)
+		}
 	}
 	if s.content == nil || s.content.storage == nil {
 		return s.requeueLocalBookCleanup(ctx, x, "storage_cleanup_pending", "storage provider unavailable for local book cleanup", 30*time.Second)

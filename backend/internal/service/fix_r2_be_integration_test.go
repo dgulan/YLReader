@@ -97,7 +97,8 @@ func TestR2BE05SwitchBookmarks(t *testing.T) {
 	if _, e := f.pool.Exec(t.Context(), `UPDATE book_source_mappings SET last_synced_at=now() WHERE book_id=$1 AND source_id=$2`, f.book, f.b); e != nil {
 		t.Fatal(e)
 	}
-	// Exact chapter relocation of two bookmarks to a unique target with same offset.
+	// Two bookmarks from chapters 40 and 41 with identical offset 7 map to the same
+	// target (chapter 21, offset 7): both dry-run and real switch must refuse lossy merge.
 	if _, e := f.pool.Exec(t.Context(), `UPDATE chapters SET title='target bookmark',normalized_title='bookmark-key' WHERE book_id=$1 AND source_id=$2 AND chapter_index=21`, f.book, f.b); e != nil {
 		t.Fatal(e)
 	}
@@ -107,22 +108,44 @@ func TestR2BE05SwitchBookmarks(t *testing.T) {
 	if _, e := f.pool.Exec(t.Context(), `INSERT INTO bookmarks(user_id,book_id,chapter_index,char_offset,chapter_title,note) VALUES($1,$2,40,7,'bookmark-key','first'),($1,$2,41,7,'bookmark-key','second')`, f.user, f.book); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := s.Switch(t.Context(), f.user, f.book, f.b, nil, true); e != nil {
-		t.Fatal(e)
+	if _, e := s.Switch(t.Context(), f.user, f.book, f.b, nil, true); !errors.Is(e, ErrRelocationFailed) {
+		t.Fatalf("dry-run collision: err=%v, want ErrRelocationFailed", e)
+	}
+	if _, e := s.Switch(t.Context(), f.user, f.book, f.b, nil, false); !errors.Is(e, ErrRelocationFailed) {
+		t.Fatalf("switch collision: err=%v, want ErrRelocationFailed", e)
 	}
 	marks, e := repository.NewBookmarkRepository().ListByBook(t.Context(), f.pool, f.user, f.book)
-	if e != nil || len(marks) != 2 || marks[0].ChapterIndex != 40 {
-		t.Fatalf("preview changed marks %+v %v", marks, e)
+	if e != nil || len(marks) != 2 || marks[0].Note == nil || marks[1].Note == nil {
+		t.Fatalf("collision modified bookmarks: %+v err=%v", marks, e)
 	}
-	if _, e = s.Switch(t.Context(), f.user, f.book, f.b, nil, false); e != nil {
+
+	// Separating the second bookmark's char_offset resolves the collision; both relocate with notes intact.
+	if _, e := f.pool.Exec(t.Context(), `UPDATE bookmarks SET char_offset=19 WHERE user_id=$1 AND book_id=$2 AND chapter_index=41`, f.user, f.book); e != nil {
 		t.Fatal(e)
 	}
+	if _, e := s.Switch(t.Context(), f.user, f.book, f.b, nil, true); e != nil {
+		t.Fatalf("dry-run non-colliding: %v", e)
+	}
 	marks, e = repository.NewBookmarkRepository().ListByBook(t.Context(), f.pool, f.user, f.book)
-	if e != nil || len(marks) != 1 || marks[0].ChapterIndex != 21 || marks[0].ChapterTitle != "target bookmark" || marks[0].Note == nil || *marks[0].Note != "first" {
-		t.Errorf("bookmarks not relocated/deduped %+v %v", marks, e)
-		for _, m := range marks {
-			t.Logf("mark %+v", *m)
+	if e != nil || len(marks) != 2 || marks[0].ChapterIndex != 40 {
+		t.Fatalf("preview mutated bookmarks: %+v %v", marks, e)
+	}
+	if _, e = s.Switch(t.Context(), f.user, f.book, f.b, nil, false); e != nil {
+		t.Fatalf("switch non-colliding: %v", e)
+	}
+	marks, e = repository.NewBookmarkRepository().ListByBook(t.Context(), f.pool, f.user, f.book)
+	if e != nil || len(marks) != 2 {
+		t.Fatalf("bookmarks after switch: %+v err=%v", marks, e)
+	}
+	notes := map[int32]string{}
+	for _, m := range marks {
+		if m.ChapterIndex != 21 || m.ChapterTitle != "target bookmark" || m.Note == nil {
+			t.Fatalf("unexpected relocated bookmark: %+v", m)
 		}
+		notes[m.CharOffset] = *m.Note
+	}
+	if notes[7] != "first" || notes[19] != "second" {
+		t.Fatalf("notes lost during relocation: %+v", notes)
 	}
 }
 func TestR2BE06LocalChapterBoundaries(t *testing.T) {

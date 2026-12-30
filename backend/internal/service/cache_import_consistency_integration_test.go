@@ -274,10 +274,13 @@ func TestImportPreviewSavepointIsolation(t *testing.T) {
 
 type importSavepointFault struct {
 	pgx.Tx
-	child                                      pgx.Tx
-	beginErr, scanErr, rollbackErr, releaseErr error
+	child                                               pgx.Tx
+	execErr, beginErr, scanErr, rollbackErr, releaseErr error
 }
 
+func (tx importSavepointFault) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, tx.execErr
+}
 func (tx importSavepointFault) Begin(context.Context) (pgx.Tx, error)            { return tx.child, tx.beginErr }
 func (tx importSavepointFault) QueryRow(context.Context, string, ...any) pgx.Row { return tx }
 func (tx importSavepointFault) Scan(...any) error                                { return tx.scanErr }
@@ -289,16 +292,18 @@ func TestImportPreviewSavepointErrors(t *testing.T) {
 	itemErr := errors.New("item SQL failure")
 	for _, tc := range []struct {
 		name string
+		want string
 		tx   importSavepointFault
 	}{
-		{"start", importSavepointFault{beginErr: fault}},
-		{"roll back", importSavepointFault{child: importSavepointFault{scanErr: itemErr, rollbackErr: fault}}},
-		{"release", importSavepointFault{child: importSavepointFault{releaseErr: fault}}},
+		{"advisory lock", "lock source import preview", importSavepointFault{execErr: fault}},
+		{"start", "start", importSavepointFault{beginErr: fault}},
+		{"roll back", "roll back", importSavepointFault{child: importSavepointFault{scanErr: itemErr, rollbackErr: fault}}},
+		{"release", "release", importSavepointFault{child: importSavepointFault{releaseErr: fault}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			entries := []json.RawMessage{json.RawMessage(`{"bookSourceUrl":"https://fixture.invalid","bookSourceName":"entry"}`)}
 			report, err := repository.NewImportExportRepository().Import(t.Context(), tc.tx, uuid.New(), entries, repository.ImportOptions{DryRun: true})
-			if report != nil || !errors.Is(err, fault) || !strings.Contains(err.Error(), tc.name) {
+			if report != nil || !errors.Is(err, fault) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("unexpected report=%+v, error=%v", report, err)
 			}
 			if tc.name == "roll back" && !errors.Is(err, itemErr) {
