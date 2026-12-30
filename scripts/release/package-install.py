@@ -79,14 +79,30 @@ def blob(repo, row, mode):
     return git(repo, "cat-file", "blob", oid)
 
 
-def pinned_inputs(repo, commit, tree):
+def verify_parent(repo, commit, tree, allow_release_merge=False):
+    parents = git(repo, "rev-list", "--parents", "-n", "1", commit).decode().split()
+    if not allow_release_merge:
+        require(parents == [commit, BASE], "candidate does not have the exact frozen parent")
+        return
+    if parents == [commit, BASE]:
+        return
+    require(len(parents) == 3 and parents[0] == commit and parents[1] == BASE,
+            "release commit does not merge a candidate onto the exact frozen parent")
+    candidate = parents[2]
+    require(OID.fullmatch(candidate), "non-canonical candidate parent")
+    require(git(repo, "rev-list", "--parents", "-n", "1", candidate).decode().split() == [candidate, BASE],
+            "merged candidate does not have the exact frozen parent")
+    require(git(repo, "rev-parse", f"{candidate}^{{tree}}").decode().strip() == tree,
+            "release merge tree differs from merged candidate tree")
+
+
+def pinned_inputs(repo, commit, tree, allow_release_merge=False):
     require(OID.fullmatch(commit) and OID.fullmatch(tree), "full commit and tree IDs required")
     require(git(repo, "rev-parse", "--show-toplevel").decode().strip() == str(repo),
             "explicit Git checkout root required")
     require(git(repo, "rev-parse", "HEAD").decode().strip() == commit, "candidate commit mismatch")
     require(git(repo, "rev-parse", "HEAD^{tree}").decode().strip() == tree, "candidate tree mismatch")
-    require(git(repo, "rev-list", "--parents", "-n", "1", commit).decode().split() == [commit, BASE],
-            "candidate does not have the exact frozen parent")
+    verify_parent(repo, commit, tree, allow_release_merge=allow_release_merge)
     status = ("status", "--porcelain=v1", "-z", "--untracked-files=all")
     require(not git(repo, *status), "dirty checkout")
     require(not git(repo, *status, "--ignored=matching", "--", ROOT), "ignored extra installation input")
@@ -177,7 +193,7 @@ def check_output(out, files):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    p.add_argument("action", choices=("build", "verify"))
+    p.add_argument("action", choices=("build", "verify", "verify-release"))
     p.add_argument("--repo", required=True, type=pathlib.Path)
     p.add_argument("--commit", required=True)
     p.add_argument("--tree", required=True)
@@ -185,7 +201,7 @@ def main():
     a = p.parse_args()
     repo = a.repo.resolve(strict=True)
     out = a.output.absolute()
-    files = pinned_inputs(repo, a.commit, a.tree)
+    files = pinned_inputs(repo, a.commit, a.tree, allow_release_merge=(a.action == "verify-release"))
     require(out.parent == out.parent.resolve(strict=True) and not out.is_relative_to(repo),
             "output must be outside the tracked checkout in a real parent directory")
     if a.action == "build":

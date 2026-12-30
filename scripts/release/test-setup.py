@@ -1129,5 +1129,117 @@ class PayloadLockTest(unittest.TestCase):
                 # Git records only the executable bit; packaging restores exact 0644/0755.
                 self.assertEqual(bool(source.stat().st_mode & 0o111), mode == "0755")
 
+    def test_aud08_synology_init_script_ipv4_and_port_validation(self):
+        repo = ROOT.parents[3]
+        script = repo / "deploy/synology/init-synology.sh"
+        bad_cases = [
+            ("192.168.300.999", "18443", "IPv4"),
+            ("192.168.1.256", "18443", "IPv4"),
+            ("192.168.01.10", "18443", "IPv4"),
+            ("172.15.0.1", "18443", "IPv4"),
+            ("172.32.0.1", "18443", "IPv4"),
+            ("8.8.8.8", "18443", "IPv4"),
+            ("10.0.0.1", "0", "端口"),
+            ("10.0.0.1", "65536", "端口"),
+            ("10.0.0.1", "077777", "端口"),
+            ("10.0.0.1", "09999", "端口"),
+            ("10.0.0.1", "018443", "端口"),
+            ("10.0.0.1", "abc", "端口"),
+        ]
+        for ip, port, expect in bad_cases:
+            with self.subTest(ip=ip, port=port):
+                r = subprocess.run(
+                    ["/bin/bash", str(script), ip, port],
+                    text=True, capture_output=True, timeout=10,
+                )
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(expect, r.stderr)
+        # Valid RFC1918 + decimal port passes parameter validation (only fails non-root if EUID!=0).
+        if setup.os.geteuid() != 0:
+            for ip, port in (("10.0.0.1", "1"), ("172.16.0.255", "443"), ("172.31.255.254", "65535"), ("192.168.1.10", "18443")):
+                with self.subTest(valid_ip=ip, valid_port=port):
+                    r = subprocess.run(
+                        ["/bin/bash", str(script), ip, port],
+                        text=True, capture_output=True, timeout=10,
+                    )
+                    self.assertNotEqual(r.returncode, 0)
+                    self.assertIn("root / sudo", r.stderr)
+
+    def test_aud12_install_doc_free_of_stale_rc_operations(self):
+        repo = ROOT.parents[3]
+        pkg_spec = importlib.util.spec_from_file_location("pkg_doc_check", repo / "scripts/release/package-install.py")
+        pkg_mod = importlib.util.module_from_spec(pkg_spec)
+        pkg_spec.loader.exec_module(pkg_mod)
+        install_md = (ROOT / "INSTALL.md").read_text(encoding="utf-8")
+        main_body = install_md.split("## 附录", 1)[0]
+        self.assertIn(pkg_mod.NAME, main_body)
+        self.assertNotIn("v2.0.0-rc.", main_body)
+        self.assertNotIn("RC.15", main_body)
+        self.assertNotIn("NOT_GA_READY", install_md)
+
+    def test_aud06_verify_release_accepts_clean_merge_and_rejects_drift(self):
+        repo = ROOT.parents[3]
+        pkg_spec = importlib.util.spec_from_file_location("pkg_rel_check", repo / "scripts/release/package-install.py")
+        pkg_mod = importlib.util.module_from_spec(pkg_spec)
+        pkg_spec.loader.exec_module(pkg_mod)
+
+        def git_run(cwd, *args):
+            env = {
+                "PATH": "/usr/bin:/bin", "LC_ALL": "C",
+                "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+            }
+            return subprocess.check_output(["/usr/bin/git", "-C", str(cwd), *args], env=env, text=True).strip()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp)
+            test_repo = base_dir / "repo"
+            test_repo.mkdir()
+            git_run(test_repo, "init", "-b", "main")
+            # Copy all required files into temp repo for base commit.
+            for rel in set(pkg_mod.SOURCES.values()) | set(pkg_mod.EXTRA):
+                dst = test_repo / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(repo / rel, dst)
+            git_run(test_repo, "add", ".")
+            git_run(test_repo, "commit", "-m", "base")
+            base_sha = git_run(test_repo, "rev-parse", "HEAD")
+
+            # Candidate commit on branch directly parented on base_sha.
+            git_run(test_repo, "checkout", "-b", "release/test")
+            (test_repo / "release/v2/install/README.md").write_text("candidate release readme\n")
+            git_run(test_repo, "add", ".")
+            git_run(test_repo, "commit", "-m", "candidate")
+            cand_sha = git_run(test_repo, "rev-parse", "HEAD")
+            cand_tree = git_run(test_repo, "rev-parse", "HEAD^{tree}")
+
+            # Two-parent no-ff merge commit onto main (same shape as GitHub PR merge).
+            git_run(test_repo, "checkout", "main")
+            git_run(test_repo, "merge", "--no-ff", "release/test", "-m", "merge candidate")
+            merge_sha = git_run(test_repo, "rev-parse", "HEAD")
+            merge_tree = git_run(test_repo, "rev-parse", "HEAD^{tree}")
+            self.assertEqual(merge_tree, cand_tree)
+
+            with patch.object(pkg_mod, "BASE", base_sha), patch.object(
+                pkg_mod, "IDENTITIES_HASH",
+                hashlib.sha256((test_repo / "release/v2/install/locks/image-identities.json").read_bytes()).hexdigest(),
+            ):
+                # Strict candidate verify rejects two-parent merge commit.
+                with self.assertRaisesRegex(ValueError, "exact frozen parent"):
+                    pkg_mod.pinned_inputs(test_repo, merge_sha, merge_tree, allow_release_merge=False)
+                # verify-release accepts exact two-parent merge commit with identical tree.
+                files = pkg_mod.pinned_inputs(test_repo, merge_sha, merge_tree, allow_release_merge=True)
+                self.assertEqual(len(files), 24)
+
+                # Tampered merge commit whose tree diverges from candidate must be rejected.
+                (test_repo / "release/v2/install/README.md").write_text("tampered in merge\n")
+                git_run(test_repo, "add", ".")
+                git_run(test_repo, "commit", "--amend", "--no-edit")
+                bad_merge = git_run(test_repo, "rev-parse", "HEAD")
+                bad_tree = git_run(test_repo, "rev-parse", "HEAD^{tree}")
+                with self.assertRaisesRegex(ValueError, "differs from merged candidate tree"):
+                    pkg_mod.pinned_inputs(test_repo, bad_merge, bad_tree, allow_release_merge=True)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
