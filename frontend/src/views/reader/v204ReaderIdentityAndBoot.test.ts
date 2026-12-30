@@ -394,3 +394,33 @@ describe('v2.0.4 Batch 4 fixes (#6 chapter identity & #7 boot failure recovery)'
     ))
   })
 })
+
+it('keeps the adjusted version when the second boot load fails and the reader chooses another chapter', async () => {
+  const items = Array.from({ length: 5 }, (_, i) => mkChapter(i, '目录章节' + i, 'https://fixture.invalid/c/' + i))
+  const toc = { book_id: bookId, source_id: sourceA, source_version: 1, total: 5, items }
+  vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('unexpected fetch'))))
+  vi.spyOn(api, 'settings').mockResolvedValue({ reader_theme: 'day' } as Model<'Settings'>)
+  vi.spyOn(api, 'book').mockResolvedValue(mkBook({ total_chapters: 5 }))
+  vi.spyOn(api, 'chapters').mockResolvedValue(toc)
+  vi.spyOn(api, 'progress').mockResolvedValueOnce({ ...mkProgress(0, 0, 1), chapter_ratio: 0.5 })
+    .mockResolvedValue(mkProgress(1, 20, 2))
+  vi.spyOn(api, 'replaceRules').mockResolvedValue([])
+  vi.spyOn(api, 'content').mockImplementation(async (_, i) => {
+    if (i === 1) throw new ApiError(502, 'source_request_failed', 'upstream 502')
+    return mkContent(items[i]!, '章节正文' + i, 5)
+  })
+  const save = vi.spyOn(api, 'saveProgress').mockResolvedValue(mkProgress(4, 0, 3))
+  await mountReader()
+  await vi.waitFor(() => expect(host!.textContent).toContain('书源请求失败，请稍后重试'))
+  expect(save).not.toHaveBeenCalled()
+  host!.querySelector<HTMLButtonElement>('button[aria-controls="reader-directory"]')!.click()
+  await nextTick()
+  const target = Array.from(host!.querySelectorAll<HTMLButtonElement>('#reader-directory button[data-row]'))
+    .find(b => b.textContent?.includes('目录章节4'))!
+  target.click()
+  await vi.waitFor(() => expect(host!.textContent).toContain('章节正文4'))
+  await vi.waitFor(() => expect(save).toHaveBeenCalledWith(
+    bookId, expect.objectContaining({ chapter_index: 4, char_offset: 0 }), 2, expect.any(AbortSignal),
+  ))
+  expect(save).toHaveBeenCalledOnce()
+})

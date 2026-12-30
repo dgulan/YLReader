@@ -1125,14 +1125,28 @@ async function boot(refresh = false) {
     check()
     if (!restored.dirty && !offline.value && current.char_offset === 0 && current.chapter_ratio > 0) {
       try {
-      const adjusted = await boundDeadline(signal, deadline, request => api.progress(requestedBook, request))
-      check()
-      if (adjusted.version !== confirmedBase.version) {
-        const adjustedChapter = restoreReadableIndex(adjusted.chapter_index, bootstrap.book.total_chapters)
-        if (adjustedChapter === undefined) return askForChapter(adjusted, false)
-        if (!await openChapter(adjustedChapter, adjustedChapter === adjusted.chapter_index ? adjusted.char_offset : 0)) return
-        confirmedBase = adjusted
-      }
+        const adjusted = await boundDeadline(signal, deadline, request => api.progress(requestedBook, request))
+        check()
+        if (adjusted.version !== confirmedBase.version) {
+          const adjustedChapter = restoreReadableIndex(adjusted.chapter_index, bootstrap.book.total_chapters)
+          if (adjustedChapter === undefined) return askForChapter(adjusted, false)
+          const adjustedOffset = adjustedChapter === adjusted.chapter_index ? adjusted.char_offset : 0
+          if (!await openChapter(adjustedChapter, adjustedOffset)) {
+            check()
+            if (failedChapter || chapterIdentityUnverified.value) {
+              // Preserve the newer optimistic-lock basis. Never checkpoint the
+              // first chapter's body against the adjusted chapter's position.
+              if (failedChapter) {
+                content.value = undefined
+                index.value = adjustedChapter
+                offset.value = adjustedOffset
+              }
+              baseProgress.value = adjusted
+            }
+            return
+          }
+          confirmedBase = adjusted
+        }
       } catch (e) { check(); saveError.value = '暂时无法核对精确阅读位置，已保留已加载正文。' + errorText(e) }
     }
     check()
