@@ -41,6 +41,7 @@ func TestMapErrorToCode(t *testing.T) {
 		{"not-found", repository.ErrNotFound, http.StatusNotFound, "not_found"},
 		{"duplicate", repository.ErrDuplicate, http.StatusConflict, "conflict"},
 		{"version-conflict", repository.ErrVersionConflict, http.StatusConflict, "conflict"},
+		{"chapter-identity-mismatch", service.ErrChapterIdentityMismatch, http.StatusConflict, "chapter_identity_mismatch"},
 		{"invalid-argument", repository.ErrInvalidArgument, http.StatusBadRequest, "validation_error"},
 		// v1.3：通用 422 语义码（DEF-OAS-04/07 闭环）。
 		{"unprocessable", fmt.Errorf("%w: local book", service.ErrUnprocessable), http.StatusUnprocessableEntity, "unprocessable_entity"},
@@ -57,6 +58,7 @@ func TestMapErrorToCode(t *testing.T) {
 func TestMessageForCodeIsSafe(t *testing.T) {
 	codes := []string{
 		"validation_error", "unprocessable_entity", "unauthorized", "forbidden", "not_found", "conflict",
+		"chapter_identity_mismatch",
 		"source_request_failed", "source_timeout", "blocked_private_address",
 		"sandbox_timeout", "rule_execution_failed", "internal_error",
 	}

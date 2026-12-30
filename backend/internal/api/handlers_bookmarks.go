@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -26,7 +27,8 @@ func (s *Server) ListBookmarks(w http.ResponseWriter, r *http.Request, bookId Bo
 func (s *Server) CreateBookmark(w http.ResponseWriter, r *http.Request, bookId BookId) {
 	uid := userIDFrom(r.Context())
 	var req BookmarkCreate
-	if err := decodeJSON(w, r, &req, "chapter_index"); err != nil || req.ChapterIndex < 0 || req.ChapterIndex > math.MaxInt32 || (req.CharOffset != nil && (*req.CharOffset < 0 || *req.CharOffset > math.MaxInt32)) {
+	if err := decodeJSON(w, r, &req, "chapter_index"); err != nil || req.ChapterIndex < 0 || req.ChapterIndex > math.MaxInt32 || (req.CharOffset != nil && (*req.CharOffset < 0 || *req.CharOffset > math.MaxInt32)) ||
+		(req.ChapterUrl != nil && strings.IndexByte(*req.ChapterUrl, 0) >= 0) {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
@@ -35,6 +37,13 @@ func (s *Server) CreateBookmark(w http.ResponseWriter, r *http.Request, bookId B
 		ChapterTitle: req.ChapterTitle,
 		Excerpt:      req.Excerpt,
 		Note:         req.Note,
+	}
+	if req.SourceId != nil {
+		sid := *req.SourceId
+		in.ExpectedSourceID = &sid
+	}
+	if req.ChapterUrl != nil {
+		in.ExpectedChapterURL = *req.ChapterUrl
 	}
 	if req.CharOffset != nil {
 		in.CharOffset = int32(*req.CharOffset)

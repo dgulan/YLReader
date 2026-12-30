@@ -302,7 +302,19 @@ const bookmarks = ref<InstanceType<typeof BookmarksPanel>>()
 const overrideDialog = ref<InstanceType<typeof ChapterOverrideDialog>>()
 async function openBookmarks() {
   clearTimeout(timer); capture(true); void flush()
-  const at = content.value && !error.value ? { chapter_index: index.value, char_offset: offset.value, chapter_title: content.value.chapter.title, excerpt: bookmarkExcerpt(content.value.content, offset.value) } : undefined
+  const chapter = chapterForProgress(index.value)
+  const sourceId = activeChapterSourceId()
+  const chapterUrl = chapter?.url?.trim() || undefined
+  const at = content.value && !error.value
+    ? {
+        chapter_index: index.value,
+        char_offset: offset.value,
+        chapter_title: content.value.chapter.title,
+        excerpt: bookmarkExcerpt(content.value.content, offset.value),
+        ...(sourceId ? { source_id: sourceId } : {}),
+        ...(chapterUrl ? { chapter_url: chapterUrl } : {}),
+      }
+    : undefined
   await bookmarks.value?.open(at, bookmarkTrigger.value)
 }
 async function visitBookmark(mark: Model<'Bookmark'>) { await changeChapter(mark.chapter_index, mark.char_offset) }
@@ -517,13 +529,16 @@ let departurePutEpoch: number | undefined
 function sameSession(session: number) {
   return getSession()?.user.id === owner && session === getSessionGeneration()
 }
+function activeChapterSourceId() {
+  return book.value?.active_source_id ?? toc.value?.source_id ?? undefined
+}
 function chapterForProgress(sentIndex: number) {
-  return toc.value?.items.find(c => c.chapter_index === sentIndex) ??
+  return toc.value?.items.find(c => !c.is_volume && c.chapter_index === sentIndex) ??
     (content.value?.chapter.chapter_index === sentIndex ? content.value.chapter : undefined)
 }
 function draftChapterIdentity(sentIndex: number): DraftChapterIdentity | undefined {
   const ch = chapterForProgress(sentIndex)
-  const sourceId = book.value?.active_source_id ?? toc.value?.source_id
+  const sourceId = activeChapterSourceId()
   if (!ch && !sourceId) return undefined
   return {
     ...(sourceId ? { sourceId } : {}),
@@ -534,7 +549,18 @@ function draftChapterIdentity(sentIndex: number): DraftChapterIdentity | undefin
 }
 function progressData(sentIndex: number, sentOffset: number) {
   const chapter = chapterForProgress(sentIndex)
-  return { chapter_index: sentIndex, char_offset: sentOffset, chapter_title: chapter?.title ?? '', normalized_title: chapter?.normalized_title ?? '', chapter_ratio: chapterFraction(content.value?.content ?? '', sentOffset), client_updated_at: new Date().toISOString() }
+  const sourceId = activeChapterSourceId()
+  const chapterUrl = chapter?.url?.trim() || undefined
+  return {
+    chapter_index: sentIndex,
+    char_offset: sentOffset,
+    chapter_title: chapter?.title ?? '',
+    normalized_title: chapter?.normalized_title ?? '',
+    chapter_ratio: chapterFraction(content.value?.content ?? '', sentOffset),
+    client_updated_at: new Date().toISOString(),
+    ...(sourceId ? { source_id: sourceId } : {}),
+    ...(chapterUrl ? { chapter_url: chapterUrl } : {}),
+  }
 }
 // An acknowledged PUT may outlive its ReaderView. Rebase only the exact
 // same-owner checkpoint/writer and prior CAS version, preserving a newer draft.
@@ -616,7 +642,8 @@ function capture(active = false) {
   if (!active && !userMovedSinceRestore && restoredLayoutOffset !== undefined && next === restoredLayoutOffset) return
   if (offset.value !== next) {
     offset.value = next; dirty.value = true; revision++
-    preservedDraftChapter = undefined
+    if (!needsLiveDirectoryVerify.value) preservedDraftChapter = undefined
+    else preservedDraftChapter ??= draftChapterIdentity(index.value)
     userMovedSinceRestore = true
   }
 }
@@ -686,6 +713,13 @@ function createProgressTask() { return singleFlight(async (): Promise<boolean> =
             if (checkpointError instanceof NewerReadingCheckpoint && current()) { saveError.value = '另一标签页已更新本机阅读记录，旧草稿未同步，请重新打开核对。'; return false }
           }
           if (!current()) return false
+        }
+        if (e instanceof ApiError && e.status === 409 && e.code === 'chapter_identity_mismatch') {
+          chapterIdentityUnverified.value = true
+          conflict.value = undefined
+          uncertain.value = false
+          saveError.value = errorText(e) + (localFault.value ? '；本机记录也未保存，请保持页面打开并重试' : '')
+          return false
         }
         if (e instanceof ApiError && e.status === 409) { conflict.value = conflictProgress(e); uncertain.value = !conflict.value }
         else uncertain.value = !(e instanceof ApiError && e.status >= 400 && e.status < 500)
@@ -1079,7 +1113,11 @@ async function boot(refresh = false) {
     if (!await openChapter(initialChapter, initialOffset, {
       refresh: refresh && book.value.book_type === 'online',
     })) {
-      if (chapterIdentityUnverified.value && !signal.aborted && sameSession(ownerSession)) {
+      if ((failedChapter || chapterIdentityUnverified.value) && !signal.aborted && sameSession(ownerSession)) {
+        if (failedChapter) {
+          index.value = initialChapter
+          offset.value = initialOffset
+        }
         baseProgress.value = confirmedBase; dirty.value = restored.dirty; conflict.value = restored.conflict
       }
       return
@@ -1158,7 +1196,7 @@ async function adoptServerPosition() {
   }
 }
 async function keepMine() {
-  if ((recovery.value?.draft && !recoveryDraftAvailable.value) || !conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
+  if (draftIdentityAmbiguous.value || (recovery.value?.draft && !recoveryDraftAvailable.value) || !conflict.value || reviewing.value || saving.value || loading.value || restoring.value) return
   const remote = conflict.value, local = recovery.value?.draft ? recoveryDraft.value : localBeforeRemote
   if (local) {
     const epoch = saveEpoch, requestedBook = bookId.value, session = getSessionGeneration()
@@ -1322,8 +1360,22 @@ function online() {
         if (resolution.status === 'relocated') {
           index.value = resolution.index
           revision++
+          if (content.value) {
+            const readable = liveToc.items.filter(c => !c.is_volume)
+            const pos = readable.findIndex(c => c.chapter_index === resolution.index)
+            const relocatedRow = pos >= 0 ? readable[pos] : undefined
+            content.value = {
+              ...content.value,
+              chapter: relocatedRow
+                ? { ...content.value.chapter, ...relocatedRow }
+                : { ...content.value.chapter, chapter_index: resolution.index },
+              prev_chapter_index: pos > 0 ? readable[pos - 1]!.chapter_index : null,
+              next_chapter_index: pos >= 0 && pos + 1 < readable.length ? readable[pos + 1]!.chapter_index : null,
+            }
+          }
         }
         needsLiveDirectoryVerify.value = false
+        preservedDraftChapter = undefined
       } catch {
         return false
       }
@@ -1378,7 +1430,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       </div>
     </header>
     <div class="reader-messages" :class="{ 'without-header': immersive }">
-    <div v-if="conflict" class="reader-conflict" role="alert"><p>服务器当前位于第 {{ conflict.chapter_index + 1 }} 章。请选择要保留的位置。</p><button :disabled="reviewing || saving || loading || restoring || (recovery?.draft && !recoveryDraftAvailable)" @click="keepMine">保留本机位置</button><button :disabled="reviewing || saving || loading || restoring || !remoteChapterAvailable" @click="useRemote">使用另一端位置</button></div>
+    <div v-if="conflict" class="reader-conflict" role="alert"><p>服务器当前位于第 {{ conflict.chapter_index + 1 }} 章。请选择要保留的位置。</p><button :disabled="reviewing || saving || loading || restoring || draftIdentityAmbiguous || (recovery?.draft && !recoveryDraftAvailable)" @click="keepMine">保留本机位置</button><button :disabled="reviewing || saving || loading || restoring || !remoteChapterAvailable" @click="useRemote">使用另一端位置</button></div>
     <p v-if="recovery && !doubleMissingConflict" class="reader-notice" role="status">
       {{ draftIdentityAmbiguous ? '目录已变化，无法自动确认原草稿对应的章节。' : '原章节不在当前目录中。' }}{{ conflict ? '请从目录选择可读章节前，先处理阅读进度冲突；原草稿未改动。' : draftIdentityAmbiguous ? '可从目录手动重定位章节，或采用服务器当前位置。' : recovery.draft ? '请从目录选择可读章节预览；原草稿不会被覆盖或同步。' : '请从目录选择可读章节；选择前不会改动原进度。' }}
       <button type="button" @click="openDirectory">打开目录</button>
@@ -1521,7 +1573,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
     </footer>
     <SourceSwitcher ref="switcher" :book-id="bookId" :active-source="book?.active_source_id" :active-book-url="book?.active_book_url" :book-name="book?.name" :book-author="book?.author" :active-latest-chapter="book?.latest_chapter_title" :active-total-chapters="book?.total_chapters" @switched="switched" />
     <BookmarksPanel ref="bookmarks" :book-id="bookId" :total="book?.total_chapters ?? 0" :readable-indices="readableChapterIndices" :directory-complete="directoryComplete" @navigate="visitBookmark" />
-    <ChapterOverrideDialog ref="overrideDialog" :book-id="bookId" :chapter-index="index" :chapter-title="title" :is-overridden="Boolean(content?.is_overridden)" :stale="staleOverride" @updated="overrideUpdated" />
+    <ChapterOverrideDialog ref="overrideDialog" :book-id="bookId" :chapter-index="index" :chapter-title="title" :is-overridden="Boolean(content?.is_overridden)" :stale="staleOverride" :active-source-id="book?.active_source_id ?? toc?.source_id" :active-chapter-url="chapterForProgress(index)?.url" @updated="overrideUpdated" />
     <dialog id="reader-directory" ref="drawer" class="toc-dialog" aria-labelledby="toc-title" @close="onDirectoryClose">
       <div class="toc-heading"><h2 id="toc-title">章节目录</h2><button type="button" autofocus @click="drawer?.close()">关闭</button></div>
       <div class="toc-search-row">

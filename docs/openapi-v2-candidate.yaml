@@ -1706,6 +1706,7 @@ components:
             - method_not_allowed
             - conflict
             - progress_conflict
+            - chapter_identity_mismatch
             - session_account_changed
             - service_unavailable
             - source_disabled
@@ -2345,6 +2346,13 @@ components:
           format: uuid
           nullable: true
           description: 可选；省略时按 chapter_url 的规范化 host 在用户启用书源中自动匹配；显式传入时跳过 host 匹配校验（用于镜像站场景），但仍校验该书源属于当前用户且 enabled=true
+        active_source_id:
+          type: string
+          format: uuid
+          description: 可选；发起覆盖时客户端所见的激活书源 UUID。服务端在书籍行锁内核对，若与当前 active_source_id 不一致返回 409 chapter_identity_mismatch。
+        active_chapter_url:
+          type: string
+          description: 可选；发起覆盖时客户端所见的激活书源目标章节 URL。服务端在书籍行锁内核对，若与当前目录该序号章节 URL 不一致返回 409 chapter_identity_mismatch。
 
     OverrideStatus:
       type: string
@@ -2405,6 +2413,13 @@ components:
         chapter_ratio: { type: number, format: double, minimum: 0, maximum: 1, default: 0 }
         client_updated_at: { type: string, format: date-time }
         device_id: { type: string }
+        source_id:
+          type: string
+          format: uuid
+          description: 可选；客户端打开章节时的激活书源 UUID。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。
+        chapter_url:
+          type: string
+          description: 可选；客户端打开章节时的激活书源章节 URL。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。
 
     ProgressConflict:
       type: object
@@ -2502,6 +2517,13 @@ components:
         chapter_title: { type: string, default: '' }
         excerpt: { type: string, maxLength: 4096 }
         note: { type: string, maxLength: 4096 }
+        source_id:
+          type: string
+          format: uuid
+          description: 可选；客户端创建书签时的激活书源 UUID。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。
+        chapter_url:
+          type: string
+          description: 可选；客户端创建书签时的激活书源章节 URL。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。
 
     # ---------------------------------------------------------------- 替换规则
     ReplaceRule:

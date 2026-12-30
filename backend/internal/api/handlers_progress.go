@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"yreader/backend/internal/repository"
+	"yreader/backend/internal/service"
 )
 
 // GetProgress 处理 GET /books/{bookId}/progress（无记录返回 0 值 + version=1）。
@@ -30,6 +31,7 @@ func (s *Server) UpdateProgress(w http.ResponseWriter, r *http.Request, bookId B
 	if err := decodeJSON(w, r, &req, "chapter_index"); err != nil || req.ChapterIndex < 0 || req.ChapterIndex > math.MaxInt32 || (req.CharOffset != nil && (*req.CharOffset < 0 || *req.CharOffset > math.MaxInt32)) || (req.ChapterRatio != nil && (*req.ChapterRatio < 0 || *req.ChapterRatio > 1)) ||
 		(req.ChapterTitle != nil && strings.IndexByte(*req.ChapterTitle, 0) >= 0) ||
 		(req.NormalizedTitle != nil && strings.IndexByte(*req.NormalizedTitle, 0) >= 0) ||
+		(req.ChapterUrl != nil && strings.IndexByte(*req.ChapterUrl, 0) >= 0) ||
 		(req.DeviceId != nil && strings.IndexByte(*req.DeviceId, 0) >= 0) {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
@@ -67,7 +69,16 @@ func (s *Server) UpdateProgress(w http.ResponseWriter, r *http.Request, bookId B
 		entity.ClientUpdatedAt = *req.ClientUpdatedAt
 	}
 
-	updated, err := s.Progress.Update(r.Context(), uid, entity, expected)
+	var expectedIdentity service.ExpectedChapterIdentity
+	if req.SourceId != nil {
+		sid := *req.SourceId
+		expectedIdentity.SourceID = &sid
+	}
+	if req.ChapterUrl != nil {
+		expectedIdentity.ChapterURL = *req.ChapterUrl
+	}
+
+	updated, err := s.Progress.UpdateWithIdentity(r.Context(), uid, entity, expected, expectedIdentity)
 	if err != nil {
 		if errors.Is(err, repository.ErrVersionConflict) {
 			cur, cerr := s.Progress.Get(r.Context(), uid, bookId)

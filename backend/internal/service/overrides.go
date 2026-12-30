@@ -51,6 +51,12 @@ func (s *OverrideService) Set(ctx context.Context, userID, bookID uuid.UUID, cha
 // （v1.1 §4.6.2）；匹配不到返回 ErrNoMatchingSource。注入 ContentService 时先试抓正文并刷新缓存，
 // 返回前 512 Unicode code point 预览；试抓失败则不落库。
 func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uuid.UUID, chapterIndex int32, chapterURL string, sourceID *uuid.UUID) (*repository.ChapterSourceOverride, *repository.BookSource, string, error) {
+	return s.SetWithPreviewAndIdentity(ctx, userID, bookID, chapterIndex, chapterURL, sourceID, ExpectedChapterIdentity{})
+}
+
+// SetWithPreviewAndIdentity 在 SetWithPreview 基础上校验客户端打开章节时的激活源与章节 URL，
+// 若目录或书源已漂移则返回 ErrChapterIdentityMismatch（→409 chapter_identity_mismatch）。
+func (s *OverrideService) SetWithPreviewAndIdentity(ctx context.Context, userID, bookID uuid.UUID, chapterIndex int32, chapterURL string, sourceID *uuid.UUID, expected ExpectedChapterIdentity) (*repository.ChapterSourceOverride, *repository.BookSource, string, error) {
 	if chapterIndex < 0 {
 		return nil, nil, "", fmt.Errorf("%w: chapter_index must be >= 0", repository.ErrInvalidArgument)
 	}
@@ -61,6 +67,10 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 	// 本地书正文直接来自对象存储，不支持单章覆盖。
 	if book.BookType == repository.BookTypeLocal {
 		return nil, nil, "", fmt.Errorf("%w: local books do not support chapter overrides", repository.ErrInvalidArgument)
+	}
+	expectedURL := strings.TrimSpace(expected.ChapterURL)
+	if expected.SourceID != nil && (book.ActiveSourceID == nil || *book.ActiveSourceID != *expected.SourceID) {
+		return nil, nil, "", ErrChapterIdentityMismatch
 	}
 	chapterURL = strings.TrimSpace(chapterURL)
 	if err := validateHTTPURL(chapterURL); err != nil {
@@ -96,7 +106,13 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 	chapters := repository.NewChapterRepository()
 	initialChapter, err := validateOverridePosition(ctx, chapters, s.pool, userID, bookID, book.ActiveSourceID, chapterIndex)
 	if err != nil {
+		if (expected.SourceID != nil || expectedURL != "") && errors.Is(err, repository.ErrInvalidArgument) {
+			return nil, nil, "", ErrChapterIdentityMismatch
+		}
 		return nil, nil, "", err
+	}
+	if expectedURL != "" && initialChapter.URL != expectedURL {
+		return nil, nil, "", ErrChapterIdentityMismatch
 	}
 
 	var preview string
@@ -127,16 +143,25 @@ func (s *OverrideService) SetWithPreview(ctx context.Context, userID, bookID uui
 		return nil, nil, "", err
 	}
 	if current.BookType != book.BookType || !sameSource(current.ActiveSourceID, book.ActiveSourceID) || !sameOptionalString(current.ActiveBookURL, book.ActiveBookURL) {
+		if expected.SourceID != nil || expectedURL != "" {
+			return nil, nil, "", ErrChapterIdentityMismatch
+		}
 		return nil, nil, "", fmt.Errorf("%w: book source changed while fetching", ErrRelocationFailed)
 	}
 	lockedChapter, err := validateOverridePosition(ctx, chapters, tx, userID, bookID, current.ActiveSourceID, chapterIndex)
 	if err != nil {
 		if errors.Is(err, repository.ErrInvalidArgument) {
+			if expected.SourceID != nil || expectedURL != "" {
+				return nil, nil, "", ErrChapterIdentityMismatch
+			}
 			return nil, nil, "", fmt.Errorf("%w: chapter changed while fetching", ErrRelocationFailed)
 		}
 		return nil, nil, "", err
 	}
 	if initialChapter.URL != lockedChapter.URL || initialChapter.URLHash != lockedChapter.URLHash {
+		if expected.SourceID != nil || expectedURL != "" {
+			return nil, nil, "", ErrChapterIdentityMismatch
+		}
 		return nil, nil, "", fmt.Errorf("%w: chapter changed while fetching", ErrRelocationFailed)
 	}
 	ov := &repository.ChapterSourceOverride{

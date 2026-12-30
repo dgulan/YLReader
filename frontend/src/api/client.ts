@@ -299,6 +299,7 @@ export function errorText(error: unknown) {
       unauthorized: '登录已失效，请重新登录',
       validation_error: '输入格式不正确',
       progress_conflict: '另一端已更新阅读进度',
+      chapter_identity_mismatch: '章节目录或书源已变动，请刷新目录后重试',
       relocation_failed: '目标源目录为空或无法定位，请先同步目录',
       blocked_private_address: '书源地址被安全策略阻止',
       session_account_changed: '当前浏览器已切换账号或会话，请重新确认身份。',

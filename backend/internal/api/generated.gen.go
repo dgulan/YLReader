@@ -392,11 +392,13 @@ type Bookmark struct {
 
 // BookmarkCreate defines model for BookmarkCreate.
 type BookmarkCreate struct {
-	ChapterIndex int     `json:"chapter_index"`
-	ChapterTitle *string `json:"chapter_title,omitempty"`
-	CharOffset   *int    `json:"char_offset,omitempty"`
-	Excerpt      *string `json:"excerpt,omitempty"`
-	Note         *string `json:"note,omitempty"`
+	ChapterIndex int                 `json:"chapter_index"`
+	ChapterTitle *string             `json:"chapter_title,omitempty"`
+	ChapterUrl   *string             `json:"chapter_url,omitempty"`
+	CharOffset   *int                `json:"char_offset,omitempty"`
+	Excerpt      *string             `json:"excerpt,omitempty"`
+	Note         *string             `json:"note,omitempty"`
+	SourceId     *openapi_types.UUID `json:"source_id,omitempty"`
 }
 
 // CacheBookRequest defines model for CacheBookRequest.
@@ -480,6 +482,9 @@ type ChapterOverride struct {
 
 // ChapterOverrideCreate defines model for ChapterOverrideCreate.
 type ChapterOverrideCreate struct {
+	ActiveChapterUrl *string             `json:"active_chapter_url,omitempty"`
+	ActiveSourceId   *openapi_types.UUID `json:"active_source_id,omitempty"`
+
 	// ChapterUrl 目标章节的完整网页 URL。服务端在入参层执行 SSRF 校验，命中内网/保留地址返回 403 blocked_private_address（不进入书源抓取阶段）。
 	ChapterUrl string `json:"chapter_url"`
 
@@ -706,13 +711,15 @@ type ProgressConflictErrorCode string
 
 // ProgressUpdate defines model for ProgressUpdate.
 type ProgressUpdate struct {
-	ChapterIndex    int        `json:"chapter_index"`
-	ChapterRatio    *float64   `json:"chapter_ratio,omitempty"`
-	ChapterTitle    *string    `json:"chapter_title,omitempty"`
-	CharOffset      *int       `json:"char_offset,omitempty"`
-	ClientUpdatedAt *time.Time `json:"client_updated_at,omitempty"`
-	DeviceId        *string    `json:"device_id,omitempty"`
-	NormalizedTitle *string    `json:"normalized_title,omitempty"`
+	ChapterIndex    int                 `json:"chapter_index"`
+	ChapterRatio    *float64            `json:"chapter_ratio,omitempty"`
+	ChapterTitle    *string             `json:"chapter_title,omitempty"`
+	ChapterUrl      *string             `json:"chapter_url,omitempty"`
+	CharOffset      *int                `json:"char_offset,omitempty"`
+	ClientUpdatedAt *time.Time          `json:"client_updated_at,omitempty"`
+	DeviceId        *string             `json:"device_id,omitempty"`
+	NormalizedTitle *string             `json:"normalized_title,omitempty"`
+	SourceId        *openapi_types.UUID `json:"source_id,omitempty"`
 }
 
 // RefreshRequest defines model for RefreshRequest.
