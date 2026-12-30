@@ -487,9 +487,15 @@ func (s *ContentService) fetchAndCleanWithSourceHeaders(ctx context.Context, use
 		return "", "", nil, err
 	}
 
-	// Explicit adjacent HTML paragraphs need a separator before tags are removed.
-	content = contentParagraphBoundaryRe.ReplaceAllString(content, "$1\n$2")
-	content = normalizeContent(content)
+	if plainTextBody(rules, userRules) {
+		// CSS text getters already decoded entities. Literal comparisons
+		// such as a<b且c>d must never be interpreted as markup again.
+		content = normalizeContentWhitespace(normalizeContentNewlines(content))
+	} else {
+		// Explicit adjacent HTML paragraphs need a separator before tags are removed.
+		content = contentParagraphBoundaryRe.ReplaceAllString(content, "$1\n$2")
+		content = normalizeContent(content)
+	}
 	if strings.TrimSpace(content) == "" {
 		return "", "", nil, fmt.Errorf("%w: empty content after clean", sandbox.ErrRuleExecution)
 	}
@@ -702,6 +708,18 @@ func contentPageURL(raw string) string {
 	return strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
 }
 
+func plainTextBody(source contentRules, rules []*repository.ReplaceRule) bool {
+	if !parser.ContentIsPlainText(source.Content) || strings.Contains(source.ReplaceRegex, "<") {
+		return false
+	}
+	for _, rule := range rules {
+		if strings.Contains(rule.Replacement, "<") {
+			return false
+		}
+	}
+	return true
+}
+
 // Previously cached bodies may have lost both a numeric capture and its suffix.
 var numericCaptureRef = regexp.MustCompile(`\$[0-9]`)
 
@@ -738,7 +756,8 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 		Rules       []effectiveRule
 		Headers     http.Header `json:",omitempty"`
 		NumericRefs bool        `json:",omitempty"`
-	}{"complete-pages-v11", projected, active, requestHeaders, numericRefs})
+		PlainText   bool        `json:",omitempty"`
+	}{"complete-pages-v11", projected, active, requestHeaders, numericRefs, plainTextBody(projected, rules)})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 

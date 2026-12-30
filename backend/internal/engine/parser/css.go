@@ -50,11 +50,7 @@ func evalCSS(rule, content string) ([]string, error) {
 		// A text alternative succeeds as a group. Do not drop blank
 		// positions from a group that also has substantive text.
 		if op == "||" {
-			getter := "text"
-			if getterAt := lastTopLevelAt(seg); getterAt >= 0 {
-				getter = strings.TrimSpace(seg[getterAt+1:])
-			}
-			if (getter == "text" || getter == "ownText" || getter == "textNodes") &&
+			if cssTextGetter(seg) &&
 				!slices.ContainsFunc(temp, func(value string) bool {
 					return strings.TrimSpace(value) != ""
 				}) {
@@ -77,6 +73,47 @@ func evalCSS(rule, content string) ([]string, error) {
 		}
 	}
 	return combine(results, op), nil
+}
+
+func cssTextGetter(segment string) bool {
+	i := lastTopLevelAt(segment)
+	if i < 0 {
+		return true // default getter
+	}
+	switch strings.TrimSpace(segment[i+1:]) {
+	case "text", "ownText", "textNodes":
+		return true
+	}
+	return false
+}
+
+// ContentIsPlainText reports whether every CSS branch returns decoded DOM
+// text. Dynamic selectors, mixed getters and markup-producing replacements
+// keep the existing HTML cleanup path.
+func ContentIsPlainText(rule string) bool {
+	lower := asciiLower(rule)
+	if strings.Contains(lower, "<js>") || strings.Contains(lower, "@js:") ||
+		strings.Contains(lower, "{{") || strings.Contains(lower, "@get:") || strings.Contains(lower, "@put:") {
+		return false
+	}
+	mode, expr := detectMode(strings.TrimSpace(rule))
+	if mode != ModeDefault {
+		return false
+	}
+	body, _, replacement, _ := splitReplace(expr)
+	if body == "" || strings.Contains(replacement, "<") {
+		return false
+	}
+	segments, _, err := splitRule(body, "&&", "||", "%%")
+	if err != nil || len(segments) == 0 {
+		return false
+	}
+	for _, seg := range segments {
+		if !cssTextGetter(seg) {
+			return false
+		}
+	}
+	return true
 }
 
 // cssSegment 求值单个 CSS 段落：按 @ 链式选择器，末段为 getter。
