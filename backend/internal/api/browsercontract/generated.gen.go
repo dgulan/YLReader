@@ -430,12 +430,15 @@ type Chapter struct {
 	ChapterIndex *int `json:"chapter_index"`
 
 	// DisplayTitle 标题规则生效后的展示文本。缺省时使用 title，进度定位仍使用原始标题。
-	DisplayTitle       *string             `json:"display_title,omitempty"`
-	Id                 int64               `json:"id"`
-	IsOverridden       *bool               `json:"is_overridden,omitempty"`
-	IsVip              *bool               `json:"is_vip,omitempty"`
-	IsVolume           bool                `json:"is_volume"`
-	NormalizedTitle    string              `json:"normalized_title"`
+	DisplayTitle    *string `json:"display_title,omitempty"`
+	Id              int64   `json:"id"`
+	IsOverridden    *bool   `json:"is_overridden,omitempty"`
+	IsVip           *bool   `json:"is_vip,omitempty"`
+	IsVolume        bool    `json:"is_volume"`
+	NormalizedTitle string  `json:"normalized_title"`
+
+	// OverrideRevision 覆盖记录和所在章节的联合版本，用于条件删除。
+	OverrideRevision   *string             `json:"override_revision,omitempty"`
 	OverrideSourceId   *openapi_types.UUID `json:"override_source_id"`
 	OverrideSourceName *string             `json:"override_source_name"`
 
@@ -1214,6 +1217,12 @@ type ListChaptersParams struct {
 
 	// Refresh true 时强制回源刷新（受 10s 总预算约束）
 	Refresh *bool `form:"refresh,omitempty" json:"refresh,omitempty"`
+}
+
+// DeleteChapterOverrideParams defines parameters for DeleteChapterOverride.
+type DeleteChapterOverrideParams struct {
+	// XYLReaderOverrideRevision 从所见章节原样回传的覆盖版本，防止重排或其他设备更新后误删。
+	XYLReaderOverrideRevision *string `json:"X-YLReader-Override-Revision,omitempty"`
 }
 
 // GetChapterContentParams defines parameters for GetChapterContent.

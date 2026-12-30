@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -212,23 +213,59 @@ func truncatePreviewRunes(s string, maxRunes int) string {
 	return s
 }
 
+// OverrideRevision binds the observed catalogue row to one specific override
+// revision. The database updates updated_at on edits and on TOC moves.
+func OverrideRevision(chapterID int64, id uuid.UUID, updated time.Time) string {
+	return fmt.Sprintf("%d.%s.%d", chapterID, id, updated.UnixMicro())
+}
+
 // Delete 幂等删除单章覆盖：记录不存在也视为成功。
 func (s *OverrideService) Delete(ctx context.Context, userID, bookID uuid.UUID, chapterIndex int32) error {
+	return s.DeleteWithRevision(ctx, userID, bookID, chapterIndex, "")
+}
+
+func (s *OverrideService) DeleteWithRevision(ctx context.Context, userID, bookID uuid.UUID, chapterIndex int32, revision string) error {
 	if chapterIndex < 0 {
 		return fmt.Errorf("%w: chapter_index must be >= 0", repository.ErrInvalidArgument)
 	}
-	book, err := s.books.Get(ctx, s.pool, userID, bookID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err = s.books.Lock(ctx, tx, userID, bookID); err != nil {
+		return err
+	}
+	book, err := s.books.Get(ctx, tx, userID, bookID)
 	if err != nil {
 		return err
 	}
 	if book.BookType == repository.BookTypeLocal {
 		return fmt.Errorf("%w: local books do not support chapter source overrides", repository.ErrInvalidArgument)
 	}
-	err = s.overrides.Delete(ctx, s.pool, userID, bookID, chapterIndex)
-	if errors.Is(err, repository.ErrNotFound) {
-		return nil
+	if revision != "" {
+		ov, err := s.overrides.Get(ctx, tx, userID, bookID, chapterIndex)
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ch, err := validateOverridePosition(ctx, repository.NewChapterRepository(), tx, userID, bookID, book.ActiveSourceID, chapterIndex)
+		if errors.Is(err, repository.ErrInvalidArgument) {
+			return ErrChapterIdentityMismatch
+		}
+		if err != nil {
+			return err
+		}
+		if OverrideRevision(ch.ID, ov.ID, ov.UpdatedAt) != revision {
+			return ErrChapterIdentityMismatch
+		}
 	}
-	return err
+	if err = s.overrides.Delete(ctx, tx, userID, bookID, chapterIndex); err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // matchByHost 按规范化 host 在用户启用书源中匹配（列表已按 weight DESC, updated_at DESC 排序）。

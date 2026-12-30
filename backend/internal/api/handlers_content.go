@@ -92,6 +92,7 @@ func contentChapter(v *service.ChapterContentView) browsercontract.Chapter {
 	if o := v.Override; o != nil {
 		status := string(o.Status)
 		row.OverrideStatus = &status
+		row.OverrideID, row.OverrideUpdatedAt = &o.ID, &o.UpdatedAt
 		row.OverrideURL = &o.ChapterURL
 		row.OverrideSourceID = &o.SourceID
 		if v.IsOverridden {

@@ -467,7 +467,7 @@ export interface paths {
         post: operations["setChapterOverride"];
         /**
          * 重置单章覆盖并恢复激活书源
-         * @description 幂等删除覆盖记录，恢复激活书源。服务端不逐键删除旧正文，按来源和目标 URL 校验命中并按 TTL 过期。
+         * @description 幂等删除。若记录仍存在且版本与请求头不符，返回 409 chapter_identity_mismatch。旧客户端可省略版本。
          */
         delete: operations["deleteChapterOverride"];
         options?: never;
@@ -1262,6 +1262,8 @@ export interface components {
             override_source_name?: string | null;
             /** Format: uri */
             override_url?: string | null;
+            /** @description 覆盖记录和所在章节的联合版本，用于条件删除。 */
+            override_revision?: string;
             /**
              * @description 仅 active 时 is_overridden 为真。stale 保留记录供清除，正文使用激活书源。
              * @enum {string|null}
@@ -2844,7 +2846,10 @@ export interface operations {
     deleteChapterOverride: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 从所见章节原样回传的覆盖版本，防止重排或其他设备更新后误删。 */
+                "X-YLReader-Override-Revision"?: string;
+            };
             path: {
                 bookId: components["parameters"]["BookId"];
                 /** @description 以当前激活书源（books.active_source_id）目录为准的可读章节序号（0..N-1） */
@@ -2861,6 +2866,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["SessionAccountChanged"];
         };

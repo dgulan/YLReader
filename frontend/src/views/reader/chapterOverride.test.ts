@@ -46,6 +46,7 @@ beforeEach(() => {
         ref: child,
         bookId: bookId.value,
         chapterIndex: 3,
+        overrideRevision: "observed-revision",
         chapterTitle: '第四章 试抓测试',
         isOverridden: isOverridden.value,
         stale: stale.value,
@@ -101,7 +102,7 @@ it('submits trial fetch override, displays content_preview, and clears override'
   const clearBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('清除本章覆盖'))!
   clearBtn.click()
   await vi.waitFor(() => expect(delSpy).toHaveBeenCalledTimes(1))
-  expect(delSpy).toHaveBeenCalledWith('book-1', 3, expect.any(AbortSignal))
+  expect(delSpy).toHaveBeenCalledWith('book-1', 3, expect.any(AbortSignal), 'observed-revision')
   expect(updatedEvents).toEqual([3, 3])
 })
 
