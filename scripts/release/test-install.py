@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import runpy
+import shutil
 import stat
 import subprocess
 import sys
@@ -21,7 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import zipfile
 
-ZIP = "YLReader-v2.0.1-linux-amd64-install.zip"
+ZIP = "YLReader-v2.0.2-linux-amd64-install.zip"
 DIGEST = None  # independently supplied candidate identity, not derived from the output under test
 REFS = {"IMAGE-IDENTITIES.json", "RELEASE-NOTES.md", "SHA256SUMS", "ylreader-install.py", ZIP}
 ROOT = pathlib.Path(__file__).resolve().parents[2]
