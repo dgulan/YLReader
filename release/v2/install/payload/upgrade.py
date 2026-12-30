@@ -432,10 +432,13 @@ def upgrade_locked(a,cfg):
                 transition_tmp=Path(f.name)
                 f.write(alternate_raw)
             alternate=read_config(ROOT,transition_tmp,allow_legacy_valkey_cache=True)[0]
+            if "YLREADER_V2_VALKEY_CACHE_IP" not in alternate:
+                legacy_valkey=True
         def observed(final=False):
             active={}
+            ps_cmd=c if final else nc
             for service in ("pg","valkey","valkey-cache","worker1","worker2","app"):
-                sid=command(c+["ps","--all","--quiet",service]).strip()
+                sid=command(ps_cmd+["ps","--all","--quiet",service]).strip()
                 if not final and not sid and (
                         (service=="valkey-cache" and (legacy_valkey or has_transition)) or
                         ((a.rollback or has_transition) and service in ("app","worker1","worker2"))):
@@ -475,7 +478,7 @@ def upgrade_locked(a,cfg):
                 active[service]=(ref,parent,row["State"],row.get("Image"))
             return active
         active=observed()
-        valkey_cache_needed=legacy_valkey or active["valkey-cache"][0] is None or active["valkey-cache"][2].get("Status")!="running"
+        valkey_cache_needed=active["valkey-cache"][0] is None or active["valkey-cache"][2].get("Status")!="running"
         worker_changed=any(active[w][0]!=new[KEYS["worker"]] or
                            active[w][2].get("Status")!="running" for w in ("worker1","worker2"))
         # Validate exact target references and retain the Engine identity associated
@@ -564,7 +567,7 @@ def upgrade_locked(a,cfg):
             os.fsync(f.fileno())
         os.replace(tmp,cfg)
         sync_directory(cfg.parent)
-        if legacy_valkey:
+        if legacy_valkey and active["valkey"][1]!=ROOT:
             command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","--wait","--wait-timeout","90","valkey"])
         if valkey_cache_needed:
             command(c+["up","-d","--no-deps","--no-build","--pull","never","--wait","--wait-timeout","90","valkey-cache"])
