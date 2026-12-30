@@ -29,6 +29,10 @@ var ErrDRMProtected = errors.New("drm protected content")
 // ErrCommitFailed 表示事务在 Commit 阶段失败（可能处于 In-doubt 状态）。
 var ErrCommitFailed = errors.New("tx commit failed")
 
+// ErrImportReconcileClaimed 表示导入期间预登记的对账清理任务已被 Worker 提前认领或关闭，
+// 为防止落库一本正文文件已被清理的书籍，导入事务必须中止回滚。
+var ErrImportReconcileClaimed = errors.New("import reconciliation job already claimed")
+
 // maxImportCoverBytes 封面大小上限（超过则忽略封面）。
 const maxImportCoverBytes = 8 << 20
 
@@ -286,6 +290,11 @@ func (s *ImportService) ImportBook(
 			return nil, err
 		}
 
+		// ①-b 对账清理任务已被 Worker 提前认领/结束：事务已安全回滚，交由对账任务收尾，绝不重试落库。
+		if errors.Is(err, ErrImportReconcileClaimed) {
+			return nil, err
+		}
+
 		// ② 同一文件并发双击（文件哈希唯一键优先于显式标题冲突）→ 幂等命中（200）。
 		var pgErr *pgconn.PgError
 		if errors.Is(err, repository.ErrDuplicate) && errors.As(err, &pgErr) &&
@@ -391,6 +400,21 @@ func (s *ImportService) importTxWithReconcile(
 	book.TotalChapters = int32(readableCount)
 	book.LatestChapterTitle = ptrStr(latestTitle)
 
+	// 先原子锁定并关闭尚未被任何 Worker 认领的对账意图任务（status='queued' AND attempts=0）：
+	// 若影响 0 行，说明对账 Worker 已介入（可能正在/已经删除正文），立即回滚避免生成缺章书。
+	if reconcileJobID != uuid.Nil {
+		jobs := s.jobs
+		if jobs == nil {
+			jobs = repository.NewJobRepository()
+		}
+		if err := jobs.CompleteUnusedReconcileJob(ctx, tx, reconcileJobID); err != nil {
+			if errors.Is(err, repository.ErrJobOwnership) {
+				return fmt.Errorf("%w: %w", ErrImportReconcileClaimed, err)
+			}
+			return fmt.Errorf("complete import reconcile job: %w", err)
+		}
+	}
+
 	if err := s.books.Create(ctx, tx, book); err != nil {
 		return fmt.Errorf("create book: %w", err)
 	}
@@ -405,15 +429,6 @@ func (s *ImportService) importTxWithReconcile(
 		TotalChapters: int32(readableCount),
 	}); err != nil {
 		return fmt.Errorf("upsert mapping: %w", err)
-	}
-	if reconcileJobID != uuid.Nil {
-		jobs := s.jobs
-		if jobs == nil {
-			jobs = repository.NewJobRepository()
-		}
-		if err := jobs.CompleteQueuedCleanup(ctx, tx, reconcileJobID); err != nil {
-			return fmt.Errorf("complete import reconcile job: %w", err)
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: %w", ErrCommitFailed, err)

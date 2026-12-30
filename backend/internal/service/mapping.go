@@ -152,7 +152,8 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 	if len(expectedProgressVersion) > 0 && prog.Version != expectedProgressVersion[0] {
 		return nil, &ProgressConflictError{Current: prog}
 	}
-	ch, strategy, confidence, total, err := relocateChapter(ctx, tx, userID, book, sourceID, prog)
+	memo := newRelocationMemo()
+	ch, strategy, confidence, total, err := relocateChapterWithMemo(ctx, tx, userID, book, sourceID, prog, memo)
 	if err != nil {
 		return nil, err
 	}
@@ -161,11 +162,11 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 	res := &SwitchSourceResult{BookID: bookID, SourceID: sourceID, Strategy: strategy, Confidence: confidence, ChapterIndex: *ch.ChapterIndex, ChapterRatio: prog.ChapterRatio, CharOffset: offset, ChapterTitle: ch.Title, TotalChapters: total, DryRun: dryRun}
 	if book.ActiveSourceID == nil || *book.ActiveSourceID != sourceID {
 		if dryRun {
-			if _, err := s.planBookmarkRelocations(ctx, tx, userID, book, sourceID, false); err != nil {
+			if _, err := s.planBookmarkRelocations(ctx, tx, userID, book, sourceID, false, memo); err != nil {
 				return nil, err
 			}
 		} else {
-			if err := s.relocateBookmarks(ctx, tx, userID, book, sourceID); err != nil {
+			if err := s.relocateBookmarks(ctx, tx, userID, book, sourceID, memo); err != nil {
 				return nil, err
 			}
 		}
@@ -229,7 +230,7 @@ func (s *MappingService) switchInTx(ctx context.Context, tx pgx.Tx, userID, book
 // planBookmarkRelocations computes every bookmark destination and rejects any
 // (chapter_index, char_offset) collision so source switching never silently
 // drops bookmarks or notes.
-func (s *MappingService) planBookmarkRelocations(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID, lock bool) ([]*repository.Bookmark, error) {
+func (s *MappingService) planBookmarkRelocations(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID, lock bool, memo *relocationMemo) ([]*repository.Bookmark, error) {
 	if lock {
 		if _, err := tx.Exec(ctx, `SELECT id FROM bookmarks WHERE user_id=$1 AND book_id=$2 FOR UPDATE`, uid, book.ID); err != nil {
 			return nil, err
@@ -239,14 +240,40 @@ func (s *MappingService) planBookmarkRelocations(ctx context.Context, tx pgx.Tx,
 	if err != nil || len(marks) == 0 {
 		return nil, err
 	}
+	if memo == nil {
+		memo = newRelocationMemo()
+	}
+	if book.ActiveSourceID != nil {
+		seenIdx := make(map[int32]struct{}, len(marks))
+		indices := make([]int32, 0, len(marks))
+		for _, m := range marks {
+			if _, ok := seenIdx[m.ChapterIndex]; !ok {
+				seenIdx[m.ChapterIndex] = struct{}{}
+				indices = append(indices, m.ChapterIndex)
+			}
+		}
+		if err := memo.preloadOld(ctx, tx, repository.NewChapterRepository(), uid, book.ID, *book.ActiveSourceID, indices); err != nil {
+			return nil, err
+		}
+	}
 	type key struct{ index, offset int32 }
+	type srcKey struct {
+		index int32
+		title string
+	}
 	seen := map[key]bool{}
+	resolved := make(map[srcKey]*repository.Chapter, len(marks))
 	keep := make([]*repository.Bookmark, 0, len(marks))
 	for _, m := range marks {
-		p := &repository.ReadingProgress{ChapterIndex: m.ChapterIndex, ChapterTitle: m.ChapterTitle}
-		ch, _, _, _, err := relocateChapter(ctx, tx, uid, book, source, p)
-		if err != nil {
-			return nil, err
+		sk := srcKey{index: m.ChapterIndex, title: m.ChapterTitle}
+		ch, ok := resolved[sk]
+		if !ok {
+			p := &repository.ReadingProgress{ChapterIndex: m.ChapterIndex, ChapterTitle: m.ChapterTitle}
+			ch, _, _, _, err = relocateChapterWithMemo(ctx, tx, uid, book, source, p, memo)
+			if err != nil {
+				return nil, err
+			}
+			resolved[sk] = ch
 		}
 		k := key{*ch.ChapterIndex, m.CharOffset}
 		if seen[k] {
@@ -262,8 +289,8 @@ func (s *MappingService) planBookmarkRelocations(ctx context.Context, tx pgx.Tx,
 // relocateBookmarks computes every destination before writing, preserving IDs,
 // offsets, notes and creation times. The book lock serializes creates; lock
 // existing bookmark rows too, so concurrent deletes cannot be resurrected.
-func (s *MappingService) relocateBookmarks(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID) error {
-	keep, err := s.planBookmarkRelocations(ctx, tx, uid, book, source, true)
+func (s *MappingService) relocateBookmarks(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID, memo *relocationMemo) error {
+	keep, err := s.planBookmarkRelocations(ctx, tx, uid, book, source, true, memo)
 	if err != nil || len(keep) == 0 {
 		return err
 	}
@@ -272,13 +299,30 @@ func (s *MappingService) relocateBookmarks(ctx context.Context, tx pgx.Tx, uid u
 	if _, err = tx.Exec(ctx, `DELETE FROM bookmarks WHERE user_id=$1 AND book_id=$2`, uid, book.ID); err != nil {
 		return err
 	}
-	for _, m := range keep {
-		if _, err = tx.Exec(ctx, `INSERT INTO bookmarks(id,user_id,book_id,chapter_index,char_offset,chapter_title,excerpt,note,created_at)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, m.ID, m.UserID, m.BookID, m.ChapterIndex, m.CharOffset, m.ChapterTitle, m.Excerpt, m.Note, m.CreatedAt); err != nil {
-			return err
-		}
+	ids := make([]uuid.UUID, len(keep))
+	userIDs := make([]uuid.UUID, len(keep))
+	bookIDs := make([]uuid.UUID, len(keep))
+	chapterIndices := make([]int32, len(keep))
+	charOffsets := make([]int32, len(keep))
+	chapterTitles := make([]string, len(keep))
+	excerpts := make([]*string, len(keep))
+	notes := make([]*string, len(keep))
+	createdAts := make([]time.Time, len(keep))
+	for i, m := range keep {
+		ids[i] = m.ID
+		userIDs[i] = m.UserID
+		bookIDs[i] = m.BookID
+		chapterIndices[i] = m.ChapterIndex
+		charOffsets[i] = m.CharOffset
+		chapterTitles[i] = m.ChapterTitle
+		excerpts[i] = m.Excerpt
+		notes[i] = m.Note
+		createdAts[i] = m.CreatedAt
 	}
-	return nil
+	_, err = tx.Exec(ctx, `INSERT INTO bookmarks(id,user_id,book_id,chapter_index,char_offset,chapter_title,excerpt,note,created_at)
+		SELECT * FROM unnest($1::uuid[],$2::uuid[],$3::uuid[],$4::int4[],$5::int4[],$6::text[],$7::text[],$8::text[],$9::timestamptz[])`,
+		ids, userIDs, bookIDs, chapterIndices, charOffsets, chapterTitles, excerpts, notes, createdAts)
+	return err
 }
 
 // List 返回某本书的全部多源绑定（按 created_at 升序；无绑定返回空切片）。

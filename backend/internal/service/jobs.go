@@ -738,13 +738,30 @@ func (s *JobService) executeLocalBookCleanup(ctx context.Context, x *jobExecutio
 		if s.log != nil {
 			s.log.Warn("local book storage cleanup failed; requeueing", "job_id", x.job.ID, "book_id", bookID, "err", err)
 		}
-		delay := 30 * time.Second
-		if ctx.Err() != nil {
-			delay = 5 * time.Second
-		}
+		delay := localBookCleanupBackoff(x.claim.Attempts, ctx.Err() != nil)
 		return s.requeueLocalBookCleanup(ctx, x, "storage_cleanup_pending", "local book file cleanup pending retry", delay)
 	}
 	return s.succeedJob(ctx, x, 100, map[string]any{"book_id": bookID.String(), "prefix": prefix})
+}
+
+func localBookCleanupBackoff(attempts int16, canceled bool) time.Duration {
+	if canceled && attempts <= 2 {
+		return 5 * time.Second
+	}
+	switch {
+	case attempts <= 1:
+		return 30 * time.Second
+	case attempts == 2:
+		return time.Minute
+	case attempts == 3:
+		return 2 * time.Minute
+	case attempts == 4:
+		return 5 * time.Minute
+	case attempts == 5:
+		return 10 * time.Minute
+	default:
+		return 15 * time.Minute
+	}
 }
 
 func (s *JobService) requeueLocalBookCleanup(ctx context.Context, x *jobExecution, code, message string, delay time.Duration) error {

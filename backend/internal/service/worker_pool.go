@@ -200,10 +200,14 @@ func (wp *WorkerPool) observer(ctx context.Context, interval time.Duration) {
 func (wp *WorkerPool) reapOnce(parent context.Context) {
 	ctx, cancel := jobControlContext(parent, jobObserveLimit, wp.deadline(), false)
 	defer cancel()
-	var reclaimed int64
+	var reclaimed, rolled int64
 	err := boundedJobWrite(ctx, wp.pool, func(writeCtx context.Context, q repository.Querier) error {
 		var err error
 		reclaimed, err = wp.jobs.ReclaimExpired(writeCtx, q, repository.DefaultLegacyJobMaxAge)
+		if err != nil {
+			return err
+		}
+		rolled, err = wp.jobs.RolloverExhaustedCleanups(writeCtx, q)
 		return err
 	})
 	if err != nil {
@@ -214,6 +218,10 @@ func (wp *WorkerPool) reapOnce(parent context.Context) {
 	}
 	if reclaimed > 0 {
 		wp.log.Info("expired job leases reclaimed", "count", reclaimed)
+	}
+	if rolled > 0 {
+		wp.log.Info("exhausted local-book cleanup jobs rolled over for reconciliation", "count", rolled)
+		wp.Notify()
 	}
 }
 

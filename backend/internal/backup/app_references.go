@@ -79,13 +79,25 @@ func appRestoreOnlineURL(raw string) bool {
 
 // validateNoPendingStorageCleanups rejects a backup while any deleted local book
 // still has an unfinished storage cleanup job, surfacing a clear diagnostic
-// ahead of the strict library inventory check.
+// ahead of the strict library inventory check. Exhausted cleanup rows that were
+// atomically superseded by a recorded successor are excluded once the successor
+// exists (the successor itself continues to block backup until it succeeds).
 func validateNoPendingStorageCleanups(ctx context.Context, tx pgx.Tx) error {
 	var pending int64
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM public.jobs
 		WHERE type = 'full_cache'
 		  AND COALESCE(payload->>'op', '') = 'cleanup_local_book'
-		  AND status <> 'succeeded'`).Scan(&pending); err != nil {
+		  AND status <> 'succeeded'
+		  AND NOT (
+		      status = 'failed'
+		      AND error_code = 'attempts_exhausted_superseded'
+		      AND EXISTS (
+		          SELECT 1 FROM public.jobs succ
+		          WHERE succ.id::text = jobs.result->>'superseded_by'
+		            AND succ.type = 'full_cache'
+		            AND COALESCE(succ.payload->>'op', '') = 'cleanup_local_book'
+		      )
+		  )`).Scan(&pending); err != nil {
 		return err
 	}
 	if pending > 0 {

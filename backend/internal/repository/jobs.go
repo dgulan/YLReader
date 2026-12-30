@@ -82,6 +82,104 @@ func (r *JobRepository) CompleteQueuedCleanup(ctx context.Context, q Querier, jo
 	return err
 }
 
+// CompleteUnusedReconcileJob atomically closes an import reconciliation job inside
+// the import transaction only if no worker has ever claimed it (status='queued'
+// and attempts=0). Returns ErrJobOwnership if a worker already claimed or closed it,
+// ensuring an import never commits a book whose chapter files were already removed.
+func (r *JobRepository) CompleteUnusedReconcileJob(ctx context.Context, q Querier, jobID uuid.UUID) error {
+	if jobID == uuid.Nil {
+		return nil
+	}
+	return checkJobWrite(q.Exec(ctx, `UPDATE jobs
+		SET status = 'succeeded', progress = 100, finished_at = now(), expires_at = NULL
+		WHERE id = $1 AND status = 'queued' AND attempts = 0 AND COALESCE(payload->>'op', '') = $2`,
+		jobID, LocalBookCleanupOp))
+}
+
+// ExhaustedCleanupSupersededCode marks an exhausted local-book cleanup row that
+// was atomically superseded by a fresh claimable reconciliation job.
+const ExhaustedCleanupSupersededCode = "attempts_exhausted_superseded"
+
+// RolloverExhaustedCleanups atomically supersedes queued local-book cleanup jobs
+// whose SMALLINT attempts counter reached 32767 (and whose backoff window has
+// elapsed) by inserting a fresh claimable reconciliation job (attempts=0,
+// reconcile=true) while preserving the exhausted row as a failed audit record.
+// Must be invoked inside a transaction.
+func (r *JobRepository) RolloverExhaustedCleanups(ctx context.Context, q Querier) (int64, error) {
+	rows, err := q.Query(ctx, `SELECT id, user_id, payload, attempts FROM jobs
+		WHERE type = 'full_cache'
+		  AND status = 'queued'
+		  AND attempts >= 32767
+		  AND (expires_at IS NULL OR expires_at <= now())
+		  AND COALESCE(payload->>'op', '') = $1
+		ORDER BY created_at, id
+		FOR UPDATE SKIP LOCKED
+		LIMIT 32`, LocalBookCleanupOp)
+	if err != nil {
+		return 0, err
+	}
+	type exhaustedRow struct {
+		id       uuid.UUID
+		userID   uuid.UUID
+		payload  json.RawMessage
+		attempts int16
+	}
+	var pending []exhaustedRow
+	for rows.Next() {
+		var item exhaustedRow
+		if err := rows.Scan(&item.id, &item.userID, &item.payload, &item.attempts); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		pending = append(pending, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+
+	var rolled int64
+	for _, item := range pending {
+		var fields map[string]any
+		if err := json.Unmarshal(item.payload, &fields); err != nil || fields == nil {
+			fields = map[string]any{}
+		}
+		fields["op"] = LocalBookCleanupOp
+		// Always re-verify books table before deleting on rollover.
+		fields["reconcile"] = true
+		fields["superseded_job_id"] = item.id.String()
+		nextPayload, err := json.Marshal(fields)
+		if err != nil {
+			return rolled, err
+		}
+		successor, err := r.Create(ctx, q, item.userID, "full_cache", nextPayload)
+		if err != nil {
+			return rolled, err
+		}
+		auditResult, err := json.Marshal(map[string]any{
+			"superseded_by":      successor.ID.String(),
+			"exhausted_attempts": item.attempts,
+		})
+		if err != nil {
+			return rolled, err
+		}
+		if err := checkJobWrite(q.Exec(ctx, `UPDATE jobs
+			SET status = 'failed',
+			    error_code = $2,
+			    error_message = 'cleanup attempt counter exhausted; superseded by fresh reconciliation job',
+			    result = $3,
+			    finished_at = now(),
+			    expires_at = NULL
+			WHERE id = $1 AND status = 'queued' AND attempts >= 32767 AND COALESCE(payload->>'op', '') = $4`,
+			item.id, ExhaustedCleanupSupersededCode, auditResult, LocalBookCleanupOp)); err != nil {
+			return rolled, err
+		}
+		rolled++
+	}
+	return rolled, nil
+}
+
 // ScheduleQueuedCleanup 调整尚未被认领的内部本地书清理/对账任务的执行延迟。
 func (r *JobRepository) ScheduleQueuedCleanup(ctx context.Context, q Querier, jobID uuid.UUID, delay time.Duration) error {
 	if jobID == uuid.Nil {
