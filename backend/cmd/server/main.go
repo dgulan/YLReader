@@ -200,25 +200,9 @@ func run() error {
 
 	// 控制面 Valkey（VALKEY_URL）专职 V2 实例准入绑定与出网限流，不承载正文缓存；
 	// 数据面正文缓存走独立的 VALKEY_CACHE_URL（allkeys-lru），未配置时降级为进程内有界 LRU。
-	admissionURL := os.Getenv("VALKEY_URL")
-	if admissionURL == "" && !isDevelopmentEnv(env) {
-		log.Error("VALKEY_URL is required for v2 production")
-		return errors.New("v2 production cache/admission is mandatory")
-	}
-	redisAdmission, err := cache.ConfiguredRedis(admissionURL, "", time.Second)
+	redisAdmission, redisContentCache, err := configureValkey(ctx, env, os.Getenv("VALKEY_URL"), os.Getenv("VALKEY_CACHE_URL"))
 	if err != nil {
-		log.Error("invalid Redis configuration", "error", err)
 		return err
-	}
-	contentCacheURL := strings.TrimSpace(os.Getenv("VALKEY_CACHE_URL"))
-	redisContentCache, err := cache.ConfiguredRedis(contentCacheURL, "", time.Second)
-	if err != nil {
-		log.Error("invalid content cache Redis configuration", "error", err)
-		return err
-	}
-	if redisAdmission != nil && redisContentCache != nil && redisAdmission.SameEndpoint(redisContentCache) {
-		log.Error("VALKEY_CACHE_URL must not share the admission Valkey instance")
-		return errors.New("VALKEY_CACHE_URL must be isolated from VALKEY_URL")
 	}
 	if redisAdmission != nil {
 		bindCtx, stopBinding := context.WithTimeout(ctx, 5*time.Second)
@@ -557,4 +541,26 @@ func probeSandboxStartup(ctx context.Context, probe func(context.Context) error,
 		case <-timer.C:
 		}
 	}
+}
+
+func configureValkey(ctx context.Context, environment, admissionURL, contentURL string) (*cache.Redis, *cache.Redis, error) {
+	control, err := cache.ConfiguredRedis(strings.TrimSpace(admissionURL), "", time.Second)
+	if err != nil {
+		return nil, nil, errors.New("invalid VALKEY_URL configuration")
+	}
+	if control == nil && !isDevelopmentEnv(environment) {
+		return nil, nil, errors.New("VALKEY_URL is required for v2 production")
+	}
+	content, err := cache.ConfiguredRedis(contentURL, "", time.Second)
+	if err != nil {
+		return nil, nil, errors.New("invalid VALKEY_CACHE_URL configuration")
+	}
+	if control != nil && content != nil {
+		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		if cache.RequireSeparateServers(probe, control, content) != nil {
+			return nil, nil, errors.New("cannot verify separate VALKEY_URL and VALKEY_CACHE_URL instances")
+		}
+	}
+	return control, content, nil
 }

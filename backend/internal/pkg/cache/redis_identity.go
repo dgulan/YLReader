@@ -83,6 +83,41 @@ func standaloneMaster(info []byte) bool {
 	return fields["role"] == "master" && fields["connected_slaves"] == "0"
 }
 
+// RequireSeparateServers checks the live processes before either client is
+// published. Host aliases and logical DB numbers do not isolate maxmemory.
+func RequireSeparateServers(ctx context.Context, control, content *Redis) error {
+	if control == nil || content == nil || control.SameEndpoint(content) {
+		return ErrIdentityObservation
+	}
+	id, err := control.runID(ctx)
+	if err != nil {
+		return err
+	}
+	other, err := content.runID(ctx)
+	if err != nil || id == other {
+		return ErrIdentityObservation
+	}
+	return ctx.Err()
+}
+
+func (r *Redis) runID(ctx context.Context) (string, error) {
+	c, err := r.dial(ctx)
+	if err != nil {
+		return "", ErrIdentityObservation
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+	if writeCommand(c, "INFO", "server") != nil {
+		return "", ErrIdentityObservation
+	}
+	data, err := identityBulk(bufReader(c), 64<<10)
+	if err != nil {
+		return "", ErrIdentityObservation
+	}
+	return serverRunID(data)
+}
+
 // ObserveServerWitness only reads one scoped key and server metadata. The
 // witness must already exist; no TTL refresh, write, cleanup or key scan occurs.
 func (r *Redis) ObserveServerWitness(ctx context.Context, key string) (ServerWitness, error) {
