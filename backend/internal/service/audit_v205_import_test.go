@@ -75,3 +75,28 @@ func TestAudit205EPUBEncodedDelimiters(t *testing.T) {
 		t.Fatalf("literal delimiters changed: %q", got)
 	}
 }
+
+func TestAudit205EPUBMissingSpineWarning(t *testing.T) {
+	for _, tc := range []struct {
+		linear string
+		want   int
+	}{
+		{"yes", 1}, {"no", 0},
+	} {
+		f, n := writeTestEPUBFile(t, map[string]string{
+			"META-INF/container.xml": `<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>`,
+			"book.opf": fmt.Sprintf(`<package><manifest>
+                <item id="a" href="missing.xhtml" media-type="application/xhtml+xml"/>
+                <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+                </manifest><spine><itemref idref="a" linear="%s"/><itemref idref="b"/></spine></package>`, tc.linear),
+			"b.xhtml": `<html><body><p>BODY_B</p></body></html>`,
+		})
+		book, warnings, err := new(ImportService).parseEPUB(t.Context(), f, n, "Book")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(book.Chapters) != 1 || book.Chapters[0].Content != "BODY_B" || len(warnings) != tc.want {
+			t.Errorf("linear=%s chapters=%v warnings=%v", tc.linear, book.Chapters, warnings)
+		}
+	}
+}

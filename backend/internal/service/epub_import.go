@@ -1384,6 +1384,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	// 正文顺序：spine。
 	spineOrder := make([]string, 0, len(pkg.Spine.ItemRefs))
 	var auxiliary []string
+	missingPrimary := false
 	for _, ref := range pkg.Spine.ItemRefs {
 		if it, ok := manifest[ref.IDRef]; ok {
 			target := resolveHref(opfDir, it.Href)
@@ -1392,6 +1393,8 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			} else {
 				spineOrder = append(spineOrder, target)
 			}
+		} else if ref.Linear != "no" {
+			missingPrimary = true
 		}
 	}
 
@@ -1646,8 +1649,20 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		return nil, nil, err
 	}
 	pb.Chapters = chapters
+	var warnings []string
 	if coverRejected && len(pb.Cover) == 0 {
-		return pb, []string{"unsupported cover skipped"}, nil
+		warnings = append(warnings, "unsupported cover skipped")
 	}
-	return pb, nil, nil
+	// Every linear member has been visited by the TOC or the spine fallback.
+	// A successfully parsed blank page is allowed. A missing member is not blank.
+	for _, target := range spineOrder {
+		if !spineCache[target].ok {
+			missingPrimary = true
+			break
+		}
+	}
+	if missingPrimary {
+		warnings = append(warnings, "部分 EPUB 主阅读文档缺失或无法解析，导入内容可能不完整")
+	}
+	return pb, warnings, nil
 }
