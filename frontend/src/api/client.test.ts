@@ -1,7 +1,8 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
 import { sessionSnapshot, getSession, setSession, request, restoreSession, loginSession, logoutSession, ApiError, errorText, type Model } from './client'
 import { api } from './reader'
-const session = (token = 'old'): Model<'TokensResponse'> => ({ access_token: token, refresh_token: `${token}-refresh`, token_type: 'Bearer', expires_in: 900, user: { id: 'user-a', username: 'reader', role: 'user', token_version: 1, created_at: '2026-11-12T00:00:00Z' } })
+const fixtureDevice = '11111111-1111-4111-8111-111111111111'
+const session = (token = fixtureDevice): Model<'TokensResponse'> => ({ access_token: token, refresh_token: `${token}-refresh`, token_type: 'Bearer', expires_in: 900, user: { id: 'user-a', username: 'reader', role: 'user', token_version: 1, created_at: '2026-11-12T00:00:00Z' } })
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
 beforeEach(() => setSession(null))
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
@@ -25,15 +26,23 @@ describe('authenticated requests', () => {
     await expect(reloaded.restoreSession()).rejects.toMatchObject({code:'logout_unconfirmed'})
     await reloaded.logoutSession()
     expect(f).toHaveBeenCalledTimes(2)
-    expect(new Headers(f.mock.calls[1]?.[1]?.headers).get('X-YLReader-Session')).toBe('old')
+    expect(new Headers(f.mock.calls[1]?.[1]?.headers).get('X-YLReader-Session')).toBe(fixtureDevice)
     expect(sessionStorage.getItem('ylreader-v2-pending-logout')).toBeNull()
   })
   it('recovers via me and logs in with default non-persistent Cookie without storing tokens',async()=>{
-    const f=vi.fn(async(_url:string,_init?:RequestInit)=>response(session().user));vi.stubGlobal('fetch',f)
+    const device = '11111111-1111-4111-8111-111111111111'
+    const f=vi.fn(async(_url:string,_init?:RequestInit)=>Response.json(session().user,{headers:{'X-YLReader-Session':device}}))
+    vi.stubGlobal('fetch',f)
     await restoreSession()
     expect(getSession()?.user.id).toBe('user-a')
     await loginSession('reader','synthetic')
     expect(f.mock.calls.map(c=>c[0])).toEqual(['/api/v1/auth/me','/api/v1/auth/login'])
+    for (const [,init] of f.mock.calls) {
+      const headers = new Headers(init?.headers)
+      expect(headers.has('X-YLReader-Account')).toBe(false)
+      expect(headers.has('X-YLReader-Session')).toBe(false)
+    }
+    expect(sessionSnapshot().device).toBe(device)
     expect(JSON.parse(String(f.mock.calls[1]?.[1]?.body))).toMatchObject({remember:false})
     expect(sessionStorage.getItem('yreader-session')).toBeNull()
   })
@@ -46,7 +55,7 @@ describe('authenticated requests', () => {
     const pending = request('/books', { signal: controller.signal })
     controller.abort(); finish(response({}, 401))
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
-    expect(fetcher).toHaveBeenCalledTimes(1); expect(sessionSnapshot().device).toBe('old')
+    expect(fetcher).toHaveBeenCalledTimes(1); expect(sessionSnapshot().device).toBe(fixtureDevice)
   })
   it('does not start a request whose signal is already canceled', async () => {
     const controller = new AbortController(), fetcher = vi.fn()
@@ -87,7 +96,7 @@ describe('authenticated requests', () => {
   it('ignores malformed persisted sessions', () => { sessionStorage.setItem('yreader-session', '{}'); expect(getSession()).toBeNull() })
   it('routes newly wired R3 frozen API helpers to exact OpenAPI endpoints', async () => {
     setSession(session())
-    const fetcher = vi.fn(async (url: string, _init?: RequestInit) => url.endsWith('/auth/me') ? new Response(JSON.stringify(session().user),{headers:{'X-YLReader-Session':'old'}}) : response({ok:true}))
+    const fetcher = vi.fn(async (url: string, _init?: RequestInit) => url.endsWith('/auth/me') ? new Response(JSON.stringify(session().user),{headers:{'X-YLReader-Session':fixtureDevice}}) : response({ok:true}))
     vi.stubGlobal('fetch', fetcher)
     await api.me()
     await api.createSource({ book_source_url: 'https://s.example.com', book_source_name: 'S', book_source_group: '默认', book_source_type: 0, enabled: true, enabled_explore: true, weight: 0 })
@@ -150,4 +159,28 @@ it('cancels a pending streaming body read on abort', async () => {
   controller.abort()
   await expect(pending).rejects.toHaveProperty('name', 'AbortError')
   expect(cancel).toHaveBeenCalledOnce()
+})
+
+it('blocks the old tab after same-account login and never replays the rejected write', async () => {
+  const oldDevice = '11111111-1111-4111-8111-111111111111'
+  const newDevice = '22222222-2222-4222-8222-222222222222'
+  const f = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(session().user, {headers:{'X-YLReader-Session':oldDevice}}))
+    .mockResolvedValueOnce(response({error:{code:'session_account_changed'}},409))
+    .mockResolvedValueOnce(Response.json(session().user, {headers:{'X-YLReader-Session':newDevice}}))
+    .mockResolvedValueOnce(response([]))
+  vi.stubGlobal('fetch',f)
+  await restoreSession()
+  await expect(request('/settings',{method:'PATCH',body:'{}'})).rejects.toMatchObject({status:409,code:'session_account_changed'})
+  expect(sessionSnapshot().state).toBe('unknown')
+  await expect(request('/books')).rejects.toMatchObject({status:401})
+  expect(f).toHaveBeenCalledTimes(2)
+  await restoreSession()
+  await request('/books')
+  expect(f.mock.calls.map(([url]) => url)).toEqual(['/api/v1/auth/me','/api/v1/settings','/api/v1/auth/me','/api/v1/books'])
+  for (const [index,device] of [[1,oldDevice],[3,newDevice]] as const) {
+    const headers = new Headers(f.mock.calls[index]![1]!.headers)
+    expect(headers.get('X-YLReader-Account')).toBe(session().user.id)
+    expect(headers.get('X-YLReader-Session')).toBe(device)
+  }
 })

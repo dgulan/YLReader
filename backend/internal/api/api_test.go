@@ -170,9 +170,7 @@ func applyTestAuth(req *http.Request, token string) {
 		origin, uid, sid, secret := parts[0], parts[1], parts[2], parts[3]
 		req.AddCookie(&http.Cookie{Name: "__Host-ylreader_sid", Value: secret})
 		req.Header.Set("X-YLReader-Account", uid)
-		if sid != "" {
-			req.Header.Set("X-YLReader-Session", sid)
-		}
+		req.Header.Set("X-YLReader-Session", sid)
 		req.Header.Set("X-YLReader-CSRF", "1")
 		req.Header.Set("Origin", origin)
 		return
@@ -269,8 +267,11 @@ func login(t *testing.T, base, username, password string) string {
 	if secret == "" {
 		t.Fatal("missing v2 session cookie")
 	}
-	sid := resp.Header.Get("X-YLReader-Session")
-	return strings.Join([]string{origin, out.ID, sid, secret}, "|")
+	receipt := resp.Header.Values("X-YLReader-Session")
+	if len(receipt) != 1 || uuid.Validate(receipt[0]) != nil {
+		t.Fatal("expected exactly one device session UUID")
+	}
+	return strings.Join([]string{origin, out.ID, receipt[0], secret}, "|")
 }
 
 func sourceCount(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) int {

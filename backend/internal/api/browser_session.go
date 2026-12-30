@@ -127,6 +127,15 @@ func browserUnsafe(method string) bool {
 	return method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
 }
 
+// A shared cookie can change even when the next login belongs to the same user.
+// Both non-secret identifiers must match the authenticated session exactly once.
+func browserSessionChanged(h http.Header, principal service.BrowserPrincipal) bool {
+	owner := h.Values(browserAccountHeader)
+	device := h.Values(browserDeviceHeader)
+	return len(owner) != 1 || owner[0] != principal.UserID.String() ||
+		len(device) != 1 || device[0] != principal.DeviceSessionID.String()
+}
+
 func (b *BrowserAuth) rejectAuth(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, service.ErrUnauthorized) || errors.Is(err, service.ErrInvalidCredentials) {
 		writeErrorCode(w, r, http.StatusUnauthorized, "unauthorized")
@@ -224,15 +233,11 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				audit.id = principal.UserID
 			}
 		}
-		// The non-secret expected owner fences stale tabs when another tab
-		// replaces the shared cookie. /auth/me alone can discover a new owner.
-		if err == nil && (path != browserAuthPrefix+"me" || r.Method != http.MethodGet) {
-			owner := r.Header.Values(browserAccountHeader)
-			device := r.Header.Values(browserDeviceHeader)
-			if len(owner) != 1 || owner[0] != principal.UserID.String() || (len(device) > 0 && (len(device) != 1 || device[0] != principal.DeviceSessionID.String())) {
-				writeErrorCode(w, r, http.StatusConflict, "session_account_changed")
-				return
-			}
+		// Only GET /auth/me can recover the identifiers from a valid cookie.
+		recoverSession := path == browserAuthPrefix+"me" && r.Method == http.MethodGet
+		if err == nil && !recoverSession && browserSessionChanged(r.Header, principal) {
+			writeErrorCode(w, r, http.StatusConflict, "session_account_changed")
+			return
 		}
 		if path == browserAuthPrefix+"logout" && r.Method == http.MethodPost {
 			if errors.Is(err, service.ErrUnauthorized) {
@@ -258,7 +263,7 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 			return
 		}
 		switch {
-		case path == browserAuthPrefix+"me" && r.Method == http.MethodGet:
+		case recoverSession:
 			a, e := b.sessions.Account(r.Context(), principal)
 			if e != nil {
 				b.rejectAuth(w, r, e)

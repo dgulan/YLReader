@@ -209,8 +209,9 @@ it('YLB-008 hides protected content during BFCache recovery without losing the r
   login()
   const router=await mount('/read')
   const first={id:'owner-a',username:'owner-a',role:'user',created_at:''}
-  const f=vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(JSON.stringify(first),{status:200}))
-    .mockResolvedValueOnce(new Response(JSON.stringify(first),{status:200}))
+  const recovered = () => Response.json(first, { headers: { 'X-YLReader-Session': '11111111-1111-4111-8111-111111111111' } })
+  const f=vi.fn<typeof fetch>().mockResolvedValueOnce(recovered())
+    .mockResolvedValueOnce(recovered())
     .mockResolvedValueOnce(new Response(null,{status:401}))
   vi.stubGlobal('fetch',f)
   try {

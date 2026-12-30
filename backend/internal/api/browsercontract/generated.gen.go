@@ -14,6 +14,7 @@ import (
 const (
 	BrowserSessionScopes  = "browserSession.Scopes"
 	ExpectedAccountScopes = "expectedAccount.Scopes"
+	ExpectedSessionScopes = "expectedSession.Scopes"
 	WriteCSRFScopes       = "writeCSRF.Scopes"
 )
 
