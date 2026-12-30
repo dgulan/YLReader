@@ -51,6 +51,10 @@ class UpgradeTest(unittest.TestCase):
         self.write(self.cfg,self.values)
         self.initial=self.cfg.read_bytes()
         self.actual=OLD.copy(); self.installed=self.old; self.service_refs={}; self.service_dirs={}; self.runtime_ids={}; self.post_bad={}; self.post_health={}; self.post_rebuild=False
+        self.states={}
+        self.control_volume="fixture_cache"
+        legacy=b"# legacy single-valkey v2.0.3 compose\n"
+        patch.dict(u.LEGACY_BASE, {"compose.yaml":u.preflight.h(legacy)}).start()
         self.calls=[]; self.hash_inputs=[]; self.ready={"pg","valkey","worker"}; self.schema=SCHEMA_OK; self.fail_app=False
         self.args=SimpleNamespace(project_name="fixture",config_dir=self.cfgdir,archive=self.base/"archive.zip",
                                   sha256="a"*64,checksums=None,rollback=None)
@@ -109,6 +113,7 @@ class UpgradeTest(unittest.TestCase):
                 for svc in tail[tail.index("worker1"):] if "worker1" in tail else [tail[-1]]:
                     self.service_refs[svc]=vals[KEY[SERVICES[svc]]]; self.service_dirs[svc]=self.root
                     if self.missing==svc:self.missing=None
+                    self.states.pop(svc,None)
                 self.post_rebuild=True
                 return ""
         if args[0]=="bash": return ""
@@ -125,7 +130,8 @@ class UpgradeTest(unittest.TestCase):
             return json.dumps([{"Id":self.ids[service],"Image":self.post_bad.get(service,self.runtime_ids.get(service,self.image_id(ref))) if self.post_rebuild else self.runtime_ids.get(service,self.image_id(ref)),"Config":{"Image":ref,"Labels":{
                 "com.docker.compose.project":"fixture","com.docker.compose.service":service,
                 "com.docker.compose.project.config_files":",".join(files),"com.docker.compose.config-hash":"a"*64}},
-                "State":{"Status":"running","Health":{"Status":self.post_health.get(service,"healthy" if self.healthy else "unhealthy") if self.post_rebuild else ("healthy" if self.healthy else "unhealthy")}}}])
+                "Mounts":[{"Destination":"/data","Type":"volume","Name":self.control_volume}] if service=="valkey" else [],
+                "State":self.states.get(service,{"Status":"running","Health":{"Status":self.post_health.get(service,"healthy" if self.healthy else "unhealthy") if self.post_rebuild else ("healthy" if self.healthy else "unhealthy")}})}])
         if "pull" in args:
             self.ready.add(self.role(args[-1]))
             return ""
@@ -506,6 +512,60 @@ class UpgradeTest(unittest.TestCase):
         self.assertIn("升级完成",out)
         ups=[a[-1] for a,_ in self.calls if "up" in a]
         self.assertEqual(ups,["app"])
+
+    def interrupted_dual(self):
+        values = dict(self.values)
+        values.pop("YLREADER_V2_VALKEY_CACHE_IP")
+        self.write(self.cfg,values)
+        (self.old/"compose.yaml").write_text("# legacy single-valkey v2.0.3 compose\n")
+        self.initial=self.cfg.read_bytes()
+        self.missing="valkey-cache"
+        self.fail_app=True
+        with self.assertRaisesRegex(u.SetupError,"synthetic app failure"):
+            self.execute()
+        self.fail_app=False
+        self.initial=self.cfg.read_bytes()
+        self.calls.clear()
+
+    def test_resume_dual_created_control_and_exited_cache(self):
+        self.interrupted_dual()
+        self.states={"valkey":{"Status":"created"},"valkey-cache":{"Status":"exited"}}
+        self.assertIn("升级完成",self.execute())
+        ups=[a for a,_ in self.calls if "up" in a]
+        self.assertEqual([a[-1] for a in ups],["valkey","valkey-cache","app"])
+        for a in ups[:2]:
+            self.assertIn("--no-recreate",a)
+            self.assertIn("--wait",a)
+        self.assertFalse((self.cfgdir/".upgrade-state.json").exists())
+
+    def test_resume_dual_missing_control_and_starting_cache(self):
+        self.interrupted_dual()
+        self.missing="valkey"
+        self.states={"valkey-cache":{"Status":"running","Health":{"Status":"starting"}}}
+        self.assertIn("升级完成",self.execute())
+        self.assertEqual([a[-1] for a,_ in self.calls if "up" in a],["valkey","valkey-cache","app"])
+
+    def test_resume_dual_refuses_wrong_volume_and_unhealthy_cache(self):
+        self.interrupted_dual()
+        self.control_volume="other_cache"
+        with self.assertRaisesRegex(u.SetupError,"数据卷"):
+            self.execute()
+        self.control_volume="fixture_cache"
+        self.states={"valkey-cache":{"Status":"running","Health":{"Status":"unhealthy"}}}
+        with self.assertRaisesRegex(u.SetupError,"健康"):
+            self.execute()
+        self.assertFalse(any("up" in a for a,_ in self.calls))
+        self.assertTrue((self.cfgdir/".upgrade-state.json").exists())
+
+    def test_completed_dual_rechecks_retained_pg_and_workers(self):
+        self.interrupted_dual()
+        self.assertIn("升级完成",self.execute())
+        self.calls.clear()
+        self.assertIn("无需重复升级",self.execute())
+        self.assertFalse(any("up" in a for a,_ in self.calls))
+        (self.old/"compose.yaml").write_text("# drift\n")
+        with self.assertRaisesRegex(u.SetupError,"Compose 链"):
+            self.execute()
 
     def test_rollback_refuses_non_image_change(self):
         old=self.prepare_rollback()

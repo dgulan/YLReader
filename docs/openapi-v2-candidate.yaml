@@ -1005,8 +1005,15 @@ paths:
       tags: [reader]
       operationId: deleteChapterOverride
       summary: 重置单章覆盖并恢复激活书源
-      description: 幂等删除覆盖记录，恢复激活书源。服务端不逐键删除旧正文，按来源和目标 URL 校验命中并按 TTL 过期。
+      description: 幂等删除。若记录仍存在且版本与请求头不符，返回 409 chapter_identity_mismatch。旧客户端可省略版本。
+      parameters:
+        - name: X-YLReader-Override-Revision
+          in: header
+          description: 从所见章节原样回传的覆盖版本，防止重排或其他设备更新后误删。
+          schema: { type: string, minLength: 1, maxLength: 128 }
       responses:
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '204':
           description: 已重置
         '404':
@@ -2288,6 +2295,7 @@ components:
         override_source_version: { type: integer, format: int64, description: 覆盖书源的配置版本 }
         override_source_name: { type: string, nullable: true }
         override_url: { type: string, format: uri, nullable: true }
+        override_revision: { type: string, description: 覆盖记录和所在章节的联合版本，用于条件删除。 }
         override_status:
           description: 仅 active 时 is_overridden 为真。stale 保留记录供清除，正文使用激活书源。
           type: string

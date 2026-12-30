@@ -179,7 +179,10 @@ func (s *ContentService) get(ctx context.Context, userID, bookID uuid.UUID, chap
 	if err != nil {
 		return nil, err
 	}
-	chapter.DisplayTitle = displayTitle(chapter.Title, titles)
+	chapter.DisplayTitle, err = displayTitle(ctx, chapter.Title, titles)
+	if err != nil {
+		return nil, err
+	}
 	sourceHeaders := contentSourceHeaders(src, targetURL)
 	fingerprint := contentRulesFingerprint(src.Rules, userRules, parseSourceHeaders(src.Header))
 	if !refresh {
@@ -326,7 +329,10 @@ func (s *ContentService) getLocalContent(
 	if err != nil {
 		return nil, fmt.Errorf("load local chapter rules: %w", err)
 	}
-	chapter.DisplayTitle = displayTitle(chapter.Title, titles)
+	chapter.DisplayTitle, err = displayTitle(ctx, chapter.Title, titles)
+	if err != nil {
+		return nil, err
+	}
 	content, appliedIDs, err := applyRuleListContext(ctx, rules, string(raw))
 	if err != nil {
 		return nil, err
@@ -763,7 +769,7 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 
 const (
 	maxReplacedContentBytes = 32 << 20
-	maxActiveReplaceRules   = 256
+	maxActiveReplaceRules   = repository.MaxReadingRules
 )
 
 func applyRuleList(rules []*repository.ReplaceRule, content string) (string, []uuid.UUID) {

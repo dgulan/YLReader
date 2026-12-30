@@ -331,7 +331,7 @@ async function overrideUpdated(targetIndex: number) {
   const rawToc=toRaw(toc.value)
   const updated={...rawToc, items:rawToc.items.map(row=>row.chapter_index===targetIndex && !row.is_volume ? {
     ...row, is_overridden:result.is_overridden, override_source_id:result.is_overridden ? (chapter.override_source_id ?? result.source_id) : undefined,
-    override_url:chapter.override_url, override_status:chapter.override_status,
+    override_url:chapter.override_url, override_status:chapter.override_status, override_revision:chapter.override_revision,
     override_source_version:chapter.override_source_version,
     override_source_name:chapter.override_source_name ?? (result.is_overridden && result.source_id === row.override_source_id ? row.override_source_name : undefined),
   } : row)}
@@ -1125,14 +1125,28 @@ async function boot(refresh = false) {
     check()
     if (!restored.dirty && !offline.value && current.char_offset === 0 && current.chapter_ratio > 0) {
       try {
-      const adjusted = await boundDeadline(signal, deadline, request => api.progress(requestedBook, request))
-      check()
-      if (adjusted.version !== confirmedBase.version) {
-        const adjustedChapter = restoreReadableIndex(adjusted.chapter_index, bootstrap.book.total_chapters)
-        if (adjustedChapter === undefined) return askForChapter(adjusted, false)
-        if (!await openChapter(adjustedChapter, adjustedChapter === adjusted.chapter_index ? adjusted.char_offset : 0)) return
-        confirmedBase = adjusted
-      }
+        const adjusted = await boundDeadline(signal, deadline, request => api.progress(requestedBook, request))
+        check()
+        if (adjusted.version !== confirmedBase.version) {
+          const adjustedChapter = restoreReadableIndex(adjusted.chapter_index, bootstrap.book.total_chapters)
+          if (adjustedChapter === undefined) return askForChapter(adjusted, false)
+          const adjustedOffset = adjustedChapter === adjusted.chapter_index ? adjusted.char_offset : 0
+          if (!await openChapter(adjustedChapter, adjustedOffset)) {
+            check()
+            if (failedChapter || chapterIdentityUnverified.value) {
+              // Preserve the newer optimistic-lock basis. Never checkpoint the
+              // first chapter's body against the adjusted chapter's position.
+              if (failedChapter) {
+                content.value = undefined
+                index.value = adjustedChapter
+                offset.value = adjustedOffset
+              }
+              baseProgress.value = adjusted
+            }
+            return
+          }
+          confirmedBase = adjusted
+        }
       } catch (e) { check(); saveError.value = '暂时无法核对精确阅读位置，已保留已加载正文。' + errorText(e) }
     }
     check()
@@ -1573,7 +1587,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
     </footer>
     <SourceSwitcher ref="switcher" :book-id="bookId" :active-source="book?.active_source_id" :active-book-url="book?.active_book_url" :book-name="book?.name" :book-author="book?.author" :active-latest-chapter="book?.latest_chapter_title" :active-total-chapters="book?.total_chapters" @switched="switched" />
     <BookmarksPanel ref="bookmarks" :book-id="bookId" :total="book?.total_chapters ?? 0" :readable-indices="readableChapterIndices" :directory-complete="directoryComplete" @navigate="visitBookmark" />
-    <ChapterOverrideDialog ref="overrideDialog" :book-id="bookId" :chapter-index="index" :chapter-title="title" :is-overridden="Boolean(content?.is_overridden)" :stale="staleOverride" :active-source-id="book?.active_source_id ?? toc?.source_id" :active-chapter-url="chapterForProgress(index)?.url" @updated="overrideUpdated" />
+    <ChapterOverrideDialog ref="overrideDialog" :book-id="bookId" :chapter-index="index" :chapter-title="title" :is-overridden="Boolean(content?.is_overridden)" :stale="staleOverride" :override-revision="content?.chapter.override_revision ?? chapterForProgress(index)?.override_revision" :active-source-id="book?.active_source_id ?? toc?.source_id" :active-chapter-url="chapterForProgress(index)?.url" @updated="overrideUpdated" />
     <dialog id="reader-directory" ref="drawer" class="toc-dialog" aria-labelledby="toc-title" @close="onDirectoryClose">
       <div class="toc-heading"><h2 id="toc-title">章节目录</h2><button type="button" autofocus @click="drawer?.close()">关闭</button></div>
       <div class="toc-search-row">

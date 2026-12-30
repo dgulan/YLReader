@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""同代固定摘要升级：仅替换 App/Worker，绝不执行迁移或删除数据。"""
+"""同代固定摘要升级。单转双时重建控制容器，保留原卷，不执行迁移。"""
 import datetime
 import fcntl
 import ipaddress
@@ -28,6 +28,28 @@ ROLES = {"app":"app", "worker1":"worker", "worker2":"worker", "pg":"pg", "valkey
          "valkey-cache":"valkey", "migrate":"app", "permissions":"pg"}
 VOLUMES = {"pg","cache","storage","cover_cache","ipc1","ipc2"}
 SCHEMA = r"schema-v2 check: ok \(instance [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)\n?"
+
+
+# Frozen base-file digests from the v2.0.0–v2.0.3 payload manifests.
+# PG and unchanged workers may still refer to this chain after the journal is gone.
+LEGACY_BASE = {
+    "compose.yaml": "0afc72195797ecec8f46af0c63223bdfa0b36226be1da03b84a838c6c9e7d9ac",
+    "compose.compat.yaml": "2f2f4c7c0b8973285106724f4c260fc8c49425722f257ccc277b7c34d25bf158",
+}
+
+
+def installed_chain_matches(parent, installed, files, allow_legacy):
+    if not parent.is_absolute() or installed != [parent / name for name in files]:
+        return False
+    for path in installed + [parent / "bootstrap-postgres.sh"]:
+        if not path.is_file() or path.is_symlink():
+            return False
+        data = path.read_bytes()
+        if data == (ROOT / path.name).read_bytes():
+            continue
+        if not allow_legacy or preflight.h(data) != LEGACY_BASE.get(path.name):
+            return False
+    return True
 
 
 def require(ok, message):
@@ -434,12 +456,16 @@ def upgrade_locked(a,cfg):
             alternate=read_config(ROOT,transition_tmp,allow_legacy_valkey_cache=True)[0]
             if "YLREADER_V2_VALKEY_CACHE_IP" not in alternate:
                 legacy_valkey=True
+        # Only a verified single-to-dual journal with the target already on disk
+        # can authorize repair of a stopped/missing control container.
+        resume_dual = bool(legacy_valkey and saved_backup and raw == target_raw and not a.rollback)
         def observed(final=False):
             active={}
             ps_cmd=c if final else nc
             for service in ("pg","valkey","valkey-cache","worker1","worker2","app"):
                 sid=command(ps_cmd+["ps","--all","--quiet",service]).strip()
                 if not final and not sid and (
+                        (service=="valkey" and resume_dual) or
                         (service=="valkey-cache" and (legacy_valkey or has_transition)) or
                         ((a.rollback or has_transition) and service in ("app","worker1","worker2"))):
                     active[service]=(None,None,{},None)
@@ -452,16 +478,10 @@ def upgrade_locked(a,cfg):
                         labels.get("com.docker.compose.service")==service,"容器项目或服务不匹配")
                 installed=[Path(p) for p in labels["com.docker.compose.project.config_files"].split(",")]
                 parent=installed[0].parent
-                if not legacy_valkey or (final and service in ("app","valkey","valkey-cache")):
-                    require(installed==[parent/f for f in files] and parent.is_absolute() and
-                            all(p.is_file() and not p.is_symlink() and p.read_bytes()==(ROOT/p.name).read_bytes()
-                                for p in installed+[parent/"bootstrap-postgres.sh"]),
-                            "现有 Compose 链或内容变化；请使用独立备份恢复流程")
-                else:
-                    require(installed==[parent/f for f in files] and parent.is_absolute() and
-                            all(p.is_file() and not p.is_symlink() for p in installed+[parent/"bootstrap-postgres.sh"]) and
-                            (parent/"bootstrap-postgres.sh").read_bytes()==(ROOT/"bootstrap-postgres.sh").read_bytes(),
-                            "现有 Compose 链或初始化脚本不可用；请使用独立备份恢复流程")
+                allow_legacy = service in ("pg","worker1","worker2") or (
+                    legacy_valkey and not final and service in ("app","valkey"))
+                require(installed_chain_matches(parent,installed,files,allow_legacy),
+                        "现有 Compose 链或内容变化；请使用独立备份恢复流程")
                 role=ROLES[service]; ref=row["Config"]["Image"]
                 require((ref==new[KEYS[role]]) if final else (ref==old[KEYS[role]] or (a.rollback and ref==new[KEYS[role]]) or
                         (alternate is not None and ref==alternate[KEYS[role]])),
@@ -473,12 +493,27 @@ def upgrade_locked(a,cfg):
                 require(re.fullmatch(service+r" [a-f0-9]{64}",expected) and
                         expected==service+" "+labels.get("com.docker.compose.config-hash",""),"现有容器配置已漂移")
                 if service in ("pg","valkey","valkey-cache"):
-                    require(row["State"]["Status"]=="running" and row["State"]["Health"]["Status"]=="healthy",
+                    status = row["State"].get("Status")
+                    health = (row["State"].get("Health") or {}).get("Status")
+                    recoverable = (not final and resume_dual and service != "pg" and
+                                   (status in ("created","exited") or
+                                    (status == "running" and health == "starting")))
+                    require((status == "running" and health == "healthy") or recoverable,
                             "PG/Valkey 必须运行且健康")
+                    if resume_dual and service == "valkey":
+                        mounts = [m for m in row.get("Mounts",[]) if m.get("Destination")=="/data"]
+                        require(len(mounts)==1 and mounts[0].get("Type")=="volume" and
+                                mounts[0].get("Name")==model["volumes"]["cache"]["name"],
+                                "原 Valkey 数据卷身份不匹配，拒绝续跑")
                 active[service]=(ref,parent,row["State"],row.get("Image"))
             return active
         active=observed()
-        valkey_cache_needed=active["valkey-cache"][0] is None or active["valkey-cache"][2].get("Status")!="running"
+        def needs_start(service):
+            status = active[service][2]
+            return status.get("Status")!="running" or (status.get("Health") or {}).get("Status")!="healthy"
+        replace_control = legacy_valkey and active["valkey"][1] not in (None, ROOT)
+        control_needed = replace_control or needs_start("valkey")
+        valkey_cache_needed = needs_start("valkey-cache")
         worker_changed=any(active[w][0]!=new[KEYS["worker"]] or
                            active[w][2].get("Status")!="running" for w in ("worker1","worker2"))
         # Validate exact target references and retain the Engine identity associated
@@ -522,7 +557,7 @@ def upgrade_locked(a,cfg):
         missing=set(REPOS)-set(ready)
         require(missing <= {r for r in ("app","worker") if a.rollback or old[KEYS[r]]!=new[KEYS[r]]},
                 "固定数据镜像或未更换镜像缺失/身份不符；拒绝升级")
-        if not a.rollback and raw==desired and active["app"][0]==new[KEYS["app"]] and active["app"][1]==ROOT and not worker_changed and not valkey_cache_needed and all(
+        if not a.rollback and raw==desired and active["app"][0]==new[KEYS["app"]] and active["app"][1]==ROOT and not worker_changed and not control_needed and not valkey_cache_needed and all(
                 active[s][2]["Status"]=="running" for s in active) and active["app"][2].get("Health",{}).get("Status")=="healthy":
             completed(active,ready)
             if has_transition:
@@ -557,7 +592,9 @@ def upgrade_locked(a,cfg):
             else:
                 write_transition(state,a.project_name,None,raw,desired,new,phase="rebuild")
                 has_transition=True
-        if a.rollback or saved_backup is not None:
+        if legacy_valkey:
+            print("保留备份："+str(backup)+"。单转双不支持直接回退，请保留原卷并用相同参数续跑。",flush=True)
+        elif a.rollback or saved_backup is not None:
             rollback=shlex.join(["python3","-B",str(ROOT/"upgrade.py"),"--rollback",str(backup),
                                   "--project-name",a.project_name,"--config-dir",str(cfg.parent)])
             print("保留备份："+str(backup)+"\n回退："+rollback,flush=True)
@@ -567,10 +604,19 @@ def upgrade_locked(a,cfg):
             os.fsync(f.fileno())
         os.replace(tmp,cfg)
         sync_directory(cfg.parent)
-        if legacy_valkey and active["valkey"][1]!=ROOT:
-            command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","--wait","--wait-timeout","90","valkey"])
+        if control_needed:
+            # Confirmation and image checks may have taken minutes. Recheck the
+            # original named volume before letting Compose attach it.
+            name = model["volumes"]["cache"]["name"]
+            volumes = json.loads(command(DOCKER+["volume","inspect",name]))
+            require(len(volumes)==1 and volumes[0].get("Name")==name and
+                    volumes[0]["Labels"].get("com.docker.compose.project")==a.project_name and
+                    volumes[0]["Labels"].get("com.docker.compose.volume")=="cache",
+                    "原控制面卷缺失或身份变化，拒绝自动创建")
+            action = "--force-recreate" if replace_control else "--no-recreate"
+            command(c+["up","-d","--no-deps",action,"--no-build","--pull","never","--wait","--wait-timeout","90","valkey"])
         if valkey_cache_needed:
-            command(c+["up","-d","--no-deps","--no-build","--pull","never","--wait","--wait-timeout","90","valkey-cache"])
+            command(c+["up","-d","--no-deps","--no-recreate","--no-build","--pull","never","--wait","--wait-timeout","90","valkey-cache"])
         if worker_changed:
             command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","worker1","worker2"])
         command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","--wait","--wait-timeout","90","app"])

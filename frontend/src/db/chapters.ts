@@ -246,6 +246,7 @@ export function contentRulesVersion(rules: readonly Model<'ReplaceRule'>[]): str
   const active = rules
     .filter(rule => rule.is_enabled && (rule.scope === 'content' || rule.scope === 'all'))
     .sort((a, b) => a.order_index - b.order_index || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .slice(0, 256) // Same ordered content prefix as repository.MaxReadingRules
   if (!active.length) return 'r1:empty'
   const canonical = JSON.stringify(active.map(r => [r.id, r.order_index, r.pattern, r.replacement]))
   // Retire bodies rendered with the old numeric capture semantics on reconnect.

@@ -44,7 +44,15 @@ func (s *Server) DeleteChapterOverride(w http.ResponseWriter, r *http.Request, b
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
-	if err := s.Overrides.Delete(r.Context(), uid, bookId, int32(chapterIndex)); err != nil {
+	var revision string
+	if values := r.Header.Values("X-YLReader-Override-Revision"); len(values) > 0 {
+		if len(values) != 1 || strings.TrimSpace(values[0]) == "" || len(values[0]) > 128 || strings.Contains(values[0], ",") {
+			writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
+			return
+		}
+		revision = values[0]
+	}
+	if err := s.Overrides.DeleteWithRevision(r.Context(), uid, bookId, int32(chapterIndex), revision); err != nil {
 		writeError(w, r, err)
 		return
 	}
