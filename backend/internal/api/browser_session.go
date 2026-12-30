@@ -246,7 +246,7 @@ func (b *BrowserAuth) Handler(next http.Handler) http.Handler {
 				return
 			}
 			if err == nil {
-				err = b.sessions.Revoke(r.Context(), principal, principal.DeviceSessionID)
+				err = b.sessions.RevokeSelf(r.Context(), principal)
 			}
 			if err != nil {
 				b.rejectAuth(w, r, err)

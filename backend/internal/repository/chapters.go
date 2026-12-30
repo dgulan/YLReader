@@ -155,6 +155,33 @@ func (r *ChapterRepository) GetByIndex(ctx context.Context, q Querier, userID, b
 		userID, bookID, sourceID, chapterIndex))
 }
 
+// GetByIndices 批量按 chapter_index 加载可读章节，避免换源重定位等场景对同源目录逐条 N+1 查询。
+func (r *ChapterRepository) GetByIndices(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, indices []int32) (map[int32]*Chapter, error) {
+	out := make(map[int32]*Chapter, len(indices))
+	if len(indices) == 0 {
+		return out, nil
+	}
+	rows, err := q.Query(ctx, `SELECT `+chapterColumns+`
+		FROM chapters c
+		JOIN books b ON b.id = c.book_id AND b.user_id = $1
+		WHERE c.book_id = $2 AND c.source_id = $3 AND c.chapter_index = ANY($4::int4[])`,
+		userID, bookID, sourceID, indices)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		ch, err := scanChapter(rows)
+		if err != nil {
+			return nil, err
+		}
+		if ch.ChapterIndex != nil {
+			out[*ch.ChapterIndex] = ch
+		}
+	}
+	return out, rows.Err()
+}
+
 // CountReadable 返回某用户某源下可读章节数。
 func (r *ChapterRepository) CountReadable(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID) (int, error) {
 	var n int
