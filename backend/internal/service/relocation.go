@@ -27,11 +27,54 @@ func relocationOffset(ratio float64, count int) int32 {
 	}
 	return int32(math.Floor(math.Max(0, math.Min(1, ratio)) * float64(count)))
 }
-func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID, p *repository.ReadingProgress) (*repository.Chapter, string, float64, int, error) {
-	chapters := repository.NewChapterRepository()
-	total, err := chapters.CountReadable(ctx, tx, uid, book.ID, source)
+type relocationMemo struct {
+	targetTotal   *int
+	oldTotal      *int
+	oldPreloaded  bool
+	oldChapters   map[int32]*repository.Chapter
+	targetByIndex map[int32]*repository.Chapter
+}
+
+func newRelocationMemo() *relocationMemo {
+	return &relocationMemo{
+		oldChapters:   make(map[int32]*repository.Chapter),
+		targetByIndex: make(map[int32]*repository.Chapter),
+	}
+}
+
+func (m *relocationMemo) preloadOld(ctx context.Context, tx pgx.Tx, chapters *repository.ChapterRepository, uid, bookID, sourceID uuid.UUID, indices []int32) error {
+	if m == nil || len(indices) == 0 {
+		return nil
+	}
+	loaded, err := chapters.GetByIndices(ctx, tx, uid, bookID, sourceID, indices)
 	if err != nil {
-		return nil, "", 0, 0, err
+		return err
+	}
+	for _, idx := range indices {
+		m.oldChapters[idx] = loaded[idx] // nil caches ErrNotFound
+	}
+	m.oldPreloaded = true
+	return nil
+}
+
+func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID, p *repository.ReadingProgress) (*repository.Chapter, string, float64, int, error) {
+	return relocateChapterWithMemo(ctx, tx, uid, book, source, p, nil)
+}
+
+func relocateChapterWithMemo(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *repository.Book, source uuid.UUID, p *repository.ReadingProgress, memo *relocationMemo) (*repository.Chapter, string, float64, int, error) {
+	chapters := repository.NewChapterRepository()
+	var total int
+	if memo != nil && memo.targetTotal != nil {
+		total = *memo.targetTotal
+	} else {
+		var err error
+		total, err = chapters.CountReadable(ctx, tx, uid, book.ID, source)
+		if err != nil {
+			return nil, "", 0, 0, err
+		}
+		if memo != nil {
+			memo.targetTotal = &total
+		}
 	}
 	if total == 0 {
 		return nil, "", 0, 0, ErrRelocationFailed
@@ -39,16 +82,43 @@ func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *reposi
 	oldTotal := int(book.TotalChapters)
 	key, title := p.NormalizedTitle, p.ChapterTitle
 	var old *repository.Chapter
+	var err error
 	if book.ActiveSourceID != nil {
-		n, e := chapters.CountReadable(ctx, tx, uid, book.ID, *book.ActiveSourceID)
-		if e != nil {
-			return nil, "", 0, 0, e
+		var n int
+		if memo != nil && memo.oldTotal != nil {
+			n = *memo.oldTotal
+		} else {
+			var e error
+			n, e = chapters.CountReadable(ctx, tx, uid, book.ID, *book.ActiveSourceID)
+			if e != nil {
+				return nil, "", 0, 0, e
+			}
+			if memo != nil {
+				memo.oldTotal = &n
+			}
 		}
 		if n > 0 {
 			oldTotal = n
 		}
 		if key == "" || (strings.HasPrefix(key, "n:") && strings.TrimSpace(title) == "") {
-			old, e = chapters.GetByIndex(ctx, tx, uid, book.ID, *book.ActiveSourceID, p.ChapterIndex)
+			var e error
+			if memo != nil {
+				if cached, ok := memo.oldChapters[p.ChapterIndex]; ok {
+					old = cached
+					if old == nil {
+						e = repository.ErrNotFound
+					}
+				} else {
+					old, e = chapters.GetByIndex(ctx, tx, uid, book.ID, *book.ActiveSourceID, p.ChapterIndex)
+					if e == nil {
+						memo.oldChapters[p.ChapterIndex] = old
+					} else if errors.Is(e, repository.ErrNotFound) {
+						memo.oldChapters[p.ChapterIndex] = nil
+					}
+				}
+			} else {
+				old, e = chapters.GetByIndex(ctx, tx, uid, book.ID, *book.ActiveSourceID, p.ChapterIndex)
+			}
 			if e == nil {
 				if key == "" {
 					// 补取目录键前，独立核对两个原始标题的章节号。
@@ -122,7 +192,24 @@ func relocateChapter(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book *reposi
 			}
 		}
 	}
-	ch, err := chapters.GetByIndex(ctx, tx, uid, book.ID, source, idx)
+	var ch *repository.Chapter
+	if memo != nil {
+		if cached, ok := memo.targetByIndex[idx]; ok {
+			ch = cached
+			if ch == nil {
+				err = repository.ErrNotFound
+			}
+		} else {
+			ch, err = chapters.GetByIndex(ctx, tx, uid, book.ID, source, idx)
+			if err == nil {
+				memo.targetByIndex[idx] = ch
+			} else if errors.Is(err, repository.ErrNotFound) {
+				memo.targetByIndex[idx] = nil
+			}
+		}
+	} else {
+		ch, err = chapters.GetByIndex(ctx, tx, uid, book.ID, source, idx)
+	}
 	if errors.Is(err, repository.ErrNotFound) {
 		err = ErrRelocationFailed
 	}

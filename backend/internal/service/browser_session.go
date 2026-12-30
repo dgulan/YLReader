@@ -228,6 +228,46 @@ func (a *BrowserSessions) Revoke(ctx context.Context, p BrowserPrincipal, id uui
 	return tx.Commit(ctx)
 }
 
+// RevokeSelf idempotently revokes the caller's own authenticated session so
+// concurrent logout requests for the same session both settle cleanly with 204
+// without weakening lockActor for other endpoints.
+func (a *BrowserSessions) RevokeSelf(ctx context.Context, p BrowserPrincipal) error {
+	if p.UserID == uuid.Nil || p.DeviceSessionID == uuid.Nil {
+		return ErrUnauthorized
+	}
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackBrowser(ctx, tx)
+	var disabled bool
+	err = tx.QueryRow(ctx, "SELECT is_disabled FROM public.users WHERE id=$1 FOR UPDATE", p.UserID).Scan(&disabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnauthorized
+	}
+	if err != nil {
+		return err
+	}
+	if disabled {
+		return ErrUnauthorized
+	}
+	var alreadyInactive bool
+	err = tx.QueryRow(ctx, "SELECT (revoked_at IS NOT NULL OR expires_at<=statement_timestamp()) FROM public.browser_sessions WHERE id=$1 AND user_id=$2 FOR UPDATE", p.DeviceSessionID, p.UserID).Scan(&alreadyInactive)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUnauthorized
+	}
+	if err != nil {
+		return err
+	}
+	if alreadyInactive {
+		return nil
+	}
+	if _, err = tx.Exec(ctx, "UPDATE public.browser_sessions SET revoked_at=statement_timestamp() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL", p.DeviceSessionID, p.UserID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (a *BrowserSessions) RevokeAll(ctx context.Context, p BrowserPrincipal) error {
 	if p.UserID == uuid.Nil || p.DeviceSessionID == uuid.Nil {
 		return ErrUnauthorized
