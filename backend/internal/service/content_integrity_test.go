@@ -75,14 +75,14 @@ func TestLocalRulesFailureNeverReturnsUnprocessedContent(t *testing.T) {
 
 func TestDisplayTitleKeepsLogicalFallbackAndBounds(t *testing.T) {
 	ordered := []titleRule{{regexp.MustCompile(`^第([0-9]+)章`), `卷${1}`}, {regexp.MustCompile("卷"), "节"}}
-	if title := displayTitle("第10章 山", ordered); title == nil || *title != "节10 山" {
+	if title, err := displayTitle(t.Context(), "第10章 山", ordered); err != nil || title == nil || *title != "节10 山" {
 		t.Fatalf("ordered capture replacement: %v", title)
 	}
 	for _, fn := range []titleRule{
 		{regexp.MustCompile(".+"), " "},
 		{regexp.MustCompile("山"), strings.Repeat("山", 300)},
 	} {
-		if displayTitle(strings.Repeat("山", 8), []titleRule{fn}) != nil {
+		if title, err := displayTitle(t.Context(), strings.Repeat("山", 8), []titleRule{fn}); err != nil || title != nil {
 			t.Fatal("empty/oversized projection replaced the original")
 		}
 	}

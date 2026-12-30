@@ -162,8 +162,7 @@ type titleRule struct {
 }
 
 func readingRules(ctx context.Context, q repository.Querier, userID uuid.UUID) ([]*repository.ReplaceRule, []titleRule, error) {
-	enabled := true
-	rules, err := repository.NewReplaceRuleRepository().List(ctx, q, userID, &enabled)
+	rules, err := repository.NewReplaceRuleRepository().ListForReading(ctx, q, userID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -171,13 +170,18 @@ func readingRules(ctx context.Context, q repository.Querier, userID uuid.UUID) (
 	// fingerprint when no body rule applies, including after an override trial.
 	body := make([]*repository.ReplaceRule, 0, len(rules))
 	var titles []titleRule
+	remaining := repository.MaxReadingRules
 	for _, rule := range rules {
-		if rule.Scope == "content" || rule.Scope == "all" {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		if len(body) < repository.MaxReadingRules && (rule.Scope == "content" || rule.Scope == "all") {
 			body = append(body, rule)
 		}
-		if rule.Scope != "title" && rule.Scope != "all" {
+		if remaining == 0 || (rule.Scope != "title" && rule.Scope != "all") {
 			continue
 		}
+		remaining--
 		if rule.Pattern == "" || len(rule.Pattern) > maxReplacePatternBytes || len(rule.Replacement) > maxReplaceReplacementBytes {
 			continue
 		}
@@ -192,19 +196,22 @@ func readingRules(ctx context.Context, q repository.Querier, userID uuid.UUID) (
 const maxDisplayTitleBytes = 4096
 
 // Display only. Never rewrite stored titles, relocation keys or chapter URLs.
-func displayTitle(raw string, rules []titleRule) *string {
+func displayTitle(ctx context.Context, raw string, rules []titleRule) (*string, error) {
 	if len(rules) == 0 || len(raw) > maxDisplayTitleBytes {
-		return nil
+		return nil, ctx.Err()
 	}
 	title := raw
-	for _, rule := range rules {
+	for _, rule := range rules[:min(len(rules), repository.MaxReadingRules)] {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		next, matched, capped := replaceBounded(rule.pattern, title, rule.replacement, maxDisplayTitleBytes)
 		if matched && !capped {
 			title = next
 		}
 	}
 	if title == raw || strings.TrimSpace(title) == "" {
-		return nil
+		return nil, ctx.Err()
 	}
-	return &title
+	return &title, nil
 }

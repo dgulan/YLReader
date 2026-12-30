@@ -30,6 +30,10 @@ type ReplaceRuleRepository struct{}
 // NewReplaceRuleRepository 构造 ReplaceRuleRepository。
 func NewReplaceRuleRepository() *ReplaceRuleRepository { return &ReplaceRuleRepository{} }
 
+// MaxReadingRules applies independently to each projection. An "all" rule
+// participates in both ordered lists, without consuming two slots in either.
+const MaxReadingRules = 256
+
 const replaceRuleColumns = `id, user_id, name, group_name, pattern, replacement, scope, is_enabled, order_index, created_at, updated_at`
 
 // ListEnabledForContent 读取当前用户启用且作用于正文（content/all）的规则，
@@ -39,7 +43,7 @@ func (r *ReplaceRuleRepository) ListEnabledForContent(ctx context.Context, q Que
 		SELECT id, name, group_name, pattern, replacement, scope, is_enabled, order_index
 		FROM replace_rules
 		WHERE user_id = $1 AND scope IN ('content', 'all') AND is_enabled = true
-		ORDER BY order_index ASC, id ASC`, userID)
+		ORDER BY order_index ASC, id ASC LIMIT $2`, userID, MaxReadingRules)
 	if err != nil {
 		return nil, err
 	}
@@ -81,12 +85,30 @@ func (r *ReplaceRuleRepository) Create(ctx context.Context, q Querier, rule *Rep
 
 // List 返回用户规则；enabled 为 nil 表示不过滤。
 func (r *ReplaceRuleRepository) List(ctx context.Context, q Querier, userID uuid.UUID, enabled *bool) ([]*ReplaceRule, error) {
-	rows, err := q.Query(ctx,
+	return listRules(ctx, q,
 		`SELECT `+replaceRuleColumns+`
 		   FROM replace_rules
 		  WHERE user_id = $1 AND ($2::boolean IS NULL OR is_enabled = $2)
 		  ORDER BY order_index ASC, id ASC`,
 		userID, enabled)
+}
+
+// ListForReading takes both prefixes from one snapshot. UNION removes
+// duplicates; each projection must still stop at its own prefix in Go.
+func (r *ReplaceRuleRepository) ListForReading(ctx context.Context, q Querier, userID uuid.UUID) ([]*ReplaceRule, error) {
+	return listRules(ctx, q, `
+  (SELECT `+replaceRuleColumns+` FROM replace_rules
+    WHERE user_id=$1 AND is_enabled AND scope IN ('content','all')
+    ORDER BY order_index ASC, id ASC LIMIT $2)
+  UNION
+  (SELECT `+replaceRuleColumns+` FROM replace_rules
+    WHERE user_id=$1 AND is_enabled AND scope IN ('title','all')
+    ORDER BY order_index ASC, id ASC LIMIT $2)
+  ORDER BY order_index ASC, id ASC`, userID, MaxReadingRules)
+}
+
+func listRules(ctx context.Context, q Querier, sql string, args ...any) ([]*ReplaceRule, error) {
+	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
 	}
