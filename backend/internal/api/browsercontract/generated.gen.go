@@ -1090,6 +1090,9 @@ type RateLimited = ErrorResponse
 // ServerError defines model for ServerError.
 type ServerError = ErrorResponse
 
+// SessionAccountChanged defines model for SessionAccountChanged.
+type SessionAccountChanged = ErrorResponse
+
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = ErrorResponse
 

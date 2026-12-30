@@ -8,8 +8,8 @@
 
 准备 Linux/amd64、Python 3.9+、Bash、OpenSSL、iproute2（`ip`）和可信管理员 Docker 权限（`root` 或自行 `sudo -i`）：
 - **现代模式（Debian / PVE LXC Debian 推荐）**：Docker Engine ≥ 28.0（Daemon API ≥ 1.48）、Compose ≥ 2.33.1（关闭出网至少 Engine ≥ 25.0 / API ≥ 1.44、Compose ≥ 2.20.2），自动启用 `gw_priority` 与 `healthcheck.start_interval`。
-- **兼容模式（群晖 DSM 7.2/7.4+ 等环境自动启用）**：Docker Engine ≥ 24.0.2（Daemon API ≥ 1.43）、Compose ≥ 2.20.0（兼容 `v2.20.1-6047-g6817716` 等发行版后缀），自动探测 `/usr/local/bin/docker`、`/sbin/ip`（无 `-j` 参数时自动文本解析）与 `/var/packages/ContainerManager/etc/dockerd.json`，使用 `compose.compat.yaml` 保持完整 PG/Valkey 私网与双无网络 Worker 隔离。
-- 低于 Engine 24.0.2（API 1.43）或 Compose 2.20.0 的旧环境仍会明确拒绝，不自动降级安全边界。
+- **兼容模式（群晖 DSM 7.2/7.4+ 等环境自动启用）**：Daemon API ≥ 1.43（对应 Docker Engine 24.0.x，实测基线为 Docker 24.0.2）、Compose ≥ 2.20.0（兼容 `v2.20.1-6047-g6817716` 等发行版后缀），自动探测 `/usr/local/bin/docker`、`/sbin/ip`（无 `-j` 参数时自动文本解析）与 `/var/packages/ContainerManager/etc/dockerd.json`，使用 `compose.compat.yaml` 保持完整 PG/Valkey 私网与双无网络 Worker 隔离。
+- 实际准入门槛以 Daemon API 与 Compose 能力为准：低于 Daemon API 1.43 或 Compose 2.20.0 的旧环境仍会明确拒绝，不自动降级安全边界。
 
 **PVE Debian LXC**：向导允许合格独立主网卡（例如非网桥从属 veth 的 `eth0`），拒绝宿主/网桥侧 veth 与 Docker 网段。
 

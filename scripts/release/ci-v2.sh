@@ -37,6 +37,56 @@ case "$1" in
     clean "$gen_ts" docs/openapi-v2-candidate.yaml -o "$scratch/schemaV2.d.ts"
     cmp "$scratch/v2.go" backend/internal/api/browsercontract/generated.gen.go
     cmp "$scratch/schemaV2.d.ts" frontend/src/api/schemaV2.d.ts
+    python3 - docs/openapi-v2-candidate.yaml <<'OPENAPI409'
+import re
+import sys
+
+exempt = {"POST /auth/login", "GET /auth/me", "GET /health", "GET /healthz", "GET /readyz"}
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+in_paths = False
+cur_path = ""
+cur_method = ""
+in_resp = False
+has_409 = False
+missing = []
+
+def flush():
+    if cur_path and cur_method:
+        key = f"{cur_method.upper()} {cur_path}"
+        if key not in exempt and not has_409:
+            missing.append(key)
+
+for line in lines:
+    if line == "paths:":
+        in_paths = True
+        continue
+    if in_paths and re.match(r"^[a-z]+:", line):
+        flush()
+        break
+    if not in_paths:
+        continue
+    pm = re.match(r"^  (/[^:]+):$", line)
+    if pm:
+        flush()
+        cur_path, cur_method, in_resp, has_409 = pm.group(1), "", False, False
+        continue
+    mm = re.match(r"^    (get|post|put|patch|delete):$", line)
+    if mm:
+        flush()
+        cur_method, in_resp, has_409 = mm.group(1), False, False
+        continue
+    if re.match(r"^      responses:$", line):
+        in_resp = True
+        continue
+    if in_resp and re.match(r"^      [a-z]", line):
+        in_resp = False
+        continue
+    if in_resp and re.match(r"^        ('?409'?|\"?409\"?|default):", line):
+        has_409 = True
+
+if missing:
+    sys.exit("Protected OpenAPI operations missing 409 session conflict response: " + ", ".join(missing))
+OPENAPI409
     printf 'v2 OpenAPI generated artifacts match byte for byte\n'
     ;;
   go)

@@ -1582,8 +1582,17 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description 唯一键/版本/状态冲突 */
+        /** @description 唯一键/版本/状态冲突或会话代际冲突（session_account_changed） */
         Conflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
+        /** @description 会话账号头或设备会话头缺失、重复或不匹配（session_account_changed） */
+        SessionAccountChanged: {
             headers: {
                 [name: string]: unknown;
             };
@@ -2265,6 +2274,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     createSource: {
@@ -2323,6 +2333,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            409: components["responses"]["SessionAccountChanged"];
             413: components["responses"]["PayloadTooLarge"];
             422: components["responses"]["UnprocessableEntity"];
         };
@@ -2382,6 +2393,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     getSource: {
@@ -2405,6 +2417,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     updateSource: {
@@ -2484,6 +2497,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
             422: components["responses"]["UnprocessableEntity"];
             504: components["responses"]["GatewayTimeout"];
         };
@@ -2516,6 +2530,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            409: components["responses"]["SessionAccountChanged"];
             429: components["responses"]["RateLimited"];
         };
     };
@@ -2545,6 +2560,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     addBook: {
@@ -2681,6 +2697,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     deleteBook: {
@@ -2702,6 +2719,7 @@ export interface operations {
                 content?: never;
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     updateBook: {
@@ -2762,6 +2780,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
             422: components["responses"]["UnprocessableEntity"];
             504: components["responses"]["GatewayTimeout"];
         };
@@ -2795,6 +2814,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
             422: components["responses"]["UnprocessableEntity"];
             502: components["responses"]["ServerError"];
             504: components["responses"]["GatewayTimeout"];
@@ -2821,6 +2841,7 @@ export interface operations {
                 content?: never;
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     getChapterContent: {
@@ -2852,6 +2873,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
             422: components["responses"]["UnprocessableEntity"];
             504: components["responses"]["GatewayTimeout"];
         };
@@ -2877,6 +2899,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     updateProgress: {
@@ -2970,6 +2993,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     addMapping: {
@@ -3043,6 +3067,7 @@ export interface operations {
                     "application/json": components["schemas"]["Bookmark"][];
                 };
             };
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     createBookmark: {
@@ -3092,6 +3117,7 @@ export interface operations {
                 content?: never;
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     listReplaceRules: {
@@ -3114,6 +3140,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReplaceRule"][];
                 };
             };
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     createReplaceRule: {
@@ -3139,6 +3166,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            409: components["responses"]["SessionAccountChanged"];
             422: components["responses"]["UnprocessableEntity"];
         };
     };
@@ -3168,6 +3196,7 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     deleteReplaceRule: {
@@ -3189,6 +3218,7 @@ export interface operations {
                 content?: never;
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     cacheBook: {
@@ -3244,6 +3274,7 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     cancelJob: {
@@ -3286,6 +3317,7 @@ export interface operations {
                     "application/json": components["schemas"]["Settings"];
                 };
             };
+            409: components["responses"]["SessionAccountChanged"];
         };
     };
     patchSettings: {
@@ -3311,6 +3343,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            409: components["responses"]["SessionAccountChanged"];
             422: components["responses"]["UnprocessableEntity"];
         };
     };

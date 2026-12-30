@@ -380,9 +380,9 @@ def main():
         print("✓ Docker Compose "+("≥ 2.33.1" if enabled else "≥ 2.20.2"))
     except (SystemExit,OSError,ValueError,TypeError,subprocess.SubprocessError):
         compat=True
-        api_version=doctor("Docker Engine API ≥ 1.43（兼容模式：适配群晖 DSM 7.x / Docker 24.0.2+）",
+        api_version=doctor("Docker Engine API ≥ 1.43（兼容模式：适配群晖 DSM 7.x / Docker 24.0.x，实测基线 24.0.2）",
                lambda: preflight.check_daemon_api(DOCKER,env(),enabled,compat=True),
-               "Docker Engine 版本过低；至少需要 Docker 24.0.2 (API 1.43)，现代模式需 28.0+ (API 1.48)")
+               "Docker Engine 版本过低；兼容模式至少需要 Daemon API 1.43（Docker 24.0.x，实测基线 24.0.2），现代模式需 API 1.48（Docker 28.0+）")
         doctor("Docker Compose ≥ 2.20.0（兼容模式）",
                lambda: preflight.check_compose_version(DOCKER,env(),enabled,compat=True),
                "Compose 版本不合格；兼容模式需 Compose >= 2.20.0，现代模式开启出网需 >= 2.33.1，关闭需 >= 2.20.2")
