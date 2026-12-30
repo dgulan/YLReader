@@ -16,7 +16,7 @@ def private_bytes(path):
         return stream.read()
 
 
-def read_config(root, path):
+def read_config(root, path, allow_legacy_valkey_cache=False):
     raw = private_bytes(path.absolute())
     declared = {x.partition('=')[0] for x in (root/'env.example').read_text().splitlines()
                 if x.startswith('YLREADER_')}
@@ -38,6 +38,8 @@ def read_config(root, path):
     public = {k for k in declared if k.startswith('YLREADER_V2_PUBLIC_')}
     egress = {'YLREADER_V2_EGRESS_SUBNET'}
     required = declared - selectors - public - egress
+    if allow_legacy_valkey_cache and 'YLREADER_V2_VALKEY_CACHE_IP' not in values:
+        required -= {'YLREADER_V2_VALKEY_CACHE_IP'}
     if access == 'dual':
         required |= public
     if source == 'enabled':

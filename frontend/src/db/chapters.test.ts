@@ -1,10 +1,49 @@
 import 'fake-indexeddb/auto'
+import { reactive, ref } from 'vue'
 import { beforeEach, afterAll, it, expect } from 'vitest'
-import { db, putChapter, getChapter, retainWindow, clearUserCache, clearBookCache } from './chapters'
+import { db, putChapter, getChapter, putPosition, persistCachedBook, persistBookRulesVersion, contentRulesVersion, retainWindow, clearUserCache, clearBookCache } from './chapters'
 import type { Model } from '@/api/client'
 const content: Model<'ChapterContent'> = { chapter: { id: 1, chapter_index: 0, sort_order: 0, title: '一', normalized_title: '一', url: 'local://book', is_volume: false, is_overridden: false, word_count: 2 }, content: '正文', word_count: 2, cached: false, is_overridden: false }
 beforeEach(async () => { await db.open(); await db.chapters.clear(); await db.books.clear(); await db.positions.clear() })
 afterAll(async () => { await db.delete() })
+it('retires old body cache entries only for active content rules with numeric references', () => {
+  const rule: Model<'ReplaceRule'> = {
+    id: 'r', name: '章节', pattern: '([0-9]+)、', replacement: '第$1章', scope: 'content', is_enabled: true, order_index: 1,
+  }
+  expect(contentRulesVersion([rule])).toMatch(/^r2:/)
+  expect(contentRulesVersion([{ ...rule, replacement: '章节' }])).toMatch(/^r1:/)
+  expect(contentRulesVersion([{ ...rule, is_enabled: false }])).toBe('r1:empty')
+  expect(contentRulesVersion([{ ...rule, scope: 'title' }])).toBe('r1:empty')
+})
+it('persists reactive book, TOC and chapter snapshots, including proxies inside shallow copies', async () => {
+  const progress = reactive({ book_id: 'book', chapter_index: 0, char_offset: 1, chapter_ratio: 0.5, version: 3 })
+  const book = ref<Model<'Book'>>({
+    id: 'book', name: '书', author: '', book_type: 'online', active_source_id: 'source', status: 'unknown',
+    total_chapters: 1, version: 1, created_at: '', updated_at: '', progress, latest_chapter_at: null,
+  })
+  const chapter = reactive({ ...content.chapter, url: 'https://fixture.invalid/1' })
+  const toc = reactive<Model<'ChapterList'>>({ book_id: 'book', source_id: 'source', total: 1, items: [chapter] })
+  const entry = { owner: 'a', key: 'a:book', book: book.value, toc }
+  expect(await persistCachedBook(entry)).toBe(true)
+  expect(await persistBookRulesVersion('a', book.value, 'r1:empty')).toBe(true)
+  await putPosition({ owner: entry.owner, key: entry.key, base: progress, index: 0, offset: 1, dirty: false })
+  const refreshed = { ...entry, book: { ...book.value }, toc: { ...toc, source_version: 2 } }
+  const body = reactive({ ...content, chapter })
+  expect(await persistCachedBook(refreshed, {
+    requireSameBookContext: true, requireExisting: true,
+    chapter: { index: 0, context: 'source:1:r1:empty', content: body },
+  })).toBe(true)
+  progress.char_offset = 2
+  chapter.title = '已修改'
+  const stored = await db.books.get(entry.key)
+  expect((await db.positions.get(entry.key))?.base.char_offset).toBe(1)
+  expect(stored?.book.progress?.char_offset).toBe(1)
+  expect(stored?.book.latest_chapter_at).toBeNull()
+  expect(stored?.rulesVersion).toBe('r1:empty')
+  expect(stored?.toc.source_version).toBe(2)
+  expect(stored?.toc.items.map(item => item.title)).toEqual(['一'])
+  expect((await getChapter('a', 'book', 0, 'source:1:r1:empty'))?.chapter.title).toBe('一')
+})
 it('isolates cached chapters by user and active source context', async () => {
   await putChapter('a', 'book', 0, 'source-a:1', content)
   expect((await getChapter('a', 'book', 0, 'source-a:1'))?.content).toBe('正文')

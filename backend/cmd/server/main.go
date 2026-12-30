@@ -198,19 +198,29 @@ func run() error {
 		return e
 	}
 
-	// 缓存与就绪探针共享一个 Valkey/Redis 客户端，避免双配置探测错位。
-	var contentCache cache.Cache
-	cacheURL := os.Getenv("VALKEY_URL")
-	if cacheURL == "" && !isDevelopmentEnv(env) {
+	// 控制面 Valkey（VALKEY_URL）专职 V2 实例准入绑定与出网限流，不承载正文缓存；
+	// 数据面正文缓存走独立的 VALKEY_CACHE_URL（allkeys-lru），未配置时降级为进程内有界 LRU。
+	admissionURL := os.Getenv("VALKEY_URL")
+	if admissionURL == "" && !isDevelopmentEnv(env) {
 		log.Error("VALKEY_URL is required for v2 production")
 		return errors.New("v2 production cache/admission is mandatory")
 	}
-	redisCache, err := cache.ConfiguredRedis(cacheURL, "", time.Second)
+	redisAdmission, err := cache.ConfiguredRedis(admissionURL, "", time.Second)
 	if err != nil {
 		log.Error("invalid Redis configuration", "error", err)
 		return err
 	}
-	if redisCache != nil {
+	contentCacheURL := strings.TrimSpace(os.Getenv("VALKEY_CACHE_URL"))
+	redisContentCache, err := cache.ConfiguredRedis(contentCacheURL, "", time.Second)
+	if err != nil {
+		log.Error("invalid content cache Redis configuration", "error", err)
+		return err
+	}
+	if redisAdmission != nil && redisContentCache != nil && redisAdmission.SameEndpoint(redisContentCache) {
+		log.Error("VALKEY_CACHE_URL must not share the admission Valkey instance")
+		return errors.New("VALKEY_CACHE_URL must be isolated from VALKEY_URL")
+	}
+	if redisAdmission != nil {
 		bindCtx, stopBinding := context.WithTimeout(ctx, 5*time.Second)
 		identity, e := migration.CheckV2(bindCtx, pool)
 		var pristine bool
@@ -218,12 +228,20 @@ func run() error {
 			e = pool.QueryRow(bindCtx, "SELECT NOT EXISTS(SELECT 1 FROM public.users)").Scan(&pristine)
 		}
 		if e == nil {
-			e = redisCache.BindV2Admission(bindCtx, identity.InstanceID, pristine)
+			e = redisAdmission.BindV2Admission(bindCtx, identity.InstanceID, pristine)
 		}
 		stopBinding()
 		if e != nil {
 			log.Error("v2 Valkey continuity unavailable; admission remains closed")
 			return e
+		}
+		purgeCtx, stopPurge := context.WithTimeout(ctx, 5*time.Second)
+		purged, purgeErr := redisAdmission.PurgeLegacyContentKeys(purgeCtx)
+		stopPurge()
+		if purgeErr != nil {
+			log.Warn("legacy content cache cleanup on admission Valkey incomplete", "purged", purged)
+		} else if purged > 0 {
+			log.Info("purged legacy content cache keys from admission Valkey", "purged", purged)
 		}
 	}
 	seedUser := strings.TrimSpace(os.Getenv("SEED_USERNAME"))
@@ -240,22 +258,26 @@ func run() error {
 		log.Warn("SEED_USERNAME/SEED_PASSWORD not set; no seed user will be created")
 	}
 
-	var redisPing func(context.Context) error
-	if redisCache != nil {
-		contentCache = redisCache
-		redisPing = func(c context.Context) error {
-			if e := redisCache.Ping(c); e != nil {
-				return e
-			}
-			return redisCache.CheckV2Admission(c)
-		}
+	var contentCache cache.Cache
+	if redisContentCache != nil {
+		contentCache = redisContentCache
 	} else {
-		log.Warn("Valkey not configured; content cache falls back to in-memory and readiness omits Redis")
 		contentCache = cache.NewMemory()
 	}
+	var redisPing func(context.Context) error
+	if redisAdmission != nil {
+		redisPing = func(c context.Context) error {
+			if e := redisAdmission.Ping(c); e != nil {
+				return e
+			}
+			return redisAdmission.CheckV2Admission(c)
+		}
+	} else {
+		log.Warn("Valkey not configured; admission uses in-memory limiter and readiness omits Redis")
+	}
 	var admission fetcher.AdmissionStore = fetcher.NewMemoryAdmission()
-	if redisCache != nil {
-		admission = redisCache
+	if redisAdmission != nil {
+		admission = redisAdmission
 	}
 	ft := fetcher.New(fetcher.Config{
 		DomainLimiter:    fetcher.NewDomainLimiter(admission),

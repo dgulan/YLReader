@@ -193,16 +193,27 @@ func TestTOCOrderCompleteQueueFailures(t *testing.T) {
 	}
 }
 
-func TestTOCOrderCompleteConflictingMetadataRetained(t *testing.T) {
+func TestTOCOrderKeepLastURLAndSkipPlaceholders(t *testing.T) {
 	const start = "https://book.example/book"
-	s, _ := tocOrderFixture(t, map[string]string{start: tocOrderRows("Original|/same", "Conflict|/same", "Original|/same")})
-	got, err := s.fetchTOC(t.Context(), tocCompleteRules(), start)
-	if err != nil {
-		t.Fatal(err)
+	body := `<li></li><li><a href="/same">短标题</a></li><li><a>   </a></li>
+		<li><a href="/same">卷一</a><b>1</b></li>
+		<li><a href="/first">第一章</a></li>
+		<li><a href="/same">完整标题</a><i>1</i><time>2026-01-02</time></li>
+		<li><a href="/same">卷二</a><b>1</b></li>`
+	s, _ := tocOrderFixture(t, map[string]string{start: body})
+	r := tocCompleteRules()
+	r.IsVolume, r.IsVIP, r.UpdateTime = "b@text", "i@text", "time@text"
+	got, err := s.fetchTOC(t.Context(), r, start)
+	if err != nil || len(got) != 4 || !got[0].IsVolume || !got[3].IsVolume || got[0].ChapterIndex != nil || got[3].ChapterIndex != nil {
+		t.Fatalf("rows=%+v err=%v", got, err)
 	}
-	tocOrderCheck(t, got, "Conflict", "Original")
-	if got[0].URL != got[1].URL {
-		t.Fatal("conflicting URL not delivered to repository")
+	if got[1].Title != "第一章" || *got[1].ChapterIndex != 0 || *got[2].ChapterIndex != 1 || got[2].Title != "完整标题" ||
+		got[2].URL != "https://book.example/same" || !got[2].IsVIP || got[2].PublishedAt == nil || got[2].PublishedAt.Format(time.DateOnly) != "2026-01-02" {
+		t.Fatalf("last occurrence metadata lost: %+v", got)
+	}
+	s, _ = tocOrderFixture(t, map[string]string{start: `<li></li><li><a>卷一</a><b>1</b></li>`})
+	if rows, err := s.fetchTOC(t.Context(), r, start); len(rows) != 0 || !errors.Is(err, sandbox.ErrRuleExecution) || !strings.Contains(err.Error(), "no readable chapters extracted") {
+		t.Fatalf("empty catalogue: rows=%v err=%v", rows, err)
 	}
 }
 

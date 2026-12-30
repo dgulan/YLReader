@@ -327,7 +327,10 @@ func (s *ContentService) getLocalContent(
 		return nil, fmt.Errorf("load local chapter rules: %w", err)
 	}
 	chapter.DisplayTitle = displayTitle(chapter.Title, titles)
-	content, appliedIDs := applyRuleList(rules, string(raw))
+	content, appliedIDs, err := applyRuleListContext(ctx, rules, string(raw))
+	if err != nil {
+		return nil, err
+	}
 	// Imported chapter objects already contain text, not source HTML.
 	content = normalizeContentWhitespace(normalizeContentNewlines(content))
 	wordCount := utf8.RuneCountInString(content)
@@ -479,8 +482,10 @@ func (s *ContentService) fetchAndCleanWithSourceHeaders(ctx context.Context, use
 		content = applySourceReplaceRegex(content, rules.ReplaceRegex)
 	}
 
-	appliedIDs := make([]uuid.UUID, 0, 8)
-	content, appliedIDs = applyRuleList(userRules, content)
+	content, appliedIDs, err := applyRuleListContext(ctx, userRules, content)
+	if err != nil {
+		return "", "", nil, err
+	}
 
 	// Explicit adjacent HTML paragraphs need a separator before tags are removed.
 	content = contentParagraphBoundaryRe.ReplaceAllString(content, "$1\n$2")
@@ -697,6 +702,9 @@ func contentPageURL(raw string) string {
 	return strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
 }
 
+// Previously cached bodies may have lost both a numeric capture and its suffix.
+var numericCaptureRef = regexp.MustCompile(`\$[0-9]`)
+
 // Headers are the whole configured set, not the subset scoped to the chapter URL:
 // a script may call the source origin from a chapter hosted elsewhere.
 func contentRulesFingerprint(source json.RawMessage, rules []*repository.ReplaceRule, headers ...http.Header) string {
@@ -711,30 +719,49 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 		Pattern, Replacement string
 	}
 	var active []effectiveRule
+	projected := parseContentRules(source)
+	numericRefs := numericCaptureRef.MatchString(projected.Content) || numericCaptureRef.MatchString(projected.NextContentURL) ||
+		numericCaptureRef.MatchString(projected.ReplaceRegex)
 	if rules != nil {
 		active = make([]effectiveRule, 0, len(rules))
 		for _, rule := range rules {
 			active = append(active, effectiveRule{ID: rule.ID, Pattern: rule.Pattern, Replacement: rule.Replacement})
+			numericRefs = numericRefs || numericCaptureRef.MatchString(rule.Replacement)
 		}
 	}
-	projected := parseContentRules(source)
 	// EvalContent trims this selected expression before interpreting it.
 	// Do not fold whitespace in ReplaceRegex: it is part of the pattern/output.
 	projected.Content = strings.TrimSpace(projected.Content)
 	encoded, _ := json.Marshal(struct {
-		Pagination string
-		Source     contentRules
-		Rules      []effectiveRule
-		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v11", projected, active, requestHeaders})
+		Pagination  string
+		Source      contentRules
+		Rules       []effectiveRule
+		Headers     http.Header `json:",omitempty"`
+		NumericRefs bool        `json:",omitempty"`
+	}{"complete-pages-v11", projected, active, requestHeaders, numericRefs})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 
-const maxReplacedContentBytes = 32 << 20
+const (
+	maxReplacedContentBytes = 32 << 20
+	maxActiveReplaceRules   = 256
+)
 
 func applyRuleList(rules []*repository.ReplaceRule, content string) (string, []uuid.UUID) {
-	applied := make([]uuid.UUID, 0, len(rules))
-	for _, r := range rules {
+	out, applied, _ := applyRuleListContext(context.Background(), rules, content)
+	return out, applied
+}
+
+func applyRuleListContext(ctx context.Context, rules []*repository.ReplaceRule, content string) (string, []uuid.UUID, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	limit := min(len(rules), maxActiveReplaceRules)
+	applied := make([]uuid.UUID, 0, limit)
+	for _, r := range rules[:limit] {
+		if err := ctx.Err(); err != nil {
+			return "", nil, err
+		}
 		if len(r.Pattern) == 0 || len(r.Pattern) > maxReplacePatternBytes || len(r.Replacement) > maxReplaceReplacementBytes {
 			continue
 		}
@@ -749,7 +776,7 @@ func applyRuleList(rules []*repository.ReplaceRule, content string) (string, []u
 		content = next
 		applied = append(applied, r.ID)
 	}
-	return content, applied
+	return content, applied, nil
 }
 
 // applySourceReplaceRegex supports the standard Legado ## prefix and

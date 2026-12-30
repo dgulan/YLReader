@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dop251/goja"
@@ -119,7 +120,7 @@ func TestResourceAdmissionHoldsNativeWorkUntilItStops(t *testing.T) {
 	}
 	cancel()
 	_, secondErr := s.Eval(context.Background(), `"second"`, nil)
-	if !errors.Is(secondErr, ErrSandboxTimeout) {
+	if !errors.Is(secondErr, ErrSandboxQueueTimeout) || errors.Is(secondErr, ErrSandboxTimeout) {
 		close(client.release)
 		t.Fatal("native slot released early", secondErr)
 	}
@@ -140,6 +141,33 @@ func TestResourceAdmissionHoldsNativeWorkUntilItStops(t *testing.T) {
 	}
 	if out, err := s.Eval(context.Background(), `"third"`, nil); err != nil || out != "third" {
 		t.Fatal(out, err)
+	}
+}
+
+func TestQueueBoundedByScriptAndCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := New(Config{MaxConcurrent: 1, ScriptTimeout: time.Second}, nil)
+		s.slots <- struct{}{}
+		for _, limit := range []time.Duration{100 * time.Millisecond, 5 * time.Second} {
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
+			start := time.Now()
+			_, err := s.Eval(ctx, `"never run"`, nil)
+			cancel()
+			if !errors.Is(err, ErrSandboxQueueTimeout) || errors.Is(err, ErrSandboxTimeout) || time.Since(start) != min(limit, time.Second) || len(s.programs.m) != 0 {
+				t.Fatalf("limit=%v elapsed=%v err=%v", limit, time.Since(start), err)
+			}
+		}
+		<-s.slots
+	})
+}
+
+func TestAlreadyExpiredContextIsNotQueueTimeout(t *testing.T) {
+	s := New(Config{MaxConcurrent: 1, ScriptTimeout: time.Second}, nil)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := s.Eval(ctx, `"idle"`, nil)
+	if !errors.Is(err, ErrSandboxTimeout) || errors.Is(err, ErrSandboxQueueTimeout) {
+		t.Fatalf("already-expired context on idle sandbox got err=%v, want ErrSandboxTimeout", err)
 	}
 }
 

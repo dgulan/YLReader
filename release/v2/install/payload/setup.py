@@ -197,6 +197,7 @@ def make_config(root, lan, port, origin, tls, net, egress, public, compat=False)
                   YLREADER_V2_TLS_DIR=tls, YLREADER_V2_SUBNET=str(net),
                   YLREADER_V2_PG_IP=str(net.network_address+10),
                   YLREADER_V2_VALKEY_IP=str(net.network_address+11),
+                  YLREADER_V2_VALKEY_CACHE_IP=str(net.network_address+12),
                   YLREADER_SEED_USER="admin")
     if egress:
         values["YLREADER_V2_EGRESS_SUBNET"] = egress

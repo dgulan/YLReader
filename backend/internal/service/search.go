@@ -75,12 +75,12 @@ type SearchOutcome struct {
 
 // SearchService 编排多源并发搜索。
 type SearchService struct {
-	pool        *pgxpool.Pool
-	sources     *repository.SourceRepository
-	ft          Fetcher
-	sb          *sandbox.Sandbox
-	health      *SourceHealthService
-	logger      *slog.Logger
+	pool          *pgxpool.Pool
+	sources       *repository.SourceRepository
+	ft            Fetcher
+	sb            *sandbox.Sandbox
+	health        *SourceHealthService
+	logger        *slog.Logger
 	admission     searchAdmission
 	diagnostics   bool
 	traceKey      uuid.UUID
@@ -594,18 +594,21 @@ func (s *SearchService) searchOneWithRules(ctx context.Context, prepared prepare
 	vars := map[string]any{"key": keyword, "page": page}
 	parseStart := time.Now()
 	items, err := s.parseBookList(ctx, body, base, rules, vars)
-	if len(items) == 0 && ctx.Err() == nil {
+	if len(items) == 0 && ctx.Err() == nil && !errors.Is(err, sandbox.ErrSandboxQueueTimeout) {
 		// A fragment is client-side navigation, not a different HTTP document.
 		requestDocument, _, _ := strings.Cut(target, "#")
 		responseDocument, _, _ := strings.Cut(base, "#")
-		if item, ok := s.searchDetail(ctx, rules.detailFields, body, base, keyword, page, !sameContentDocument(requestDocument, responseDocument)); ok {
+		item, ok, detailErr := s.searchDetail(ctx, rules.detailFields, body, base, keyword, page, !sameContentDocument(requestDocument, responseDocument))
+		if detailErr != nil {
+			err = detailErr
+		} else if ok {
 			items, err = []BookItem{item}, nil
 		}
 	}
 	if t != nil {
 		t.ParseUS = time.Since(parseStart).Microseconds()
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !errors.Is(err, sandbox.ErrSandboxQueueTimeout) {
 		err = ctx.Err()
 	}
 	if err != nil {
@@ -617,9 +620,9 @@ func (s *SearchService) searchOneWithRules(ctx context.Context, prepared prepare
 	return items, nil
 }
 
-func (s *SearchService) searchDetail(ctx context.Context, fields map[string]json.RawMessage, body, base, keyword string, page int, redirected bool) (BookItem, bool) {
+func (s *SearchService) searchDetail(ctx context.Context, fields map[string]json.RawMessage, body, base, keyword string, page int, redirected bool) (BookItem, bool, error) {
 	if ValidateSourceURL(base) != nil {
-		return BookItem{}, false
+		return BookItem{}, false, nil
 	}
 	rule := func(field string) string {
 		return firstNonEmpty(nestedText(fields, "bookInfo", field), nestedText(fields, "ruleBookInfo", field))
@@ -628,26 +631,20 @@ func (s *SearchService) searchDetail(ctx context.Context, fields map[string]json
 	engine.SetVariable("baseUrl", base)
 	engine.SetVariable("key", keyword)
 	engine.SetVariableAny("page", page)
-	evalRule := func(expression string) string {
-		if expression == "" {
-			return ""
-		}
-		value, e := engine.Eval(ctx, expression, body)
-		if e != nil {
-			return ""
-		}
-		return strings.TrimSpace(value)
-	}
+	optional := optionalRuleFields{eval: func(rule string) (string, error) {
+		return engine.Eval(ctx, rule, body)
+	}}
+	evalRule := optional.text
 	eval := func(field string) string { return evalRule(rule(field)) }
 	name := eval("name")
 	if name == "" {
-		return BookItem{}, false
+		return BookItem{}, false, optional.err
 	}
 	author := eval("author")
 	folded := foldSearchText(keyword)
 	if !redirected && !strings.Contains(foldSearchText(name), folded) &&
 		!strings.Contains(foldSearchText(author), folded) {
-		return BookItem{}, false
+		return BookItem{}, false, optional.err
 	}
 	// Keep the search detail's existing priority, then accept the same
 	// configured aliases used when loading a book's detail for the shelf.
@@ -671,11 +668,12 @@ func (s *SearchService) searchDetail(ctx context.Context, fields map[string]json
 	// Search detail follows the configured nested rules first, then accepts
 	// the flat legacy introduction rule used by bookshelf detail.
 	introRule := firstNonEmpty(rule("intro"), rawText(fields, "ruleBookInfoIntro"))
-	return BookItem{
+	item := BookItem{
 		Name: name, Author: author, BookURL: base, TOCURL: searchTOCURL(base, eval("tocUrl"), base),
 		CoverURL: derefString(cover), Intro: evalRule(introRule), Kind: eval("kind"), LatestChapter: eval("lastChapter"),
 		WordCount: parseSearchWordCount(eval("wordCount")),
-	}, true
+	}
+	return item, true, optional.err
 }
 
 type searchRules struct {
@@ -807,9 +805,13 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 		// 每个 item 开始时重置一次变量池：item 内字段共享，跨 item 隔离。
 		engine.ResetVars()
 		setGlobals()
-		name := strings.TrimSpace(evalBookField(ctx, engine, node, rules.Name))
-		author := evalBookField(ctx, engine, node, rules.Author)
-		bookURL := resolveURL(baseURL, evalBookField(ctx, engine, node, rules.BookURL))
+		optional := optionalNodeFields(ctx, engine, node)
+		name := optional.text(rules.Name)
+		author := optional.text(rules.Author)
+		bookURL := resolveURL(baseURL, optional.text(rules.BookURL))
+		if optional.err != nil {
+			return nil, optional.err
+		}
 		// 书籍链接与显式目录链接使用相同的输出校验策略。
 		if name == "" || ValidateSourceURL(bookURL) != nil {
 			continue
@@ -818,12 +820,15 @@ func (s *SearchService) parseBookList(ctx context.Context, content, baseURL stri
 			Name:          name,
 			Author:        author,
 			BookURL:       bookURL,
-			TOCURL:        searchTOCURL(baseURL, evalBookField(ctx, engine, node, rules.TOCURL), bookURL),
-			CoverURL:      derefString(firstCoverRuleURL(evalBookField(ctx, engine, node, rules.CoverURL), baseURL)),
-			Intro:         evalBookField(ctx, engine, node, rules.Intro),
-			Kind:          evalBookField(ctx, engine, node, rules.Kind),
-			LatestChapter: evalBookField(ctx, engine, node, rules.LastChapter),
-			WordCount:     parseSearchWordCount(evalBookField(ctx, engine, node, rules.WordCount)),
+			TOCURL:        searchTOCURL(baseURL, optional.text(rules.TOCURL), bookURL),
+			CoverURL:      derefString(firstCoverRuleURL(optional.text(rules.CoverURL), baseURL)),
+			Intro:         optional.text(rules.Intro),
+			Kind:          optional.text(rules.Kind),
+			LatestChapter: optional.text(rules.LastChapter),
+			WordCount:     parseSearchWordCount(optional.text(rules.WordCount)),
+		}
+		if optional.err != nil {
+			return nil, optional.err
 		}
 		key := resultIdentity{BookItem: item}
 		if item.WordCount != nil {
@@ -917,17 +922,31 @@ func searchTOCURL(baseURL, ruleValue, bookURL string) string {
 	return bookURL
 }
 
-// evalBookField 在单本书节点上执行字段规则；失败时按空值处理（与 Legado 一致，
-// 单字段缺失不阻断整条搜索结果）。
-func evalBookField(ctx context.Context, engine *parser.Engine, node parser.RuleNode, rule string) string {
-	if strings.TrimSpace(rule) == "" {
+// Optional fields tolerate missing values and rule errors. Local congestion
+// must instead abort the operation before incomplete data is published.
+type optionalRuleFields struct {
+	eval func(string) (string, error)
+	err  error
+}
+
+func optionalNodeFields(ctx context.Context, engine *parser.Engine, node parser.RuleNode) optionalRuleFields {
+	return optionalRuleFields{eval: func(rule string) (string, error) {
+		return engine.EvalField(ctx, node, rule)
+	}}
+}
+
+func (f *optionalRuleFields) text(rule string) string {
+	if f.err != nil || strings.TrimSpace(rule) == "" {
 		return ""
 	}
-	v, err := engine.EvalField(ctx, node, rule)
+	v, err := f.eval(rule)
+	if errors.Is(err, sandbox.ErrSandboxQueueTimeout) {
+		f.err = err
+	}
 	if err != nil {
 		return ""
 	}
-	return v
+	return strings.TrimSpace(v)
 }
 
 // resolveURL 以 base 为基准把相对路径转为绝对 URL；已是绝对 URL 时保留。

@@ -38,21 +38,21 @@ type CreateBookInput struct {
 
 // BookService 编排书架读写：v_bookshelf 分页、CRUD 与多源合并。
 type BookService struct {
-	pool        *pgxpool.Pool
-	books       *repository.BookRepository
-	mappings    *repository.MappingRepository
-	shelf       *repository.BookshelfRepository
-	sources     *repository.SourceRepository
-	jobs        *repository.JobRepository
-	storage     storage.Provider
-	log         *slog.Logger
-	ft          Fetcher
-	sb          *sandbox.Sandbox
-	localCovers       bool
-	coverCache        *coverCache
-	notifyJobs        func()
-	searchCoversMu    sync.Mutex
-	searchCoverAllow  map[searchCoverPermitKey]time.Time
+	pool             transactionPool
+	books            *repository.BookRepository
+	mappings         *repository.MappingRepository
+	shelf            *repository.BookshelfRepository
+	sources          *repository.SourceRepository
+	jobs             *repository.JobRepository
+	storage          storage.Provider
+	log              *slog.Logger
+	ft               Fetcher
+	sb               *sandbox.Sandbox
+	localCovers      bool
+	coverCache       *coverCache
+	notifyJobs       func()
+	searchCoversMu   sync.Mutex
+	searchCoverAllow map[searchCoverPermitKey]time.Time
 }
 
 type searchCoverPermitKey struct {
@@ -124,8 +124,7 @@ func NewBookService(pool *pgxpool.Pool, st storage.Provider, log *slog.Logger) *
 	if log == nil {
 		log = slog.Default()
 	}
-	return &BookService{
-		pool:     pool,
+	s := &BookService{
 		books:    repository.NewBookRepository(),
 		mappings: repository.NewMappingRepository(),
 		shelf:    repository.NewBookshelfRepository(),
@@ -134,6 +133,10 @@ func NewBookService(pool *pgxpool.Pool, st storage.Provider, log *slog.Logger) *
 		storage:  st,
 		log:      log,
 	}
+	if pool != nil {
+		s.pool = pool
+	}
+	return s
 }
 
 // WithJobNotifier 注入后台任务唤醒函数，用于在本地书同步清理失败时及时触发后台重试。
@@ -176,6 +179,9 @@ func (s *BookService) RefreshIntro(ctx context.Context, userID, bookID uuid.UUID
 	src, err := s.sources.Get(ctx, s.pool, userID, *book.ActiveSourceID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !src.Enabled {
+		return book, progress, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

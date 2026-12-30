@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -73,6 +75,14 @@ type Server struct {
 	schemaPing  func(context.Context) error
 	sandboxPing func(context.Context) error
 	log         *slog.Logger
+
+	readyzMu       sync.Mutex
+	readyzNow      func() time.Time
+	readyzTTL      time.Duration
+	readyzCachedAt time.Time
+	readyzStatus   int
+	readyzChecks   map[string]string
+	readyzWait     chan struct{}
 }
 
 // NewServer 构造 API Server。
@@ -113,6 +123,8 @@ func NewServer(d Deps) *Server {
 		schemaPing:        d.SchemaPing,
 		sandboxPing:       d.SandboxPing,
 		log:               log,
+		readyzNow:         time.Now,
+		readyzTTL:         time.Second,
 	}
 }
 
@@ -210,7 +222,68 @@ func (s *Server) Healthz(w http.ResponseWriter, r *http.Request) {
 
 // Readyz 检查 PG、已配置的 Redis 及应用结构要求；可选依赖不伪造成功。
 func (s *Server) Readyz(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	status, checks, ok := s.probeReadyz(r.Context())
+	if !ok {
+		status = http.StatusServiceUnavailable
+		checks = map[string]string{"postgres": "fail"}
+	}
+	// Keep the frozen OpenAPI response shape. Outside the authorized probe
+	// this object is always empty and never discloses a component name.
+	payload := map[string]any{"status": "ok", "checks": map[string]string{}}
+	if e := browserTarget(r); e.auth == nil || e.privateProbe {
+		payload["checks"] = checks
+	}
+	if browserTarget(r).auth != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	if status != http.StatusOK {
+		payload["status"] = "degraded"
+	}
+	writeJSON(w, status, payload)
+}
+
+func (s *Server) probeReadyz(reqCtx context.Context) (int, map[string]string, bool) {
+	nowFn := s.readyzNow
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	for {
+		s.readyzMu.Lock()
+		now := nowFn()
+		if s.readyzChecks != nil && s.readyzTTL > 0 && now.Sub(s.readyzCachedAt) < s.readyzTTL {
+			status, checks := s.readyzStatus, maps.Clone(s.readyzChecks)
+			s.readyzMu.Unlock()
+			return status, checks, true
+		}
+		if wait := s.readyzWait; wait != nil {
+			s.readyzMu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-reqCtx.Done():
+				return 0, nil, false
+			}
+		}
+		wait := make(chan struct{})
+		s.readyzWait = wait
+		s.readyzMu.Unlock()
+
+		status, checks := s.runReadyzProbe()
+
+		s.readyzMu.Lock()
+		s.readyzStatus = status
+		s.readyzChecks = checks
+		s.readyzCachedAt = nowFn()
+		s.readyzWait = nil
+		close(wait)
+		out := maps.Clone(checks)
+		s.readyzMu.Unlock()
+		return status, out, true
+	}
+}
+
+func (s *Server) runReadyzProbe() (int, map[string]string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	checks := map[string]string{"postgres": "fail"}
 	status := http.StatusOK
@@ -240,19 +313,7 @@ func (s *Server) Readyz(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 		}
 	}
-	// Keep the frozen OpenAPI response shape. Outside the authorized probe
-	// this object is always empty and never discloses a component name.
-	payload := map[string]any{"status": "ok", "checks": map[string]string{}}
-	if e := browserTarget(r); e.auth == nil || e.privateProbe {
-		payload["checks"] = checks
-	}
-	if browserTarget(r).auth != nil {
-		w.Header().Set("Cache-Control", "private, no-store")
-	}
-	if status != http.StatusOK {
-		payload["status"] = "degraded"
-	}
-	writeJSON(w, status, payload)
+	return status, checks
 }
 
 func uuidNil() uuid.UUID { return uuid.Nil }

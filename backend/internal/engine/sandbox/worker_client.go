@@ -22,7 +22,6 @@ type remoteExecutor struct {
 	client              HTTPClient
 	endpoints           chan string
 	paths               []string
-	slots               chan struct{}
 	inflight            *byteBudget
 	responseBudgetBytes int64
 }
@@ -43,7 +42,7 @@ func NewRemote(cfg Config, client HTTPClient, paths []string) (*Sandbox, error) 
 	cfg.ScriptTimeout = min(cfg.ScriptTimeout, DefaultScriptTimeout)
 	cfg.MaxConcurrent = min(cfg.MaxConcurrent, len(paths))
 	s := New(cfg, client)
-	r := &remoteExecutor{cfg: cfg, client: client, endpoints: make(chan string, len(paths)), paths: append([]string(nil), paths...), slots: s.slots, inflight: newByteBudget(cfg.InflightBytes)}
+	r := &remoteExecutor{cfg: cfg, client: client, endpoints: make(chan string, len(paths)), paths: append([]string(nil), paths...), inflight: newByteBudget(cfg.InflightBytes)}
 	for _, path := range paths {
 		r.endpoints <- path
 	}
@@ -100,29 +99,12 @@ func (s *Sandbox) Probe(ctx context.Context) error {
 	return nil
 }
 
-func (r *remoteExecutor) evaluate(parent context.Context, script string, vars map[string]any, structured bool) (any, error) {
-	deadline, cancelDeadline := context.WithTimeout(parent, r.cfg.ScriptTimeout)
-	defer cancelDeadline()
-	queue, cancelQueue := context.WithTimeout(deadline, r.cfg.QueueTimeout)
-	defer cancelQueue()
-	if queue.Err() != nil {
+func (r *remoteExecutor) evaluate(deadline context.Context, script string, vars map[string]any, structured bool, size int) (any, error) {
+	if err := deadline.Err(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, errors.Join(ErrSandboxTimeout, err)
+		}
 		return nil, ErrSandboxTimeout
-	}
-	select {
-	case r.slots <- struct{}{}:
-		defer func() { <-r.slots }()
-	case <-queue.Done():
-		return nil, ErrSandboxTimeout
-	}
-	if queue.Err() != nil {
-		return nil, ErrSandboxTimeout
-	}
-	if len(script) > r.cfg.ScriptLimit {
-		return nil, ErrRuleExecution
-	}
-	size, err := validateInput(deadline, vars, r.cfg.InputLimit)
-	if err != nil {
-		return nil, err
 	}
 	// Charge the encoded input before copying or marshaling it. Validation can
 	// legitimately take longer than the queue budget on multi-megabyte inputs,
@@ -132,10 +114,10 @@ func (r *remoteExecutor) evaluate(parent context.Context, script string, vars ma
 	admit, cancelAdmit := context.WithTimeout(deadline, r.cfg.QueueTimeout)
 	defer cancelAdmit()
 	if err := r.inflight.acquire(admit, size); err != nil {
-		return nil, ErrSandboxTimeout
+		return nil, admissionError(err)
 	}
 	defer r.inflight.release(size)
-	cancelQueue()
+	cancelAdmit()
 	copyVars := map[string]any(nil)
 	if vars != nil {
 		copyVars = jsonInputCopy(reflect.ValueOf(vars)).(map[string]any)

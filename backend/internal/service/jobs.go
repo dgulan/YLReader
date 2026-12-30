@@ -459,7 +459,7 @@ func (f *jobFetchObservation) Get(ctx context.Context, addr string, headers http
 }
 
 type jobHealthStore struct {
-	ctx       context.Context
+	ctx context.Context
 	SourceHealthStore
 	attempted bool
 	succeeded bool
@@ -676,6 +676,8 @@ func (s *JobService) executeFullCache(ctx context.Context, x *jobExecution, maxC
 			switch {
 			case failure == nil:
 				succeeded++
+			case errors.Is(failure, sandbox.ErrSandboxQueueTimeout):
+				return s.failJob(ctx, x, "service_unavailable", "sandbox queue is busy")
 			case isJobSourceTimeout(failure) || isJobSourceTimeout(fetch.failure):
 				sourceTimeouts++
 			case fetch.failure != nil || errors.As(failure, &httpFailure) || isJobSourceRuleError(failure):
@@ -813,6 +815,9 @@ func (s *JobService) executeTOCRefresh(ctx context.Context, x *jobExecution) err
 		return s.stopExecution(ctx, x, determined)
 	}
 	if err != nil {
+		if errors.Is(err, sandbox.ErrSandboxQueueTimeout) {
+			return s.failJob(ctx, x, "service_unavailable", "sandbox queue is busy")
+		}
 		if fetch.failure != nil && errors.Is(err, fetch.failure) {
 			if isJobSourceTimeout(fetch.failure) {
 				return s.failJob(ctx, x, "source_timeout", "source request timed out")

@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
 	"yreader/backend/internal/repository/testutil"
 )
@@ -19,6 +20,10 @@ func TestBookshelfList(t *testing.T) {
 
 	b1 := seedBook(t, tx, userID, src.ID, "shelf1")
 	b2 := seedBook(t, tx, userID, src.ID, "shelf2")
+	published := time.Date(2025, 3, 1, 2, 3, 4, 0, time.UTC)
+	if _, err := tx.Exec(ctx, "UPDATE books SET latest_chapter_at=$2 WHERE id=$1", b1.ID, published); err != nil {
+		t.Fatal(err)
+	}
 
 	// 给 b1 加两条 override
 	ov := NewOverrideRepository()
@@ -55,6 +60,9 @@ func TestBookshelfList(t *testing.T) {
 	if e1.NeedsSource {
 		t.Fatal("b1 needs_source 应为 false")
 	}
+	if e1.LatestChapterAt == nil || !e1.LatestChapterAt.Equal(published) {
+		t.Fatalf("b1 latest_chapter_at = %v, want %v", e1.LatestChapterAt, published)
+	}
 	if e1.OverrideCount != 2 {
 		t.Fatalf("b1 override_count = %d, want 2", e1.OverrideCount)
 	}
@@ -65,6 +73,9 @@ func TestBookshelfList(t *testing.T) {
 	}
 	if !e2.NeedsSource {
 		t.Fatal("b2 needs_source 应为 true")
+	}
+	if e2.LatestChapterAt != nil {
+		t.Fatalf("b2 latest_chapter_at = %v, want nil", e2.LatestChapterAt)
 	}
 	if e2.OverrideCount != 0 {
 		t.Fatalf("b2 override_count = %d, want 0", e2.OverrideCount)

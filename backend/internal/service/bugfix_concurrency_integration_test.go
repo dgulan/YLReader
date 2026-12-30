@@ -13,9 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"yreader/backend/internal/engine/fetcher"
-	"yreader/backend/internal/engine/sandbox"
 	"yreader/backend/internal/pkg/cache"
 	"yreader/backend/internal/repository"
 )
@@ -210,26 +208,16 @@ func TestBatch5YLB033DuplicateTOC(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	before, e := s.chapters.GetTOC(ctx, f.pool, f.user, f.book, f.b)
-	if e != nil {
-		t.Fatal(e)
-	}
-	e = s.refresh(ctx, f.user, b, src)
-	var pgErr *pgconn.PgError
-	raw := errors.As(e, &pgErr)
-	code := ""
-	if raw {
-		code = pgErr.Code
+	if err := s.refresh(ctx, f.user, b, src); err != nil {
+		t.Fatal(err)
 	}
 	var failures int
-	var failureCode string
-	if q := f.pool.QueryRow(ctx, `SELECT count(*),coalesce(max(error_code),'') FROM source_failures WHERE source_id=$1`, f.b).Scan(&failures, &failureCode); q != nil {
-		t.Fatal(q)
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM source_failures WHERE source_id=$1`, f.b).Scan(&failures); err != nil {
+		t.Fatal(err)
 	}
-	after, q := s.chapters.GetTOC(ctx, f.pool, f.user, f.book, f.b)
-	t.Logf("error=%v raw_pg_code=%s failures=%d error_code=%s", e, code, failures, failureCode)
-	if !errors.Is(e, sandbox.ErrRuleExecution) || failures != 1 || failureCode != "rule_execution_failed" || q != nil || !sameTOCSnapshot(before, after) {
-		t.Fatal("duplicate not safely classified or rollback failed", e, failures, failureCode, q)
+	after, err := s.chapters.GetTOC(ctx, f.pool, f.user, f.book, f.b)
+	if err != nil || failures != 0 || len(after) != 1 || after[0].Title != "Title beta" || *after[0].ChapterIndex != 0 {
+		t.Fatal("duplicate should publish the last row without penalizing the source", after, failures, err)
 	}
 }
 

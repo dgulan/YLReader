@@ -31,8 +31,8 @@ sudo bash init-synology.sh 192.168.1.10 18443
 1. 打开 DSM **Container Manager** → 左侧 **项目** → 点击 **新增**。
 2. **项目名称**：输入 `ylreader-v2`。
 3. **路径**：选择 `/volume1/docker/ylreader`（Container Manager 会自动检测到目录中已有的 `docker-compose.yml` 并选择「使用现有 docker-compose.yml」）。
-4. 点击 **下一步** → **完成**，等待拉取镜像并按序启动 `pg` → `permissions` → `migrate` → `valkey` / `worker1` / `worker2` → `app`。
-5. 在 **容器** 列表确认 `app`、`pg`、`valkey`、`worker1`、`worker2` 为运行中（`migrate`、`permissions` 执行完毕自动退出码 `0` 属正常）。
+4. 点击 **下一步** → **完成**，等待拉取镜像并按序启动 `pg` → `permissions` → `migrate` → `valkey` / `valkey-cache` / `worker1` / `worker2` → `app`。
+5. 在 **容器** 列表确认 `app`、`pg`、`valkey`、`valkey-cache`、`worker1`、`worker2` 为运行中（`migrate`、`permissions` 执行完毕自动退出码 `0` 属正常）。
 
 ---
 
@@ -76,4 +76,4 @@ sudo docker compose -p ylreader-v2 ps -a
 
 确认迁移与权限容器退出码为 0、应用健康、原账号和本地书可读。失败时保留卷和日志，按该版恢复说明处理。只有确认数据库兼容才可回切镜像。
 
-- **网段冲突**：如果 NAS 已有 `172.30.88.0/24` 或 `172.30.89.0/24` 网段，在 `.env` 中将 `YLREADER_V2_SUBNET`、`YLREADER_V2_PG_IP`、`YLREADER_V2_VALKEY_IP`、`YLREADER_V2_EGRESS_SUBNET` 调整为其他空闲网段后重建项目。
+- **网段冲突**：如果 NAS 已有 `172.30.88.0/24` 或 `172.30.89.0/24` 网段，在 `.env` 中将 `YLREADER_V2_SUBNET`、`YLREADER_V2_PG_IP`、`YLREADER_V2_VALKEY_IP`、`YLREADER_V2_VALKEY_CACHE_IP`、`YLREADER_V2_EGRESS_SUBNET` 调整为其他空闲网段后重建项目。

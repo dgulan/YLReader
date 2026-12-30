@@ -221,6 +221,7 @@ func toAPIBookFromShelf(e *repository.BookshelfEntry) Book {
 		ActiveBookUrl:      e.ActiveBookURL,
 		TotalChapters:      int(e.TotalChapters),
 		LatestChapterTitle: e.LatestChapterTitle,
+		LatestChapterAt:    e.LatestChapterAt,
 		LastReadAt:         e.LastReadAt,
 		CreatedAt:          e.CreatedAt,
 		UpdatedAt:          e.UpdatedAt,

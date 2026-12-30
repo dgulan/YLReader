@@ -15,11 +15,13 @@ import (
 
 // CreateBookmarkInput 是新建书签的业务入参。
 type CreateBookmarkInput struct {
-	ChapterIndex int32
-	CharOffset   int32
-	ChapterTitle *string
-	Excerpt      *string
-	Note         *string
+	ChapterIndex       int32
+	CharOffset         int32
+	ChapterTitle       *string
+	Excerpt            *string
+	Note               *string
+	ExpectedSourceID   *uuid.UUID
+	ExpectedChapterURL string
 }
 
 // BookmarkService 负责书签的增删查。
@@ -91,7 +93,10 @@ func (s *BookmarkService) Create(ctx context.Context, userID, bookID uuid.UUID, 
 		}
 		return nil, fmt.Errorf("%w: book not found", repository.ErrInvalidArgument)
 	}
-	if err := validateProgressChapter(ctx, tx, s.books, userID, bookID, in.ChapterIndex); err != nil {
+	if err := validateProgressChapterWithIdentity(ctx, tx, s.books, userID, bookID, in.ChapterIndex, ExpectedChapterIdentity{
+		SourceID:   in.ExpectedSourceID,
+		ChapterURL: in.ExpectedChapterURL,
+	}); err != nil {
 		return nil, err
 	}
 	if err := s.bookmarks.Create(ctx, tx, b); err != nil {

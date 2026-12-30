@@ -9,12 +9,14 @@ import (
 const browserLoginEntries = 4096
 
 type browserLoginBudget struct {
-	mu       sync.Mutex
-	global   browserLoginBucket
-	overflow browserLoginBucket
-	accounts map[[32]byte]browserLoginBucket
-	sweep    time.Time
-	inflight chan struct{}
+	mu           sync.Mutex
+	global       browserLoginBucket
+	overflow     browserLoginBucket
+	peerOverflow browserLoginBucket
+	accounts     map[[32]byte]browserLoginBucket
+	peerAccounts map[[32]byte]browserLoginBucket
+	sweep        time.Time
+	inflight     chan struct{}
 }
 
 func consumeBrowserBudget(b browserLoginBucket, at time.Time, cap, perSecond float64) (browserLoginBucket, bool) {
@@ -64,6 +66,11 @@ func (l *browserLoginBudget) account(at time.Time, key string) bool {
 				delete(l.accounts, k)
 			}
 		}
+		for k, b := range l.peerAccounts {
+			if at.Sub(b.at) >= 10*time.Minute {
+				delete(l.peerAccounts, k)
+			}
+		}
 		l.sweep = at
 	}
 	b, exists := l.accounts[k]
@@ -75,4 +82,53 @@ func (l *browserLoginBudget) account(at time.Time, key string) bool {
 	b, ok = consumeBrowserBudget(b, at, 5, 1.0/12)
 	l.accounts[k] = b
 	return ok
+}
+
+// accountForPeer enforces a per-(entrance, peer IP, account) rate strictly
+// tighter than the per-(entrance, account) ceiling (2/min vs 5/min) before
+// consuming the account bucket, and isolates account budgets across entrances
+// so a single external IP cannot starve legitimate logins.
+func (l *browserLoginBudget) accountForPeer(at time.Time, entrance, addr, key string) (bool, int) {
+	ip, ok := browserPeer(addr)
+	if !ok {
+		return false, 30
+	}
+	scopedAccount := entrance + "\x00" + key
+	peerKey := sha256.Sum256([]byte(ip.String() + "\x00" + scopedAccount))
+	l.mu.Lock()
+	if l.peerAccounts == nil {
+		l.peerAccounts = make(map[[32]byte]browserLoginBucket)
+	}
+	if at.Sub(l.sweep) >= time.Minute {
+		for k, b := range l.accounts {
+			if at.Sub(b.at) >= time.Minute {
+				delete(l.accounts, k)
+			}
+		}
+		for k, b := range l.peerAccounts {
+			if at.Sub(b.at) >= 10*time.Minute {
+				delete(l.peerAccounts, k)
+			}
+		}
+		l.sweep = at
+	}
+	pb, exists := l.peerAccounts[peerKey]
+	if !exists && len(l.peerAccounts) >= browserLoginEntries {
+		l.peerOverflow, ok = consumeBrowserBudget(l.peerOverflow, at, 2, 1.0/30)
+		l.mu.Unlock()
+		if !ok {
+			return false, 30
+		}
+	} else {
+		pb, ok = consumeBrowserBudget(pb, at, 3, 1.0/30)
+		l.peerAccounts[peerKey] = pb
+		l.mu.Unlock()
+		if !ok {
+			return false, 30
+		}
+	}
+	if !l.account(at, scopedAccount) {
+		return false, 12
+	}
+	return true, 0
 }

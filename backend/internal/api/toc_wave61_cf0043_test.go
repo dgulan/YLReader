@@ -560,7 +560,7 @@ func TestWave61CF0043_StaleOverrideTOCRelocation(t *testing.T) {
 
 	// 3. RED CASE: Coexisting active override(2) + stale override(8).
 	// Reorder AFTER active idx=2 must succeed (skipping stale idx=8 while keeping active idx=2);
-	// subsequent prepend BEFORE active idx=2 must STILL fail 422!
+	// a subsequent prepend must move the active override and preserve the stale row.
 	t.Run("red_coexisting_in_range_active_and_stale_override_reorder_after_active", func(t *testing.T) {
 		slugs10 := []string{"c0", "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"}
 		site, _, pool, base, userID, token, s1, s2, bookID, tocPath := w61SetupBookPair(t, slugs10)
@@ -623,49 +623,54 @@ func TestWave61CF0043_StaleOverrideTOCRelocation(t *testing.T) {
 			t.Fatalf("active override(2) content status=%d content=%q, want S2_OVERRIDE_CONTENT_c2", stCont, cont.Content)
 		}
 
-		// Follow-up active-guard check: prepend 'y' BEFORE active idx=2 MUST STILL FAIL with 422 and roll back!
-		snapBeforeFail := w61BookSnapshot(t, pool, bookID)
 		site.SetTOC(tocPath, append([]string{"y"}, afterActiveSlugs...))
-		stFail, _, rawFail := w61RefreshChaptersRaw(t, base, token, bookID)
-		if stFail != http.StatusUnprocessableEntity || errorCode(t, rawFail) != "relocation_failed" {
-			t.Fatalf("prepend before active override(2) returned HTTP %d body=%s, want 422 relocation_failed", stFail, rawFail)
+		if st, list, raw := w61RefreshChaptersRaw(t, base, token, bookID); st != http.StatusOK || list.Total != 12 {
+			t.Fatalf("prepend before active override status=%d body=%s", st, raw)
 		}
-		if snapAfterFail := w61BookSnapshot(t, pool, bookID); snapAfterFail != snapBeforeFail {
-			t.Fatalf("failed 422 transaction mutated persisted book state")
+		moved, stale := w61ReadOverride(t, pool, bookID, 3), w61ReadOverride(t, pool, bookID, 8)
+		if moved.ID != ov2.ID || moved.Status != "active" || stale.ID != ov8.ID || stale.Status != "stale" {
+			t.Fatalf("active/stale identity after prepend: %+v %+v", moved, stale)
 		}
 	})
 
-	// 4. POSITIVE CONTROL: Active override shifted by prepend MUST fail 422 and roll back atomically.
-	t.Run("control_active_override_shifted_position_rejected_422_and_rolls_back", func(t *testing.T) {
-		site, _, pool, base, _, token, _, s2, bookID, tocPath := w61SetupBookPair(t, []string{"a", "b", "c"})
+	t.Run("control_active_override_moves_with_prepend", func(t *testing.T) {
+		site, _, pool, base, user, token, _, s2, bookID, tocPath := w61SetupBookPair(t, []string{"a", "b", "c"})
 		w61SetProgress(t, base, token, bookID, 1, 12, 0.4)
 		w61CreateBookmark(t, base, token, bookID, 2, 5, "Chapter c")
 		w61SetOverride(t, base, token, bookID, s2, 0, site.URL("/s2/override/c0"))
-
-		beforeSnap := w61BookSnapshot(t, pool, bookID)
+		before := w61ReadOverride(t, pool, bookID, 0)
 		site.SetTOC(tocPath, []string{"x", "a", "b", "c"})
-		st, _, raw := w61RefreshChaptersRaw(t, base, token, bookID)
-		if st != http.StatusUnprocessableEntity || errorCode(t, raw) != "relocation_failed" {
-			t.Fatalf("shifted active override status=%d body=%s, want 422 relocation_failed", st, raw)
+		st, list, raw := w61RefreshChaptersRaw(t, base, token, bookID)
+		if st != http.StatusOK || list.Total != 4 {
+			t.Fatalf("shifted active override status=%d body=%s", st, raw)
 		}
-		if afterSnap := w61BookSnapshot(t, pool, bookID); afterSnap != beforeSnap {
-			t.Fatalf("422 rollback failed to preserve exact DB snapshot")
+		after := w61ReadOverride(t, pool, bookID, 1)
+		prog, marks := w61ReadProgress(t, pool, user, bookID), w61ReadBookmarks(t, pool, user, bookID)
+		if after.ID != before.ID || after.Status != "active" || prog.ChapterIndex != 2 || prog.CharOffset != 12 ||
+			len(marks) != 1 || marks[0].ChapterIndex != 3 || marks[0].CharOffset != 5 {
+			t.Fatalf("inconsistent references: %+v %+v %+v", after, prog, marks)
+		}
+		for i, want := range []string{"S1_CONTENT_x", "S2_OVERRIDE_CONTENT_c0"} {
+			status, content := getContent(t, base, token, bookID.String(), fmt.Sprintf("?chapter_index=%d", i))
+			if status != http.StatusOK || !strings.Contains(content.Content, want) {
+				t.Fatalf("index %d: %d %+v", i, status, content)
+			}
 		}
 	})
 
-	// 5. POSITIVE CONTROL: Active override whose chapter URL disappears (no valid target) MUST fail 422 and roll back.
-	t.Run("control_active_override_missing_target_rejected_422_and_rolls_back", func(t *testing.T) {
+	t.Run("control_missing_target_keeps_inactive_override", func(t *testing.T) {
 		site, _, pool, base, _, token, _, s2, bookID, tocPath := w61SetupBookPair(t, []string{"a", "b", "c"})
 		w61SetOverride(t, base, token, bookID, s2, 1, site.URL("/s2/override/c1"))
-
-		beforeSnap := w61BookSnapshot(t, pool, bookID)
+		before := w61ReadOverride(t, pool, bookID, 1)
 		site.SetTOC(tocPath, []string{"a", "d", "c"})
-		st, _, raw := w61RefreshChaptersRaw(t, base, token, bookID)
-		if st != http.StatusUnprocessableEntity || errorCode(t, raw) != "relocation_failed" {
-			t.Fatalf("missing-target active override status=%d body=%s, want 422 relocation_failed", st, raw)
+		if st, _, raw := w61RefreshChaptersRaw(t, base, token, bookID); st != http.StatusOK {
+			t.Fatalf("missing target status=%d body=%s", st, raw)
 		}
-		if afterSnap := w61BookSnapshot(t, pool, bookID); afterSnap != beforeSnap {
-			t.Fatalf("422 rollback failed to preserve exact DB snapshot")
+		if after := w61ReadOverride(t, pool, bookID, 1); after.ID != before.ID || after.Status != "stale" || after.ChapterURL != before.ChapterURL {
+			t.Fatalf("missing target override: %+v", after)
+		}
+		if st, c := getContent(t, base, token, bookID.String(), "?chapter_index=1"); st != http.StatusOK || !strings.Contains(c.Content, "S1_CONTENT_d") {
+			t.Fatalf("stale override routed content: %d %+v", st, c)
 		}
 	})
 
@@ -725,7 +730,7 @@ func TestWave61CF0043_StaleOverrideTOCRelocation(t *testing.T) {
 	})
 
 	// 8. POSITIVE CONTROL: Explicit user reactivation via POST .../override turns stale back to active,
-	// re-enabling active override 422 relocation protection.
+	// allowing it to follow a subsequent chapter move.
 	t.Run("control_explicit_reactivation_restores_active_protection", func(t *testing.T) {
 		site, _, pool, base, _, token, _, s2, bookID, tocPath := w61SetupBookPair(t, []string{"a", "b", "c"})
 		w61SetOverride(t, base, token, bookID, s2, 2, site.URL("/s2/override/c2"))
@@ -748,14 +753,13 @@ func TestWave61CF0043_StaleOverrideTOCRelocation(t *testing.T) {
 			t.Fatalf("override(2) after explicit re-set=%q, want active", ov.Status)
 		}
 
-		beforeSnap := w61BookSnapshot(t, pool, bookID)
 		site.SetTOC(tocPath, []string{"x", "a", "b", "c"})
 		st, _, raw := w61RefreshChaptersRaw(t, base, token, bookID)
-		if st != http.StatusUnprocessableEntity || errorCode(t, raw) != "relocation_failed" {
-			t.Fatalf("prepend after explicit reactivation status=%d body=%s, want 422 relocation_failed", st, raw)
+		if st != http.StatusOK {
+			t.Fatalf("prepend after explicit reactivation status=%d body=%s", st, raw)
 		}
-		if afterSnap := w61BookSnapshot(t, pool, bookID); afterSnap != beforeSnap {
-			t.Fatalf("failed 422 after explicit reactivation altered DB snapshot")
+		if ov := w61ReadOverride(t, pool, bookID, 3); ov.Status != "active" || ov.ChapterURL != site.URL("/s2/override/c2-reactivated") {
+			t.Fatalf("reactivated override did not move: %+v", ov)
 		}
 	})
 
@@ -795,7 +799,7 @@ func TestWave61CF0043_StaleOverrideTOCRelocation(t *testing.T) {
 		snapBBefore := w61BookSnapshot(t, pool, bookB.ID)
 		snapCBefore := w61BookSnapshot(t, pool, bookC.ID)
 
-		// Exercise Book A: active override + shrink + failed 422 active-shift + successful refresh.
+		// Exercise Book A: active override + shrink + active-shift + successful refresh.
 		w61SetOverride(t, base, token1, bookA, s2User1, 0, site.URL("/s2/override/c0"))
 		w61SetOverride(t, base, token1, bookA, s2User1, 2, site.URL("/s2/override/c2"))
 		site.SetTOC(tocPathA, []string{"a", "b"})
@@ -803,8 +807,8 @@ func TestWave61CF0043_StaleOverrideTOCRelocation(t *testing.T) {
 			t.Fatalf("bookA shrink status=%d body=%s", st, raw)
 		}
 		site.SetTOC(tocPathA, []string{"x", "a", "b"})
-		if st, _, raw := w61RefreshChaptersRaw(t, base, token1, bookA); st != http.StatusUnprocessableEntity || errorCode(t, raw) != "relocation_failed" {
-			t.Fatalf("bookA active-shift expected 422, got %d body=%s", st, raw)
+		if st, _, raw := w61RefreshChaptersRaw(t, base, token1, bookA); st != http.StatusOK {
+			t.Fatalf("bookA active-shift expected 200, got %d body=%s", st, raw)
 		}
 		site.SetTOC(tocPathA, []string{"a", "b", "c"})
 		if st, _, raw := w61RefreshChaptersRaw(t, base, token1, bookA); st != http.StatusOK {

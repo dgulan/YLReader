@@ -226,6 +226,46 @@ func TestRelocationKeepsNormalFallbacks(t *testing.T) {
 	}
 }
 
+func TestRelocationRatioMemoHits(t *testing.T) {
+	tx := newLegacyMatchTx(t, "风起", "风起", "风起", "风起", nil)
+	book := &repository.Book{ID: tx.book, ActiveSourceID: &tx.active, TotalChapters: 40}
+	memo := newRelocationMemo()
+	idx := tx.progress.ChapterIndex
+	target := &repository.Chapter{ChapterIndex: &idx, Title: "归途"}
+	memo.targetByIndex[idx] = target
+	ch, strategy, confidence, _, err := relocateChapterWithMemo(t.Context(), tx, tx.user, book, tx.target, &tx.progress, memo)
+	if err != nil || ch != target || strategy != "ratio" || confidence != 0.3 {
+		t.Fatalf("cached ratio result=%+v strategy=%q confidence=%v err=%v", ch, strategy, confidence, err)
+	}
+	memo.targetByIndex[idx] = nil
+	ch, _, _, _, err = relocateChapterWithMemo(t.Context(), tx, tx.user, book, tx.target, &tx.progress, memo)
+	if ch != nil || !errors.Is(err, ErrRelocationFailed) {
+		t.Fatalf("cached missing chapter=%+v err=%v", ch, err)
+	}
+}
+
+func TestRelocationUsesBookmarkTitleWithoutCatalogue(t *testing.T) {
+	for _, tc := range []struct {
+		title, strategy string
+		want            int32
+	}{
+		{"第十一章", "exact", 11},
+		{"归途", "fuzzy", 12},
+		{"  ", "ratio", 5},
+	} {
+		t.Run(tc.strategy, func(t *testing.T) {
+			tx := newLegacyMatchTx(t, tc.title, "", "", "", []legacyMatchChapter{
+				{5, "第六章", "n:6"}, {11, "第11章", "n:11"}, {12, "归途上", "fuzzy fixture"},
+			})
+			book := &repository.Book{ID: tx.book, TotalChapters: 80}
+			ch, strategy, _, _, err := relocateChapter(t.Context(), tx, tx.user, book, tx.target, &tx.progress)
+			if err != nil || ch == nil || *ch.ChapterIndex != tc.want || strategy != tc.strategy {
+				t.Fatalf("chapter=%+v strategy=%q err=%v", ch, strategy, err)
+			}
+		})
+	}
+}
+
 func TestRelocationRechecksPollutedTargetExactHit(t *testing.T) {
 	// A current progress key can still hit a legacy target row for a different chapter.
 	for _, tc := range []struct {

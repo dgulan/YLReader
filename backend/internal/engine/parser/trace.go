@@ -96,6 +96,8 @@ func errorCode(err error) string {
 		return ""
 	}
 	switch {
+	case errors.Is(err, sandbox.ErrSandboxQueueTimeout):
+		return "service_unavailable"
 	case errors.Is(err, sandbox.ErrSandboxTimeout):
 		return "sandbox_timeout"
 	case errors.Is(err, sandbox.ErrSandboxOutputLimit):

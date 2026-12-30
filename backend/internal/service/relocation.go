@@ -27,6 +27,7 @@ func relocationOffset(ratio float64, count int) int32 {
 	}
 	return int32(math.Floor(math.Max(0, math.Min(1, ratio)) * float64(count)))
 }
+
 type relocationMemo struct {
 	targetTotal   *int
 	oldTotal      *int
@@ -136,6 +137,10 @@ func relocateChapterWithMemo(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book
 			}
 		}
 	}
+	// Bookmarks retain only the title when the previous catalogue is gone.
+	if key == "" && strings.TrimSpace(title) != "" {
+		key = textnorm.NormalizeChapter(title)
+	}
 	storedNumber, numbered := relocationKeyNumber(key)
 	var currentKey string
 	if numbered {
@@ -188,6 +193,7 @@ func relocateChapterWithMemo(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return nil, "", 0, 0, err
 			} else {
+				err = nil // No fuzzy match: keep the proportional index.
 				confidence = 0.3
 			}
 		}
@@ -198,6 +204,8 @@ func relocateChapterWithMemo(ctx context.Context, tx pgx.Tx, uid uuid.UUID, book
 			ch = cached
 			if ch == nil {
 				err = repository.ErrNotFound
+			} else {
+				err = nil
 			}
 		} else {
 			ch, err = chapters.GetByIndex(ctx, tx, uid, book.ID, source, idx)

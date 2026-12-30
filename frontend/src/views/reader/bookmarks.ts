@@ -49,7 +49,9 @@ export function useBookmarks(bookId: Ref<string>) {
     } catch (e) {
       if (current(token)) {
         if (accessLost(e)) items.value = []
-        error.value = e instanceof ApiError && e.status === 409 ? '此位置已有书签，备注未覆盖，请查看已有书签' : bookmarkError(e)
+        error.value = e instanceof ApiError && e.status === 409 && e.code !== 'chapter_identity_mismatch'
+          ? '此位置已有书签，备注未覆盖，请查看已有书签'
+          : bookmarkError(e)
       }
       return false
     } finally { if (current(token)) busy.value = false }

@@ -148,9 +148,10 @@ type epubNCX struct {
 
 // tocEntry 是打平后的目录项。
 type tocEntry struct {
-	Title    string
-	Href     string
-	HasChild bool
+	Title      string
+	Href       string
+	HasChild   bool
+	SubtreeEnd int
 }
 
 // Fold a ZIP name using the same Unicode simple-fold equivalence as
@@ -487,7 +488,9 @@ func extractEPUBTextSegments(data []byte, fragments []string) (string, string, [
 	offsets := make(map[string]int, len(fragments))
 	counts := make(map[string]int, len(fragments))
 	for _, f := range fragments {
-		offsets[f] = -1
+		if f != "" {
+			offsets[f] = -1
+		}
 	}
 	record := func(n *html.Node) {
 		for _, at := range n.Attr {
@@ -536,8 +539,17 @@ func extractEPUBTextSegments(data []byte, fragments []string) (string, string, [
 	}
 	if len(fragments) > 1 {
 		prev := -1
-		for _, f := range fragments {
-			if f == "" || counts[f] != 1 || offsets[f] <= prev {
+		for i, f := range fragments {
+			if f == "" {
+				// The first TOC entry for a file commonly omits an anchor
+				// while subsequent entries target fragments within that file.
+				if i != 0 {
+					return text, title, nil, nil
+				}
+				prev = 0
+				continue
+			}
+			if counts[f] != 1 || offsets[f] <= prev {
 				return text, title, nil, nil
 			}
 			prev = offsets[f]
@@ -894,6 +906,7 @@ func flattenNCX(ctx context.Context, points []ncxPoint, out *[]tocEntry) error {
 		if len(*out) >= epubMaxTOCEntries {
 			return fmt.Errorf("%w: epub toc entries exceed %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 		}
+		idx := len(*out)
 		*out = append(*out, tocEntry{
 			Title:    normalizeEPUBNavLineWrap(p.Label),
 			Href:     p.Content.Src,
@@ -902,6 +915,7 @@ func flattenNCX(ctx context.Context, points []ncxPoint, out *[]tocEntry) error {
 		if err := flattenNCX(ctx, p.Points, out); err != nil {
 			return err
 		}
+		(*out)[idx].SubtreeEnd = len(*out)
 	}
 	return nil
 }
@@ -979,6 +993,7 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 		}
 		// EPUB 3 uses an unlinked span in a list item to label a
 		// nested division. Keep that heading as a non-readable volume.
+		liEntryIdx := -1
 		if n.Type == html.ElementNode && n.Data == "li" {
 			var label *html.Node
 			hasChildren := false
@@ -998,6 +1013,7 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 					if len(entries) >= epubMaxTOCEntries {
 						return fmt.Errorf("%w: epub toc entries exceed %d limit", repository.ErrInvalidArgument, epubMaxTOCEntries)
 					}
+					liEntryIdx = len(entries)
 					entries = append(entries, tocEntry{Title: title, HasChild: true})
 				}
 			}
@@ -1023,14 +1039,22 @@ func parseEPUBNav(ctx context.Context, data []byte) ([]tocEntry, error) {
 						}
 					}
 				}
-				entries = append(entries, tocEntry{Title: title, Href: href, HasChild: hasChildren})
+				entries = append(entries, tocEntry{Title: title, Href: href, HasChild: hasChildren, SubtreeEnd: len(entries) + 1})
 			}
 			return nil
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			before := len(entries)
 			if err := walk(c); err != nil {
 				return err
 			}
+			if liEntryIdx < 0 && n.Type == html.ElementNode && n.Data == "li" &&
+				c.Type == html.ElementNode && c.Data == "a" && len(entries) > before {
+				liEntryIdx = before
+			}
+		}
+		if liEntryIdx >= 0 {
+			entries[liEntryIdx].SubtreeEnd = len(entries)
 		}
 		return nil
 	}
@@ -1407,18 +1431,39 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			return cachedSpineText{}, rerr
 		}
 		group := refs[target]
+		// A parent node pointing to the same file as a descendant (with no
+		// fragment, or the exact same fragment as that descendant) acts as a
+		// volume heading rather than duplicating its child's body.
+		isParentContainer := func(ref tocRef) bool {
+			entry := toc[ref.entry]
+			if !entry.HasChild {
+				return false
+			}
+			for _, other := range group {
+				if other.entry > ref.entry && other.entry < entry.SubtreeEnd {
+					if ref.fragment == "" || other.fragment == ref.fragment {
+						return true
+					}
+				}
+			}
+			return false
+		}
 		hasFragments := false
+		hasParentContainer := false
 		var fragments []string
 		var anchorRefs []tocRef
 		for _, ref := range group {
-			hasFragments = hasFragments || ref.hasFragment
-			if !ref.hasFragment && toc[ref.entry].HasChild {
+			if isParentContainer(ref) {
+				hasParentContainer = true
 				continue
+			}
+			if ref.fragment != "" {
+				hasFragments = true
 			}
 			fragments = append(fragments, ref.fragment)
 			anchorRefs = append(anchorRefs, ref)
 		}
-		split := len(group) > 1 && hasFragments
+		split := len(anchorRefs) > 1 && hasFragments
 		if !split {
 			fragments = nil
 		}
@@ -1431,26 +1476,21 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			return cachedSpineText{}, nil
 		}
 		item := cachedSpineText{text: text, title: title, ok: true}
-		if split {
+		if split || hasParentContainer {
 			item.segments = make(map[int]string, len(group))
-			if parts != nil {
+			for _, ref := range group {
+				item.segments[ref.entry] = ""
+			}
+			if split && parts != nil {
 				for i, ref := range anchorRefs {
 					item.segments[ref.entry] = parts[i]
 				}
-			} else {
+			} else if len(anchorRefs) > 0 {
 				// Keep all readable text once. Preserve unresolved leaf positions as
 				// empty chapters and parent rows as headings instead of cloning the body.
-				first := group[0].entry
-				for _, ref := range group {
-					if !toc[ref.entry].HasChild {
-						first = ref.entry
-						break
-					}
-				}
-				for _, ref := range group {
-					item.segments[ref.entry] = ""
-				}
-				item.segments[first] = text
+				item.segments[anchorRefs[0].entry] = text
+			} else if len(group) > 0 {
+				item.segments[group[len(group)-1].entry] = text
 			}
 		}
 		spineCache[target] = item

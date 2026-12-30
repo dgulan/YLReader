@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -187,6 +189,29 @@ func v2RestoreLockSQL() string {
 	return "LOCK TABLE " + strings.Join(tab, ",") + " IN EXCLUSIVE MODE NOWAIT"
 }
 
+const (
+	defaultV2StatementTimeout = "90s"
+	minV2StatementTimeoutMS   = int64(1000)
+	maxV2StatementTimeoutMS   = int64(math.MaxInt32)
+)
+
+// v2StatementTimeoutSetting derives PostgreSQL statement_timeout from ctx's
+// remaining deadline so operator --timeout values govern long COPY statements.
+func v2StatementTimeoutSetting(ctx context.Context) string {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return defaultV2StatementTimeout
+	}
+	ms := time.Until(deadline).Milliseconds()
+	if ms < minV2StatementTimeoutMS {
+		ms = minV2StatementTimeoutMS
+	}
+	if ms > maxV2StatementTimeoutMS {
+		ms = maxV2StatementTimeoutMS
+	}
+	return strconv.FormatInt(ms, 10) + "ms"
+}
+
 func v2BeginRestore(ctx context.Context, c *pgx.Conn) (pgx.Tx, error) {
 	tx, e := c.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if e != nil {
@@ -195,10 +220,11 @@ func v2BeginRestore(ctx context.Context, c *pgx.Conn) (pgx.Tx, error) {
 	// Use utility SET LOCAL statements + LOCK TABLE before any SELECT so the
 	// Repeatable Read snapshot is established strictly after exclusive table
 	// locks are held on product_database_identity and all target tables.
+	stmtTimeout := v2StatementTimeoutSetting(ctx)
 	for _, stmt := range []string{
 		`SET LOCAL search_path = pg_catalog, public`,
 		`SET LOCAL lock_timeout = '2s'`,
-		`SET LOCAL statement_timeout = '90s'`,
+		`SET LOCAL statement_timeout = '` + stmtTimeout + `'`,
 		`SET LOCAL TimeZone = 'UTC'`,
 		`SET LOCAL DateStyle = 'ISO, YMD'`,
 	} {
@@ -219,7 +245,8 @@ func v2Begin(ctx context.Context, c *pgx.Conn) (pgx.Tx, error) {
 	if e != nil {
 		return nil, e
 	}
-	if _, e = tx.Exec(ctx, `SELECT pg_catalog.set_config('search_path','pg_catalog,public',true),pg_catalog.set_config('lock_timeout','2s',true),pg_catalog.set_config('statement_timeout','90s',true),pg_catalog.set_config('TimeZone','UTC',true),pg_catalog.set_config('DateStyle','ISO, YMD',true)`); e != nil {
+	stmtTimeout := v2StatementTimeoutSetting(ctx)
+	if _, e = tx.Exec(ctx, `SELECT pg_catalog.set_config('search_path','pg_catalog,public',true),pg_catalog.set_config('lock_timeout','2s',true),pg_catalog.set_config('statement_timeout',$1,true),pg_catalog.set_config('TimeZone','UTC',true),pg_catalog.set_config('DateStyle','ISO, YMD',true)`, stmtTimeout); e != nil {
 		v2Rollback(tx)
 		return nil, e
 	}

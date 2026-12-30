@@ -1,6 +1,7 @@
 package fetcher
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/url"
@@ -33,7 +34,9 @@ func TestFixAuditP1_3ReleasedLeaseRedis(t *testing.T) {
 }
 func auditReleasedLease(t *testing.T, store combinedStore) {
 	l := NewDomainLimiter(store)
-	ctx := WithSource(t.Context(), uuid.NewString(), "1")
+	// This exercises the store's concurrency lease mode directly. A Legado
+	// "1" now refills after 1 ms, before the delayed release below.
+	ctx := context.WithValue(t.Context(), sourceContextKey{}, sourcePolicy{key: "yreader:test:source:" + uuid.NewString(), limit: 1})
 	u, _ := url.Parse("https://one-" + uuid.NewString() + ".invalid/")
 	v, _ := url.Parse("https://two-" + uuid.NewString() + ".invalid/")
 	release, err := l.acquire(ctx, u)

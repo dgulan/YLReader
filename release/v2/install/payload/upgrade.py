@@ -2,6 +2,7 @@
 """同代固定摘要升级：仅替换 App/Worker，绝不执行迁移或删除数据。"""
 import datetime
 import fcntl
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ REPOS = {"app":"ghcr.io/dgulan/ylreader", "worker":"ghcr.io/dgulan/ylreader-work
          "pg":"docker.io/library/postgres", "valkey":"docker.io/valkey/valkey"}
 KEYS = {r:"YLREADER_"+r.upper()+"_IMAGE" for r in REPOS}
 ROLES = {"app":"app", "worker1":"worker", "worker2":"worker", "pg":"pg", "valkey":"valkey",
-         "migrate":"app", "permissions":"pg"}
+         "valkey-cache":"valkey", "migrate":"app", "permissions":"pg"}
 VOLUMES = {"pg","cache","storage","cover_cache","ipc1","ipc2"}
 SCHEMA = r"schema-v2 check: ok \(instance [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\)\n?"
 
@@ -57,10 +58,37 @@ def fixed(ref, role):
     return re.fullmatch(re.escape(REPOS[role])+r"@sha256:[0-9a-f]{64}", ref) is not None
 
 
+def derive_valkey_cache_ip(values):
+    net = ipaddress.IPv4Network(values["YLREADER_V2_SUBNET"])
+    used = {
+        net.network_address,
+        net.broadcast_address,
+        net.network_address + 1,
+        ipaddress.IPv4Address(values["YLREADER_V2_PG_IP"]),
+        ipaddress.IPv4Address(values["YLREADER_V2_VALKEY_IP"]),
+    }
+    preferred = net.network_address + 12
+    if preferred in net and preferred not in used:
+        return str(preferred)
+    for host in net.hosts():
+        if host not in used:
+            return str(host)
+    raise SetupError("私网子网无可用地址分配给 valkey-cache")
+
+
 def changed_bytes(raw, values):
     # Preserve comments, ordering, line endings and every non-image byte.
-    return re.sub(rb"(?m)^(YLREADER_(?:APP|WORKER)_IMAGE)=([^\r\n]+)",
-                  lambda m:m[1]+b"="+values[m[1].decode()].encode("ascii"),raw)
+    out = re.sub(rb"(?m)^(YLREADER_(?:APP|WORKER)_IMAGE)=([^\r\n]+)",
+                 lambda m:m[1]+b"="+values[m[1].decode()].encode("ascii"),raw)
+    if "YLREADER_V2_VALKEY_CACHE_IP" in values and not re.search(rb"(?m)^YLREADER_V2_VALKEY_CACHE_IP=", out):
+        eol = b"\r\n" if b"\r\n" in out else b"\n"
+        line = b"YLREADER_V2_VALKEY_CACHE_IP=" + values["YLREADER_V2_VALKEY_CACHE_IP"].encode("ascii")
+        out, n = re.subn(rb"(?m)^(YLREADER_V2_VALKEY_IP=[^\r\n]+)", lambda m: m.group(1) + eol + line, out, count=1)
+        if n == 0:
+            if out and not out.endswith((b"\n", b"\r")):
+                out += eol
+            out += line + eol
+    return out
 
 
 def backup_env(path, raw):
@@ -105,13 +133,16 @@ def transition_record(cfg, project, raw, desired, rollback):
     backup=cfg.parent/name
     require(not rollback or rollback.absolute()==backup,"回退必须使用原始升级备份")
     before=private_bytes(backup)
-    original=read_config(ROOT,backup)[0]
+    original=read_config(ROOT,backup,allow_legacy_valkey_cache=True)[0]
     require(isinstance(record["before"],dict) and isinstance(record["target"],dict) and
             set(record["before"])==set(record["target"])=={KEYS["app"],KEYS["worker"]} and
             all(record["before"][KEYS[r]]==original[KEYS[r]] and
                 isinstance(record["target"][KEYS[r]],str) and fixed(record["target"][KEYS[r]],r) for r in ("app","worker")),
             "升级状态镜像身份不一致")
-    target=changed_bytes(before,record["target"])
+    target_map=dict(record["target"])
+    if "YLREADER_V2_VALKEY_CACHE_IP" not in original:
+        target_map["YLREADER_V2_VALKEY_CACHE_IP"]=derive_valkey_cache_ip(original)
+    target=changed_bytes(before,target_map)
     require(preflight.h(before)==record["original_sha256"] and preflight.h(target)==record["target_sha256"] and
             raw in (before,target) and desired==(before if rollback else target),
             "升级状态与当前配置或目标不一致")
@@ -120,7 +151,7 @@ def transition_record(cfg, project, raw, desired, rollback):
 
 def write_transition(state, project, backup, before, target, target_values, phase="prepared"):
     if backup is not None:
-        original=read_config(ROOT,backup)[0]
+        original=read_config(ROOT,backup,allow_legacy_valkey_cache=True)[0]
         backup_name=backup.name
     else:
         original=target_values
@@ -180,7 +211,7 @@ def matching_config(directory, tls_source, image, project):
             return False
         cfg = directory / ".env"
         raw = private_bytes(cfg)
-        values = read_config(ROOT, cfg)[0]
+        values = read_config(ROOT, cfg, allow_legacy_valkey_cache=True)[0]
         if private_bytes(cfg)!=raw or values["YLREADER_V2_TLS_DIR"]!=tls_source:
             return False
         if values[KEYS["app"]]==image:
@@ -189,7 +220,7 @@ def matching_config(directory, tls_source, image, project):
         # target config is installed. Only the exact validated journal and
         # original backup may establish that alternate App identity.
         _,backup,_,_,_=transition_record(cfg,project,raw,raw,None)
-        return backup is not None and read_config(ROOT,backup)[0][KEYS["app"]]==image
+        return backup is not None and read_config(ROOT,backup,allow_legacy_valkey_cache=True)[0][KEYS["app"]]==image
     except (OSError, ValueError, KeyError, RuntimeError):
         return False
 
@@ -311,7 +342,8 @@ def verify_rollback_package():
 
 def upgrade_locked(a,cfg):
     raw=private_bytes(cfg)
-    old,_,source,files=read_config(ROOT,cfg)
+    old,_,source,files=read_config(ROOT,cfg,allow_legacy_valkey_cache=not a.rollback)
+    legacy_valkey="YLREADER_V2_VALKEY_CACHE_IP" not in old
     compat=old.get("YLREADER_V2_COMPAT_MODE","modern")=="compat"
     require(all(fixed(old[k],r) for r,k in KEYS.items()),"当前镜像不是受支持的固定摘要")
     new=old.copy()
@@ -333,11 +365,14 @@ def upgrade_locked(a,cfg):
                 and set(book["images"])==set(REPOS),"必须为正式公开的四固定镜像安装包")
         images=book["images"]
         new.update({k:images[r]["ref"] for r,k in KEYS.items()})
+        if legacy_valkey:
+            new["YLREADER_V2_VALKEY_CACHE_IP"]=derive_valkey_cache_ip(old)
         desired=changed_bytes(raw,new)
     require(all(fixed(new[k],r) for r,k in KEYS.items()),"目标镜像不是受支持的固定摘要")
     require(all(old[KEYS[r]]==new[KEYS[r]] for r in ("pg","valkey")),
             "PG/Valkey 摘要变化；改走 BACKUP-RECOVERY.md Format 2 备份与独立恢复")
-    require(all(old[k]==new[k] for k in old if k not in (KEYS["app"],KEYS["worker"])),
+    require(all(old[k]==new[k] for k in old if k not in (KEYS["app"],KEYS["worker"])) and
+            (set(new)-set(old) <= ({"YLREADER_V2_VALKEY_CACHE_IP"} if legacy_valkey else set())),
             "只允许改变 App/Worker 镜像")
     state,saved_backup,original_raw,target_raw,has_transition=transition_record(cfg,a.project_name,raw,desired,a.rollback)
     if saved_backup is not None:
@@ -376,7 +411,7 @@ def upgrade_locked(a,cfg):
         require(len(mounts)==len(tls) and all(v.get("type")=="bind" and v.get("read_only") is True and
                 v.get("source")==tls.get(v["target"]) for v in mounts),"TLS 挂载不一致")
         require(set(app.get("networks",{}))==set(model["networks"]) and
-                all(set(model["services"][r].get("networks",{}))=={"private"} for r in ("pg","valkey","migrate")) and
+                all(set(model["services"][r].get("networks",{}))=={"private"} for r in ("pg","valkey","valkey-cache","migrate")) and
                 all(model["services"][r].get("network_mode")=="none" and not model["services"][r].get("networks")
                     for r in ("worker1","worker2","permissions")),"服务网络隔离不一致")
         # Do not allow Compose to create a replacement network or named data volume.
@@ -396,12 +431,14 @@ def upgrade_locked(a,cfg):
             with tempfile.NamedTemporaryFile(prefix=".env.upgrade-",dir=cfg.parent,delete=False) as f:
                 transition_tmp=Path(f.name)
                 f.write(alternate_raw)
-            alternate=read_config(ROOT,transition_tmp)[0]
+            alternate=read_config(ROOT,transition_tmp,allow_legacy_valkey_cache=True)[0]
         def observed(final=False):
             active={}
-            for service in ("pg","valkey","worker1","worker2","app"):
+            for service in ("pg","valkey","valkey-cache","worker1","worker2","app"):
                 sid=command(c+["ps","--all","--quiet",service]).strip()
-                if not final and not sid and (a.rollback or has_transition) and service in ("app","worker1","worker2"):
+                if not final and not sid and (
+                        (service=="valkey-cache" and (legacy_valkey or has_transition)) or
+                        ((a.rollback or has_transition) and service in ("app","worker1","worker2"))):
                     active[service]=(None,None,{},None)
                     continue
                 require(re.fullmatch(r"[a-f0-9]{12,64}",sid),"无法唯一识别项目服务")
@@ -412,10 +449,16 @@ def upgrade_locked(a,cfg):
                         labels.get("com.docker.compose.service")==service,"容器项目或服务不匹配")
                 installed=[Path(p) for p in labels["com.docker.compose.project.config_files"].split(",")]
                 parent=installed[0].parent
-                require(installed==[parent/f for f in files] and parent.is_absolute() and
-                        all(p.is_file() and not p.is_symlink() and p.read_bytes()==(ROOT/p.name).read_bytes()
-                            for p in installed+[parent/"bootstrap-postgres.sh"]),
-                        "现有 Compose 链或内容变化；请使用独立备份恢复流程")
+                if not legacy_valkey or (final and service in ("app","valkey","valkey-cache")):
+                    require(installed==[parent/f for f in files] and parent.is_absolute() and
+                            all(p.is_file() and not p.is_symlink() and p.read_bytes()==(ROOT/p.name).read_bytes()
+                                for p in installed+[parent/"bootstrap-postgres.sh"]),
+                            "现有 Compose 链或内容变化；请使用独立备份恢复流程")
+                else:
+                    require(installed==[parent/f for f in files] and parent.is_absolute() and
+                            all(p.is_file() and not p.is_symlink() for p in installed+[parent/"bootstrap-postgres.sh"]) and
+                            (parent/"bootstrap-postgres.sh").read_bytes()==(ROOT/"bootstrap-postgres.sh").read_bytes(),
+                            "现有 Compose 链或初始化脚本不可用；请使用独立备份恢复流程")
                 role=ROLES[service]; ref=row["Config"]["Image"]
                 require((ref==new[KEYS[role]]) if final else (ref==old[KEYS[role]] or (a.rollback and ref==new[KEYS[role]]) or
                         (alternate is not None and ref==alternate[KEYS[role]])),
@@ -426,12 +469,13 @@ def upgrade_locked(a,cfg):
                 expected=command(compose(parent,effective,a.project_name,files)+["config","--hash",service]).strip()
                 require(re.fullmatch(service+r" [a-f0-9]{64}",expected) and
                         expected==service+" "+labels.get("com.docker.compose.config-hash",""),"现有容器配置已漂移")
-                if service in ("pg","valkey"):
+                if service in ("pg","valkey","valkey-cache"):
                     require(row["State"]["Status"]=="running" and row["State"]["Health"]["Status"]=="healthy",
                             "PG/Valkey 必须运行且健康")
                 active[service]=(ref,parent,row["State"],row.get("Image"))
             return active
         active=observed()
+        valkey_cache_needed=legacy_valkey or active["valkey-cache"][0] is None or active["valkey-cache"][2].get("Status")!="running"
         worker_changed=any(active[w][0]!=new[KEYS["worker"]] or
                            active[w][2].get("Status")!="running" for w in ("worker1","worker2"))
         # Validate exact target references and retain the Engine identity associated
@@ -469,13 +513,13 @@ def upgrade_locked(a,cfg):
                 require(ref==new[KEYS[role]] and isinstance(identity,str) and identity==ready[role],
                         "运行镜像身份与目标不一致："+service)
                 require(status.get("Status")=="running" and
-                        (service not in ("pg","valkey","app") or status.get("Health",{}).get("Status")=="healthy"),
+                        (service not in ("pg","valkey","valkey-cache","app") or status.get("Health",{}).get("Status")=="healthy"),
                         "运行服务尚未就绪："+service)
         ready=loaded()
         missing=set(REPOS)-set(ready)
         require(missing <= {r for r in ("app","worker") if a.rollback or old[KEYS[r]]!=new[KEYS[r]]},
                 "固定数据镜像或未更换镜像缺失/身份不符；拒绝升级")
-        if not a.rollback and raw==desired and active["app"][0]==new[KEYS["app"]] and active["app"][1]==ROOT and not worker_changed and all(
+        if not a.rollback and raw==desired and active["app"][0]==new[KEYS["app"]] and active["app"][1]==ROOT and not worker_changed and not valkey_cache_needed and all(
                 active[s][2]["Status"]=="running" for s in active) and active["app"][2].get("Health",{}).get("Status")=="healthy":
             completed(active,ready)
             if has_transition:
@@ -520,6 +564,10 @@ def upgrade_locked(a,cfg):
             os.fsync(f.fileno())
         os.replace(tmp,cfg)
         sync_directory(cfg.parent)
+        if legacy_valkey:
+            command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","--wait","--wait-timeout","90","valkey"])
+        if valkey_cache_needed:
+            command(c+["up","-d","--no-deps","--no-build","--pull","never","--wait","--wait-timeout","90","valkey-cache"])
         if worker_changed:
             command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","worker1","worker2"])
         command(c+["up","-d","--no-deps","--force-recreate","--no-build","--pull","never","--wait","--wait-timeout","90","app"])

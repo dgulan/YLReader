@@ -152,7 +152,7 @@ def check_healthcheck_render(model,compat=False):
  # A parser which silently drops required healthcheck fields is not qualified.
  services=model.get('services') if isinstance(model,dict) else None
  check(isinstance(services,dict),'Compose healthcheck render unavailable')
- for role,period,timeout,retries in (('pg','30s','2s',4),('valkey','20s','2s',3),('app','30s','4s',3)):
+ for role,period,timeout,retries in (('pg','30s','2s',4),('valkey','20s','2s',3),('valkey-cache','20s','2s',3),('app','30s','4s',3)):
   service=services.get(role)
   hc=service.get('healthcheck') if isinstance(service,dict) else None
   if compat:
@@ -361,8 +361,8 @@ def config():
   check(values['YLREADER_V2_PUBLIC_BOUNDARY']=='confirmed','operator must verify isolated public port-forward boundary')
   check(pathlib.Path(values['YLREADER_V2_TLS_DIR']).resolve()!=pathlib.Path(values['YLREADER_V2_PUBLIC_TLS_DIR']).resolve(),'public TLS directory must be separate')
  net=ipaddress.IPv4Network(values['YLREADER_V2_SUBNET'])
- addr=[ipaddress.IPv4Address(values[x]) for x in ['YLREADER_V2_PG_IP','YLREADER_V2_VALKEY_IP']]
- check(rfc1918(net.network_address) and rfc1918(net.broadcast_address) and len(set(addr))==2 and all(v in net and v not in (net.network_address,net.broadcast_address,net.network_address+1) for v in addr),'private RFC1918 IPv4 subnet/addresses')
+ addr=[ipaddress.IPv4Address(values[x]) for x in ['YLREADER_V2_PG_IP','YLREADER_V2_VALKEY_IP','YLREADER_V2_VALKEY_CACHE_IP']]
+ check(rfc1918(net.network_address) and rfc1918(net.broadcast_address) and len(set(addr))==3 and all(v in net and v not in (net.network_address,net.broadcast_address,net.network_address+1) for v in addr),'private RFC1918 IPv4 subnet/addresses')
  egress=ipaddress.IPv4Network(values['YLREADER_V2_EGRESS_SUBNET']) if enabled else None
  if egress is not None:check(rfc1918(egress.network_address) and rfc1918(egress.broadcast_address) and egress.prefixlen<=29 and not net.overlaps(egress),'egress subnet must be disjoint RFC1918')
  book=json.loads((root/'IMAGE-IDENTITIES.json').read_text())
@@ -382,7 +382,7 @@ def config():
  check_compose_version(docker,env,enabled,compat=compat)
  cmp=json_cmd(cmd,env,'effective Compose render unavailable')
  check_healthcheck_render(cmp,compat=compat)
- roles={'app':'app','migrate':'app','worker1':'worker','worker2':'worker','permissions':'pg','pg':'pg','valkey':'valkey'}
+ roles={'app':'app','migrate':'app','worker1':'worker','worker2':'worker','permissions':'pg','pg':'pg','valkey':'valkey','valkey-cache':'valkey'}
  check(set(cmp['services'])==set(roles),'service topology changed')
  nets=cmp['networks']
  if compat:
@@ -412,8 +412,10 @@ def config():
   if k in ('worker1','worker2','permissions'):
    check(s.get('network_mode')=='none' and not n,'isolated service has network: '+k)
   if k.startswith('worker'):check(s.get('read_only') and s.get('user')=='10001:10001','Worker isolation mismatch')
-  if k in ('pg','valkey','migrate'):check(set(n)=={'private'},'non-App service escaped private network: '+k)
-  if k in ('pg','valkey'):check((n['private'] or {}).get('ipv4_address')==values['YLREADER_V2_'+('PG' if k=='pg' else 'VALKEY')+'_IP'],'data service address mismatch: '+k)
+  if k in ('pg','valkey','valkey-cache','migrate'):check(set(n)=={'private'},'non-App service escaped private network: '+k)
+  if k in ('pg','valkey','valkey-cache'):
+   ip_key={'pg':'YLREADER_V2_PG_IP','valkey':'YLREADER_V2_VALKEY_IP','valkey-cache':'YLREADER_V2_VALKEY_CACHE_IP'}[k]
+   check((n['private'] or {}).get('ipv4_address')==values[ip_key],'data service address mismatch: '+k)
   if k!='app':check(not s.get('ports'),'unexpected public service port')
  ap=cmp['services']['app']
  ports=ap.get('ports') or []

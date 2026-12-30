@@ -15,6 +15,8 @@ const props = defineProps<{
   chapterTitle: string
   isOverridden: boolean
   stale?: boolean
+  activeSourceId?: string | null
+  activeChapterUrl?: string
 }>()
 
 const emit = defineEmits<{ updated: [chapterIndex: number] }>()
@@ -59,11 +61,15 @@ function snapshot() {
   const token = generation
   const book = props.bookId
   const index = props.chapterIndex
+  const activeSourceId = props.activeSourceId ?? undefined
+  const activeChapterUrl = props.activeChapterUrl?.trim() || undefined
   const owner = openedOwner, session = openedSession
   const signal = controller.signal
   return {
     book,
     index,
+    activeSourceId,
+    activeChapterUrl,
     key: fence.key(owner, book, 'override:'+index),
     signal,
     valid: () =>
@@ -121,9 +127,12 @@ async function submitOverride() {
   error.value = ''
   const intent = fence.begin(at.key,{kind:'override',url,source:sourceId.value||undefined}); blocked.value=true
   try {
-    const payload: Model<'ChapterOverrideCreate'> = sourceId.value
-      ? { chapter_url: url, source_id: sourceId.value }
-      : { chapter_url: url }
+    const payload: Model<'ChapterOverrideCreate'> = {
+      chapter_url: url,
+      ...(sourceId.value ? { source_id: sourceId.value } : {}),
+      ...(at.activeSourceId ? { active_source_id: at.activeSourceId } : {}),
+      ...(at.activeChapterUrl ? { active_chapter_url: at.activeChapterUrl } : {}),
+    }
     const result = await withDeadline(signal => api.setChapterOverride(at.book, at.index, payload, anySignal([at.signal, signal])))
     fence.complete(at.key,intent)
     if (!at.valid()) return

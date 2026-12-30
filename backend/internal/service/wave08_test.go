@@ -132,6 +132,9 @@ func (db *wave08DB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 		return legacyMatchRow(func(d ...any) error {
 			*d[0].(*uuid.UUID), *d[1].(*uuid.UUID), *d[2].(*repository.BookType) = db.book, db.user, db.bookType
 			*d[13].(**uuid.UUID), *d[14].(**string) = &db.active, &db.activeURL
+			if strings.Contains(sql, "LEFT JOIN reading_progress") {
+				*d[19].(*int64), *d[24].(*int32), *d[25].(*int32) = 3, 2, 17
+			}
 			return nil
 		})
 	case strings.Contains(sql, "FROM book_sources WHERE") && strings.Contains(sql, "FOR SHARE"):
@@ -142,7 +145,7 @@ func (db *wave08DB) QueryRow(_ context.Context, sql string, args ...any) pgx.Row
 	case strings.Contains(sql, "FROM book_sources WHERE"):
 		return legacyMatchRow(func(d ...any) error {
 			*d[0].(*uuid.UUID), *d[1].(*uuid.UUID), *d[2].(*string) = db.src.ID, db.user, db.src.BookSourceURL
-			*d[6].(*bool), *d[10].(**string), *d[15].(*json.RawMessage), *d[19].(*int64) = true, db.src.Charset, db.src.Rules, db.src.Version
+			*d[6].(*bool), *d[10].(**string), *d[15].(*json.RawMessage), *d[19].(*int64) = db.src.Enabled, db.src.Charset, db.src.Rules, db.src.Version
 			return nil
 		})
 	case strings.Contains(sql, "FROM book_source_mappings"):

@@ -31,6 +31,7 @@ func TestMapErrorToCode(t *testing.T) {
 		{"body-too-large", fetcher.ErrBodyTooLarge, http.StatusBadGateway, "response_too_large"},
 		{"redirect-limit", fetcher.ErrRedirectTooMany, http.StatusBadGateway, "redirect_limit"},
 		{"upstream", fmt.Errorf("%w: boom", fetcher.ErrUpstreamError), http.StatusBadGateway, "source_request_failed"},
+		{"sandbox-queue", fmt.Errorf("waiting: %w", sandbox.ErrSandboxQueueTimeout), http.StatusServiceUnavailable, "service_unavailable"},
 		{"sandbox-timeout", sandbox.ErrSandboxTimeout, http.StatusGatewayTimeout, "sandbox_timeout"},
 		{"sandbox-output", sandbox.ErrSandboxOutputLimit, http.StatusUnprocessableEntity, "sandbox_output_limit"},
 		{"sandbox-panic", sandbox.ErrSandboxPanic, http.StatusInternalServerError, "sandbox_panic"},
@@ -40,6 +41,7 @@ func TestMapErrorToCode(t *testing.T) {
 		{"not-found", repository.ErrNotFound, http.StatusNotFound, "not_found"},
 		{"duplicate", repository.ErrDuplicate, http.StatusConflict, "conflict"},
 		{"version-conflict", repository.ErrVersionConflict, http.StatusConflict, "conflict"},
+		{"chapter-identity-mismatch", service.ErrChapterIdentityMismatch, http.StatusConflict, "chapter_identity_mismatch"},
 		{"invalid-argument", repository.ErrInvalidArgument, http.StatusBadRequest, "validation_error"},
 		// v1.3：通用 422 语义码（DEF-OAS-04/07 闭环）。
 		{"unprocessable", fmt.Errorf("%w: local book", service.ErrUnprocessable), http.StatusUnprocessableEntity, "unprocessable_entity"},
@@ -56,6 +58,7 @@ func TestMapErrorToCode(t *testing.T) {
 func TestMessageForCodeIsSafe(t *testing.T) {
 	codes := []string{
 		"validation_error", "unprocessable_entity", "unauthorized", "forbidden", "not_found", "conflict",
+		"chapter_identity_mismatch",
 		"source_request_failed", "source_timeout", "blocked_private_address",
 		"sandbox_timeout", "rule_execution_failed", "internal_error",
 	}

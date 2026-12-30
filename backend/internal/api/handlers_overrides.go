@@ -3,8 +3,10 @@ package api
 import (
 	"math"
 	"net/http"
+	"strings"
 
 	"yreader/backend/internal/repository"
+	"yreader/backend/internal/service"
 )
 
 // SetChapterOverride 处理 POST /books/{bookId}/chapters/{chapterIndex}/override。
@@ -15,11 +17,19 @@ func (s *Server) SetChapterOverride(w http.ResponseWriter, r *http.Request, book
 		return
 	}
 	var req ChapterOverrideCreate
-	if err := decodeJSON(w, r, &req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil || (req.ActiveChapterUrl != nil && strings.IndexByte(*req.ActiveChapterUrl, 0) >= 0) {
 		writeErrorCode(w, r, http.StatusBadRequest, "validation_error")
 		return
 	}
-	ov, src, preview, err := s.Overrides.SetWithPreview(r.Context(), uid, bookId, int32(chapterIndex), req.ChapterUrl, req.SourceId)
+	var expectedIdentity service.ExpectedChapterIdentity
+	if req.ActiveSourceId != nil {
+		sid := *req.ActiveSourceId
+		expectedIdentity.SourceID = &sid
+	}
+	if req.ActiveChapterUrl != nil {
+		expectedIdentity.ChapterURL = *req.ActiveChapterUrl
+	}
+	ov, src, preview, err := s.Overrides.SetWithPreviewAndIdentity(r.Context(), uid, bookId, int32(chapterIndex), req.ChapterUrl, req.SourceId, expectedIdentity)
 	if err != nil {
 		writeError(w, r, err)
 		return

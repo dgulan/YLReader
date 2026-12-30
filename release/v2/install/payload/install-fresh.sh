@@ -23,5 +23,5 @@ pattern='^schema-v2 check: ok \(instance ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 [[ $checked =~ $pattern ]] || { echo 'Unexpected database identity; App not started' >&2; exit 1; }
 instance=${BASH_REMATCH[1]}
 c run --rm --no-deps -T migrate schema-v2 username-acl-enable "--instance=$instance" --production-confirm-db=ylreader_v2
-c up -d --no-build --pull never --wait --wait-timeout 90 valkey worker1 worker2
+c up -d --no-build --pull never --wait --wait-timeout 90 valkey valkey-cache worker1 worker2
 c up -d --no-deps --no-build --pull never --wait --wait-timeout 90 app

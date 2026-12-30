@@ -822,7 +822,7 @@ export interface components {
          */
         Error: {
             /** @enum {string} */
-            code: "validation_error" | "unprocessable_entity" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "progress_conflict" | "session_account_changed" | "service_unavailable" | "source_disabled" | "precondition_required" | "unsupported_rule" | "rule_execution_failed" | "sandbox_output_limit" | "relocation_failed" | "payload_too_large" | "rate_limited" | "source_request_failed" | "response_too_large" | "redirect_limit" | "source_timeout" | "import_timeout" | "import_busy" | "import_preview_changed" | "sandbox_timeout" | "unsafe_url" | "blocked_private_address" | "sandbox_panic" | "internal_error" | "no_matching_source" | "override_not_found";
+            code: "validation_error" | "unprocessable_entity" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "progress_conflict" | "chapter_identity_mismatch" | "session_account_changed" | "service_unavailable" | "source_disabled" | "precondition_required" | "unsupported_rule" | "rule_execution_failed" | "sandbox_output_limit" | "relocation_failed" | "payload_too_large" | "rate_limited" | "source_request_failed" | "response_too_large" | "redirect_limit" | "source_timeout" | "import_timeout" | "import_busy" | "import_preview_changed" | "sandbox_timeout" | "unsafe_url" | "blocked_private_address" | "sandbox_panic" | "internal_error" | "no_matching_source" | "override_not_found";
             message: string;
             request_id?: string;
             details?: {
@@ -1318,6 +1318,13 @@ export interface components {
              * @description 可选；省略时按 chapter_url 的规范化 host 在用户启用书源中自动匹配；显式传入时跳过 host 匹配校验（用于镜像站场景），但仍校验该书源属于当前用户且 enabled=true
              */
             source_id?: string | null;
+            /**
+             * Format: uuid
+             * @description 可选；发起覆盖时客户端所见的激活书源 UUID。服务端在书籍行锁内核对，若与当前 active_source_id 不一致返回 409 chapter_identity_mismatch。
+             */
+            active_source_id?: string;
+            /** @description 可选；发起覆盖时客户端所见的激活书源目标章节 URL。服务端在书籍行锁内核对，若与当前目录该序号章节 URL 不一致返回 409 chapter_identity_mismatch。 */
+            active_chapter_url?: string;
         };
         /** @enum {string} */
         OverrideStatus: "active" | "stale";
@@ -1373,6 +1380,13 @@ export interface components {
             /** Format: date-time */
             client_updated_at?: string;
             device_id?: string;
+            /**
+             * Format: uuid
+             * @description 可选；客户端打开章节时的激活书源 UUID。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。
+             */
+            source_id?: string;
+            /** @description 可选；客户端打开章节时的激活书源章节 URL。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。 */
+            chapter_url?: string;
         };
         ProgressConflict: {
             error: components["schemas"]["Error"] & {
@@ -1461,6 +1475,13 @@ export interface components {
             chapter_title: string;
             excerpt?: string;
             note?: string;
+            /**
+             * Format: uuid
+             * @description 可选；客户端创建书签时的激活书源 UUID。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。
+             */
+            source_id?: string;
+            /** @description 可选；客户端创建书签时的激活书源章节 URL。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。 */
+            chapter_url?: string;
         };
         ReplaceRule: {
             /** Format: uuid */

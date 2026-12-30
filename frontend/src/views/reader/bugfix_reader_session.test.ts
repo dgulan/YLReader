@@ -208,12 +208,21 @@ it('P2-6 retains opened chapter if second ratio progress lookup fails',async()=>
  function awaitableArticle(){const node=host!.querySelector<HTMLElement>('.reader-article'); return !!node && node.style.display!=='none' && !!node.textContent?.includes('合成正文')}
  expect(await db.positions.get(key)).toBeDefined()
 })
-it('P2-3 override refresh updates cached directory to match offline refreshed content',async()=>{
- const q=await open()
+function mockBookWithProgress() {
+  vi.mocked(api.book).mockResolvedValue({
+    id, name:'合成书', author:'', book_type:'online', status:'unknown', active_source_id:source,
+    total_chapters:1, version:1, created_at:'', updated_at:'', progress:{...base},
+  })
+}
+
+it.each([false, true])('P2-3 override refresh updates cached directory to match offline refreshed content (progress=%s)',async withProgress=>{
+ const q=await open(false, async () => { if (withProgress) mockBookWithProgress() })
  vi.spyOn(api,'sources').mockResolvedValue({items:[],total:0,page:1,page_size:100})
  vi.spyOn(api,'setChapterOverride').mockResolvedValue({book_id:id,chapter_index:0,source_id:'override',source_name:'Fixture',chapter_url:'https://fixture.invalid/new',content_preview:'合成正文',status:'active',created_at:'',updated_at:''})
  const target = {...row,is_overridden:true,override_status:'active' as const,override_source_id:'override',override_url:'https://fixture.invalid/new',override_source_version:3}
- vi.mocked(api.chapters).mockResolvedValue({book_id:id,source_id:source,source_version:1,total:1,items:[target]})
+ // For the partial TOC, only overrideUpdated can fill in the source and URL from the body.
+ const refreshed = withProgress ? {...row, is_overridden:true} : target
+ vi.mocked(api.chapters).mockResolvedValue({book_id:id,source_id:source,source_version:1,total:1,items:[refreshed]})
  vi.mocked(api.content).mockResolvedValue({chapter:target,source_id:'override',source_version:3,cached:true,is_overridden:true,word_count:12,content:'合成替换正文'})
  const btn=(t:string)=>[...host!.querySelectorAll('button')].find(b=>b.textContent?.trim()===t)!
  btn('设置').click();await vi.waitFor(()=>expect(btn('单章换源')).toBeDefined());btn('单章换源').click()
@@ -226,7 +235,26 @@ it('P2-3 override refresh updates cached directory to match offline refreshed co
  expect(vi.mocked(api.content).mock.calls.at(-1)?.[3]).not.toBe(true)
  await vi.waitFor(async()=>expect((await db.chapters.get(key+':0'))?.content).toMatchObject({source_id:'override',source_version:3,chapter:target}))
  await vi.waitFor(async()=>expect((await db.books.get(key))?.toc.items[0]).toMatchObject({is_overridden:true,override_source_id:'override',override_url:'https://fixture.invalid/new'}))
+ if (withProgress) expect((await db.books.get(key))?.book.progress).toEqual(base)
+ expect(host!.textContent).not.toContain('本机目录缓存不可用')
  expect(q.save).not.toHaveBeenCalled()
+})
+
+it('persists a refreshed directory and matching body when the book has nested progress', async () => {
+  const target = { ...row, url: 'https://fixture.invalid/moved', title: '新章名' }
+  await open(false, async () => {
+    mockBookWithProgress()
+    vi.mocked(api.chapters)
+      .mockResolvedValueOnce({ book_id:id, source_id:source, source_version:1, total:1, items:[row] })
+      .mockResolvedValueOnce({ book_id:id, source_id:source, source_version:2, total:1, items:[target] })
+    vi.mocked(api.content).mockResolvedValue({
+      chapter:target, source_id:source, source_version:2, is_overridden:false, cached:false, word_count:4, content:'合成正文',
+    })
+  })
+  expect(api.chapters).toHaveBeenCalledTimes(2)
+  expect(await db.books.get(key)).toMatchObject({ book:{ progress:base }, toc:{ source_version:2, items:[target] } })
+  expect((await db.chapters.get(key+':0'))?.content.chapter).toEqual(target)
+  expect(host!.textContent).not.toContain('本机目录缓存不可用')
 })
 
 it('R2-FE02 remote resolution cannot replace an unseen peer draft', async () => {

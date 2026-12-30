@@ -113,6 +113,7 @@ func TestWave07ReplacementPipeline(t *testing.T) {
 		{"json_capture", `$.url##^http://(.*)##https://$1`, data, "https://fixture.invalid/p?a=1"},
 		{"template_then_clean", `{{$.url}}##\?.*##`, data, "http://fixture.invalid/p"},
 		{"ordinary_capture", `:(a)(b)##(a)##$1$1`, "ab", "aa"},
+		{"chapter_capture", `$.title##^(\d+)、##第$1章`, `{"title":"12、风起"}`, "第12章风起"},
 		{"ordinary_body_reference", "prefix-$0", "data", "prefix-data"},
 		{"selector_template", `@css:a[href="{{selectorTarget}}"]@text##item##book`, `<a href="/book">item</a>`, "book"},
 		{"invalid_replace", `$.url##[##oops`, data, "http://fixture.invalid/p?a=1"},

@@ -17,6 +17,11 @@ it('separates all failed, no sources, verified no match, and mixed no-match from
   expect(searchCompletionMessage(result(0, 1), 0)).toContain('没有书源成功返回')
   expect(searchCompletionMessage(result(2, 1), 1)).toContain('找到 1 本')
 })
+it('reports local congestion separately from source timeouts', () => {
+  expect(searchFailureSummary([{ code: 'service_unavailable' }, { code: 'sandbox_timeout' }])).toEqual([
+    { label: '搜索服务暂不可用，请稍后重试', count: 1 }, { label: '书源处理超时', count: 1 },
+  ])
+})
 it('groups stable codes, folds unknown codes and excludes all server text and source IDs', () => {
   const groups=searchFailureSummary([failure, {...failure, code:'unsafe_url'}, failure, {...failure, code:'unknown synthetic'}])
   expect(groups).toEqual([

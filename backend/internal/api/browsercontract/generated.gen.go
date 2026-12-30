@@ -91,38 +91,39 @@ const (
 
 // Defines values for ErrorCode.
 const (
-	ErrorCodeBlockedPrivateAddress ErrorCode = "blocked_private_address"
-	ErrorCodeConflict              ErrorCode = "conflict"
-	ErrorCodeForbidden             ErrorCode = "forbidden"
-	ErrorCodeImportBusy            ErrorCode = "import_busy"
-	ErrorCodeImportPreviewChanged  ErrorCode = "import_preview_changed"
-	ErrorCodeImportTimeout         ErrorCode = "import_timeout"
-	ErrorCodeInternalError         ErrorCode = "internal_error"
-	ErrorCodeMethodNotAllowed      ErrorCode = "method_not_allowed"
-	ErrorCodeNoMatchingSource      ErrorCode = "no_matching_source"
-	ErrorCodeNotFound              ErrorCode = "not_found"
-	ErrorCodeOverrideNotFound      ErrorCode = "override_not_found"
-	ErrorCodePayloadTooLarge       ErrorCode = "payload_too_large"
-	ErrorCodePreconditionRequired  ErrorCode = "precondition_required"
-	ErrorCodeProgressConflict      ErrorCode = "progress_conflict"
-	ErrorCodeRateLimited           ErrorCode = "rate_limited"
-	ErrorCodeRedirectLimit         ErrorCode = "redirect_limit"
-	ErrorCodeRelocationFailed      ErrorCode = "relocation_failed"
-	ErrorCodeResponseTooLarge      ErrorCode = "response_too_large"
-	ErrorCodeRuleExecutionFailed   ErrorCode = "rule_execution_failed"
-	ErrorCodeSandboxOutputLimit    ErrorCode = "sandbox_output_limit"
-	ErrorCodeSandboxPanic          ErrorCode = "sandbox_panic"
-	ErrorCodeSandboxTimeout        ErrorCode = "sandbox_timeout"
-	ErrorCodeServiceUnavailable    ErrorCode = "service_unavailable"
-	ErrorCodeSessionAccountChanged ErrorCode = "session_account_changed"
-	ErrorCodeSourceDisabled        ErrorCode = "source_disabled"
-	ErrorCodeSourceRequestFailed   ErrorCode = "source_request_failed"
-	ErrorCodeSourceTimeout         ErrorCode = "source_timeout"
-	ErrorCodeUnauthorized          ErrorCode = "unauthorized"
-	ErrorCodeUnprocessableEntity   ErrorCode = "unprocessable_entity"
-	ErrorCodeUnsafeUrl             ErrorCode = "unsafe_url"
-	ErrorCodeUnsupportedRule       ErrorCode = "unsupported_rule"
-	ErrorCodeValidationError       ErrorCode = "validation_error"
+	ErrorCodeBlockedPrivateAddress   ErrorCode = "blocked_private_address"
+	ErrorCodeChapterIdentityMismatch ErrorCode = "chapter_identity_mismatch"
+	ErrorCodeConflict                ErrorCode = "conflict"
+	ErrorCodeForbidden               ErrorCode = "forbidden"
+	ErrorCodeImportBusy              ErrorCode = "import_busy"
+	ErrorCodeImportPreviewChanged    ErrorCode = "import_preview_changed"
+	ErrorCodeImportTimeout           ErrorCode = "import_timeout"
+	ErrorCodeInternalError           ErrorCode = "internal_error"
+	ErrorCodeMethodNotAllowed        ErrorCode = "method_not_allowed"
+	ErrorCodeNoMatchingSource        ErrorCode = "no_matching_source"
+	ErrorCodeNotFound                ErrorCode = "not_found"
+	ErrorCodeOverrideNotFound        ErrorCode = "override_not_found"
+	ErrorCodePayloadTooLarge         ErrorCode = "payload_too_large"
+	ErrorCodePreconditionRequired    ErrorCode = "precondition_required"
+	ErrorCodeProgressConflict        ErrorCode = "progress_conflict"
+	ErrorCodeRateLimited             ErrorCode = "rate_limited"
+	ErrorCodeRedirectLimit           ErrorCode = "redirect_limit"
+	ErrorCodeRelocationFailed        ErrorCode = "relocation_failed"
+	ErrorCodeResponseTooLarge        ErrorCode = "response_too_large"
+	ErrorCodeRuleExecutionFailed     ErrorCode = "rule_execution_failed"
+	ErrorCodeSandboxOutputLimit      ErrorCode = "sandbox_output_limit"
+	ErrorCodeSandboxPanic            ErrorCode = "sandbox_panic"
+	ErrorCodeSandboxTimeout          ErrorCode = "sandbox_timeout"
+	ErrorCodeServiceUnavailable      ErrorCode = "service_unavailable"
+	ErrorCodeSessionAccountChanged   ErrorCode = "session_account_changed"
+	ErrorCodeSourceDisabled          ErrorCode = "source_disabled"
+	ErrorCodeSourceRequestFailed     ErrorCode = "source_request_failed"
+	ErrorCodeSourceTimeout           ErrorCode = "source_timeout"
+	ErrorCodeUnauthorized            ErrorCode = "unauthorized"
+	ErrorCodeUnprocessableEntity     ErrorCode = "unprocessable_entity"
+	ErrorCodeUnsafeUrl               ErrorCode = "unsafe_url"
+	ErrorCodeUnsupportedRule         ErrorCode = "unsupported_rule"
+	ErrorCodeValidationError         ErrorCode = "validation_error"
 )
 
 // Defines values for ImportRequestConflictMode.
@@ -181,38 +182,39 @@ const (
 
 // Defines values for ProgressConflictErrorCode.
 const (
-	ProgressConflictErrorCodeBlockedPrivateAddress ProgressConflictErrorCode = "blocked_private_address"
-	ProgressConflictErrorCodeConflict              ProgressConflictErrorCode = "conflict"
-	ProgressConflictErrorCodeForbidden             ProgressConflictErrorCode = "forbidden"
-	ProgressConflictErrorCodeImportBusy            ProgressConflictErrorCode = "import_busy"
-	ProgressConflictErrorCodeImportPreviewChanged  ProgressConflictErrorCode = "import_preview_changed"
-	ProgressConflictErrorCodeImportTimeout         ProgressConflictErrorCode = "import_timeout"
-	ProgressConflictErrorCodeInternalError         ProgressConflictErrorCode = "internal_error"
-	ProgressConflictErrorCodeMethodNotAllowed      ProgressConflictErrorCode = "method_not_allowed"
-	ProgressConflictErrorCodeNoMatchingSource      ProgressConflictErrorCode = "no_matching_source"
-	ProgressConflictErrorCodeNotFound              ProgressConflictErrorCode = "not_found"
-	ProgressConflictErrorCodeOverrideNotFound      ProgressConflictErrorCode = "override_not_found"
-	ProgressConflictErrorCodePayloadTooLarge       ProgressConflictErrorCode = "payload_too_large"
-	ProgressConflictErrorCodePreconditionRequired  ProgressConflictErrorCode = "precondition_required"
-	ProgressConflictErrorCodeProgressConflict      ProgressConflictErrorCode = "progress_conflict"
-	ProgressConflictErrorCodeRateLimited           ProgressConflictErrorCode = "rate_limited"
-	ProgressConflictErrorCodeRedirectLimit         ProgressConflictErrorCode = "redirect_limit"
-	ProgressConflictErrorCodeRelocationFailed      ProgressConflictErrorCode = "relocation_failed"
-	ProgressConflictErrorCodeResponseTooLarge      ProgressConflictErrorCode = "response_too_large"
-	ProgressConflictErrorCodeRuleExecutionFailed   ProgressConflictErrorCode = "rule_execution_failed"
-	ProgressConflictErrorCodeSandboxOutputLimit    ProgressConflictErrorCode = "sandbox_output_limit"
-	ProgressConflictErrorCodeSandboxPanic          ProgressConflictErrorCode = "sandbox_panic"
-	ProgressConflictErrorCodeSandboxTimeout        ProgressConflictErrorCode = "sandbox_timeout"
-	ProgressConflictErrorCodeServiceUnavailable    ProgressConflictErrorCode = "service_unavailable"
-	ProgressConflictErrorCodeSessionAccountChanged ProgressConflictErrorCode = "session_account_changed"
-	ProgressConflictErrorCodeSourceDisabled        ProgressConflictErrorCode = "source_disabled"
-	ProgressConflictErrorCodeSourceRequestFailed   ProgressConflictErrorCode = "source_request_failed"
-	ProgressConflictErrorCodeSourceTimeout         ProgressConflictErrorCode = "source_timeout"
-	ProgressConflictErrorCodeUnauthorized          ProgressConflictErrorCode = "unauthorized"
-	ProgressConflictErrorCodeUnprocessableEntity   ProgressConflictErrorCode = "unprocessable_entity"
-	ProgressConflictErrorCodeUnsafeUrl             ProgressConflictErrorCode = "unsafe_url"
-	ProgressConflictErrorCodeUnsupportedRule       ProgressConflictErrorCode = "unsupported_rule"
-	ProgressConflictErrorCodeValidationError       ProgressConflictErrorCode = "validation_error"
+	ProgressConflictErrorCodeBlockedPrivateAddress   ProgressConflictErrorCode = "blocked_private_address"
+	ProgressConflictErrorCodeChapterIdentityMismatch ProgressConflictErrorCode = "chapter_identity_mismatch"
+	ProgressConflictErrorCodeConflict                ProgressConflictErrorCode = "conflict"
+	ProgressConflictErrorCodeForbidden               ProgressConflictErrorCode = "forbidden"
+	ProgressConflictErrorCodeImportBusy              ProgressConflictErrorCode = "import_busy"
+	ProgressConflictErrorCodeImportPreviewChanged    ProgressConflictErrorCode = "import_preview_changed"
+	ProgressConflictErrorCodeImportTimeout           ProgressConflictErrorCode = "import_timeout"
+	ProgressConflictErrorCodeInternalError           ProgressConflictErrorCode = "internal_error"
+	ProgressConflictErrorCodeMethodNotAllowed        ProgressConflictErrorCode = "method_not_allowed"
+	ProgressConflictErrorCodeNoMatchingSource        ProgressConflictErrorCode = "no_matching_source"
+	ProgressConflictErrorCodeNotFound                ProgressConflictErrorCode = "not_found"
+	ProgressConflictErrorCodeOverrideNotFound        ProgressConflictErrorCode = "override_not_found"
+	ProgressConflictErrorCodePayloadTooLarge         ProgressConflictErrorCode = "payload_too_large"
+	ProgressConflictErrorCodePreconditionRequired    ProgressConflictErrorCode = "precondition_required"
+	ProgressConflictErrorCodeProgressConflict        ProgressConflictErrorCode = "progress_conflict"
+	ProgressConflictErrorCodeRateLimited             ProgressConflictErrorCode = "rate_limited"
+	ProgressConflictErrorCodeRedirectLimit           ProgressConflictErrorCode = "redirect_limit"
+	ProgressConflictErrorCodeRelocationFailed        ProgressConflictErrorCode = "relocation_failed"
+	ProgressConflictErrorCodeResponseTooLarge        ProgressConflictErrorCode = "response_too_large"
+	ProgressConflictErrorCodeRuleExecutionFailed     ProgressConflictErrorCode = "rule_execution_failed"
+	ProgressConflictErrorCodeSandboxOutputLimit      ProgressConflictErrorCode = "sandbox_output_limit"
+	ProgressConflictErrorCodeSandboxPanic            ProgressConflictErrorCode = "sandbox_panic"
+	ProgressConflictErrorCodeSandboxTimeout          ProgressConflictErrorCode = "sandbox_timeout"
+	ProgressConflictErrorCodeServiceUnavailable      ProgressConflictErrorCode = "service_unavailable"
+	ProgressConflictErrorCodeSessionAccountChanged   ProgressConflictErrorCode = "session_account_changed"
+	ProgressConflictErrorCodeSourceDisabled          ProgressConflictErrorCode = "source_disabled"
+	ProgressConflictErrorCodeSourceRequestFailed     ProgressConflictErrorCode = "source_request_failed"
+	ProgressConflictErrorCodeSourceTimeout           ProgressConflictErrorCode = "source_timeout"
+	ProgressConflictErrorCodeUnauthorized            ProgressConflictErrorCode = "unauthorized"
+	ProgressConflictErrorCodeUnprocessableEntity     ProgressConflictErrorCode = "unprocessable_entity"
+	ProgressConflictErrorCodeUnsafeUrl               ProgressConflictErrorCode = "unsafe_url"
+	ProgressConflictErrorCodeUnsupportedRule         ProgressConflictErrorCode = "unsupported_rule"
+	ProgressConflictErrorCodeValidationError         ProgressConflictErrorCode = "validation_error"
 )
 
 // Defines values for ReplaceRuleScope.
@@ -394,9 +396,15 @@ type Bookmark struct {
 type BookmarkCreate struct {
 	ChapterIndex int     `json:"chapter_index"`
 	ChapterTitle *string `json:"chapter_title,omitempty"`
-	CharOffset   *int    `json:"char_offset,omitempty"`
-	Excerpt      *string `json:"excerpt,omitempty"`
-	Note         *string `json:"note,omitempty"`
+
+	// ChapterUrl 可选；客户端创建书签时的激活书源章节 URL。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。
+	ChapterUrl *string `json:"chapter_url,omitempty"`
+	CharOffset *int    `json:"char_offset,omitempty"`
+	Excerpt    *string `json:"excerpt,omitempty"`
+	Note       *string `json:"note,omitempty"`
+
+	// SourceId 可选；客户端创建书签时的激活书源 UUID。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。
+	SourceId *openapi_types.UUID `json:"source_id,omitempty"`
 }
 
 // BrowserDeviceSession defines model for BrowserDeviceSession.
@@ -502,6 +510,12 @@ type ChapterOverride struct {
 
 // ChapterOverrideCreate defines model for ChapterOverrideCreate.
 type ChapterOverrideCreate struct {
+	// ActiveChapterUrl 可选；发起覆盖时客户端所见的激活书源目标章节 URL。服务端在书籍行锁内核对，若与当前目录该序号章节 URL 不一致返回 409 chapter_identity_mismatch。
+	ActiveChapterUrl *string `json:"active_chapter_url,omitempty"`
+
+	// ActiveSourceId 可选；发起覆盖时客户端所见的激活书源 UUID。服务端在书籍行锁内核对，若与当前 active_source_id 不一致返回 409 chapter_identity_mismatch。
+	ActiveSourceId *openapi_types.UUID `json:"active_source_id,omitempty"`
+
 	// ChapterUrl 目标章节的完整网页 URL。服务端在入参层执行 SSRF 校验，命中内网/保留地址返回 403 blocked_private_address（不进入书源抓取阶段）。
 	ChapterUrl string `json:"chapter_url"`
 
@@ -736,13 +750,19 @@ type ProgressConflictErrorCode string
 
 // ProgressUpdate defines model for ProgressUpdate.
 type ProgressUpdate struct {
-	ChapterIndex    int        `json:"chapter_index"`
-	ChapterRatio    *float64   `json:"chapter_ratio,omitempty"`
-	ChapterTitle    *string    `json:"chapter_title,omitempty"`
+	ChapterIndex int      `json:"chapter_index"`
+	ChapterRatio *float64 `json:"chapter_ratio,omitempty"`
+	ChapterTitle *string  `json:"chapter_title,omitempty"`
+
+	// ChapterUrl 可选；客户端打开章节时的激活书源章节 URL。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。
+	ChapterUrl      *string    `json:"chapter_url,omitempty"`
 	CharOffset      *int       `json:"char_offset,omitempty"`
 	ClientUpdatedAt *time.Time `json:"client_updated_at,omitempty"`
 	DeviceId        *string    `json:"device_id,omitempty"`
 	NormalizedTitle *string    `json:"normalized_title,omitempty"`
+
+	// SourceId 可选；客户端打开章节时的激活书源 UUID。服务端在书籍行锁内核对，不一致返回 409 chapter_identity_mismatch。
+	SourceId *openapi_types.UUID `json:"source_id,omitempty"`
 }
 
 // ReplaceRule defines model for ReplaceRule.

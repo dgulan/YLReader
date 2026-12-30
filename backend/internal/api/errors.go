@@ -26,6 +26,8 @@ func mapErrorToCode(err error) (int, string) {
 	switch {
 	case err == nil:
 		return http.StatusOK, ""
+	case errors.Is(err, sandbox.ErrSandboxQueueTimeout):
+		return http.StatusServiceUnavailable, "service_unavailable"
 	case errors.Is(err, sandbox.ErrSandboxTimeout):
 		return http.StatusGatewayTimeout, "sandbox_timeout"
 	case errors.Is(err, context.DeadlineExceeded) && errors.Is(err, fetcher.ErrUpstreamError):
@@ -52,6 +54,8 @@ func mapErrorToCode(err error) (int, string) {
 		return http.StatusUnprocessableEntity, "rule_execution_failed"
 	case errors.Is(err, repository.ErrNotFound):
 		return http.StatusNotFound, "not_found"
+	case errors.Is(err, service.ErrChapterIdentityMismatch):
+		return http.StatusConflict, "chapter_identity_mismatch"
 	case errors.Is(err, service.ErrJobActive), errors.Is(err, service.ErrJobFinal), errors.Is(err, service.ErrMappingActive):
 		return http.StatusConflict, "conflict"
 	case errors.Is(err, service.ErrUnprocessable):
@@ -91,6 +95,8 @@ func messageForCode(code string) string {
 		return "resource not found"
 	case "session_account_changed":
 		return "session account changed"
+	case "chapter_identity_mismatch":
+		return "chapter identity changed; refresh directory before retrying"
 	case "invalid_current_password":
 		return "invalid current password"
 	case "account_rename_unavailable":
