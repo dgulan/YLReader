@@ -87,6 +87,9 @@ class UpgradeTest(unittest.TestCase):
         self.calls.append((args,stream))
         if "compose" in args:
             start=args.index("--env-file"); cfg=Path(args[start+1]); vals=u.read_config(self.root,cfg,allow_legacy_valkey_cache=True)[0]
+            first_file=Path(args[args.index("-f")+1])
+            if first_file.parent==self.root and "YLREADER_V2_VALKEY_CACHE_IP" not in vals:
+                raise u.SetupError("required variable YLREADER_V2_VALKEY_CACHE_IP is missing a value")
             tail=args[args.index("-f")+2*len(self.plan):]
             if tail[:3]==["ps","--all","--quiet"]:
                 return self.ids[tail[3]] if tail[3]!=self.missing else ""
@@ -483,6 +486,26 @@ class UpgradeTest(unittest.TestCase):
         backups=list(self.cfgdir.glob(".env.pre-upgrade-*.bak"))
         self.assertEqual(len(backups),1)
         self.assertEqual(backups[0].read_bytes(),self.initial)
+
+    def test_v205_legacy_single_valkey_upgrade_interrupted_resume(self):
+        legacy_values=dict(self.values)
+        legacy_values.pop("YLREADER_V2_VALKEY_CACHE_IP")
+        self.write(self.cfg,legacy_values)
+        self.initial=self.cfg.read_bytes()
+        (self.old/"compose.yaml").write_text("# legacy single-valkey v2.0.3 compose\n")
+        self.missing="valkey-cache"
+        self.fail_app=True
+        with self.assertRaises(u.SetupError):
+            self.execute()
+        # Resume after app failure: .env already has YLREADER_V2_VALKEY_CACHE_IP,
+        # valkey & valkey-cache are on self.root, while pg still references self.old.
+        self.fail_app=False
+        self.initial=self.cfg.read_bytes()
+        self.calls.clear()
+        out=self.execute()
+        self.assertIn("升级完成",out)
+        ups=[a[-1] for a,_ in self.calls if "up" in a]
+        self.assertEqual(ups,["app"])
 
     def test_rollback_refuses_non_image_change(self):
         old=self.prepare_rollback()
