@@ -4,7 +4,7 @@ import { computed, ref, watch, nextTick, toRaw, onMounted, onBeforeUnmount } fro
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { api } from '@/api/reader'
 import { getSession, getSessionGeneration, sessionSnapshot, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
-import { jobClearSnapshot, db, bookKey, chapterContext, contentRulesVersion, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache, readingCacheValidity, type DraftChapterIdentity, type LocalPosition } from '@/db/chapters'
+import { jobClearSnapshot, db, bookKey, chapterContext, contentRulesVersion, persistCachedBook, persistBookRulesVersion, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache, readingCacheValidity, type DraftChapterIdentity, type LocalPosition } from '@/db/chapters'
 import { useReaderDeviceAppearance } from '@/stores/readerDeviceAppearance'
 import ReaderFontPicker from './ReaderFontPicker.vue'
 import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
@@ -325,16 +325,21 @@ async function overrideUpdated(targetIndex: number) {
   } : row)}
   toc.value=updated
   const key=bookKey(owner,requested)
-  try { await db.transaction('rw',db.books,async()=>{
-    const cached=await db.books.get(key)
-    if(!disposed&&saveEpoch===epoch&&requested===bookId.value&&sameSession(ownerSession)&&cached&&chapterContext(cached.book)===chapterContext(metadata))
-      await db.books.put({...cached,toc:updated})
-  }) } catch { if(!disposed&&saveEpoch===epoch&&sameSession(ownerSession))saveError.value='本机目录缓存不可用，请保持联网' }
+  try {
+    await persistCachedBook(
+      { key, owner, book: metadata, toc: updated },
+      {
+        requireSameBookContext: true,
+        requireExisting: true,
+        isCurrent: () => !disposed && saveEpoch === epoch && requested === bookId.value && sameSession(ownerSession),
+      },
+    )
+  } catch { if(!disposed&&saveEpoch===epoch&&sameSession(ownerSession))saveError.value='本机目录缓存不可用，请保持联网' }
 
 }
 async function openSwitcher() {
   if (!canSwitchSource.value) return
-  if (recovery.value || conflict.value || uncertain.value || needsLiveDirectoryVerify.value) {
+  if (recovery.value || conflict.value || uncertain.value || needsLiveDirectoryVerify.value || chapterIdentityUnverified.value) {
     saveError.value = '请先同步阅读进度或解决冲突，再切换书源'
     return
   }
@@ -646,8 +651,11 @@ async function adoptOwnPut(remote: Model<'Progress'>): Promise<boolean> {
     return true
   }
 }
+function canSyncProgress() {
+  return !reviewing.value && !recovery.value && !needsLiveDirectoryVerify.value && !chapterIdentityUnverified.value
+}
 function createProgressTask() { return singleFlight(async (): Promise<boolean> => {
-  if (reviewing.value || recovery.value || needsLiveDirectoryVerify.value || chapterIdentityUnverified.value) return false
+  if (!canSyncProgress()) return false
   if (disposed || !sameSession(ownerSession) || !baseProgress.value || !book.value) return true
   if (departure?.epoch === saveEpoch || saving.value) return false
   const requestedBook = bookId.value, epoch = saveEpoch, session = getSessionGeneration()
@@ -837,6 +845,7 @@ async function openChapter(i: number, at = 0, options: ChapterOptions = {}) {
   if (!book.value) return false
   controller.abort(); controller = new AbortController(); const signal = controller.signal, serial = ++generation
   const rulesUnknown = rulesState.value === 'unknown'
+  const rulesUnconfirmed = rulesState.value !== 'confirmed'
   const request = {
     owner,
     bookId: bookId.value,
@@ -845,7 +854,7 @@ async function openChapter(i: number, at = 0, options: ChapterOptions = {}) {
     signal,
     refresh: options.refresh,
     skipLocal: options.skipLocal || rulesUnknown,
-    skipCacheWrite: rulesUnknown,
+    skipCacheWrite: rulesUnconfirmed,
     preferCache: options.preferCache ?? !options.refresh,
   }, total = book.value.total_chapters
   const current = () => !signal.aborted && serial === generation && sameSession(ownerSession)
@@ -855,49 +864,48 @@ async function openChapter(i: number, at = 0, options: ChapterOptions = {}) {
     const loaded = await fetchChapter(request)
     if (!current()) return false
     let identityVerified = true
-    if ('mismatched' in loaded && loaded.mismatched && !bootstrapOffline.value) {
-      // Directory reordered mid-read: refresh TOC so chapter identity matches
-      // the live response before caching or recording progress.
+    if ('mismatched' in loaded && loaded.mismatched) {
+      // Directory reordered or drifted mid-read: refresh TOC so chapter identity
+      // is strictly confirmed before caching or recording progress, even if
+      // initial bootstrap fell back to offline progress.
       identityVerified = false
       try {
         const refreshed = await boundDeadline(signal, 8_000, sig => api.chapters(request.bookId, false, undefined, sig))
         if (!current()) return false
         const currentBook = book.value
         const updatedBook = currentBook ? { ...currentBook, total_chapters: refreshed.total } : undefined
-        const matched = matchesChapter(refreshed, i, loaded.result)
-        toc.value = refreshed
-        if (updatedBook) book.value = updatedBook
-        liveDirectory.value = true
-        const persistKey = bookKey(request.owner, request.bookId)
+        const matched = matchesChapter(refreshed, i, loaded.result, { requireRow: true })
         const shouldCacheChapter = matched && !request.skipCacheWrite && cacheOwnerActive.value &&
           Boolean(updatedBook && activeChapterContext(updatedBook) === request.context)
-        const writeTables = shouldCacheChapter ? [db.books, db.chapters] : [db.books]
-        await db.transaction('rw', writeTables, async () => {
-          if (!current()) return
-          const existing = await db.books.get(persistKey)
-          if (!current()) return
-          const canUpdateBook = Boolean(updatedBook) &&
-            !(updatedBook!.book_type === 'online' && updatedBook!.active_source_id && refreshed.source_id !== updatedBook!.active_source_id) &&
-            (!existing || chapterContext(existing.book) === chapterContext(updatedBook!)) &&
-            !(existing?.toc?.source_version != null && refreshed.source_version != null && existing.toc.source_version > refreshed.source_version)
-          if (canUpdateBook && updatedBook) {
-            const persistedRules = rulesState.value === 'confirmed' && rulesVersion.value
-              ? rulesVersion.value
-              : existing?.rulesVersion
-            await db.books.put({
-              key: persistKey,
+        if (updatedBook) {
+          const persistedRules = rulesState.value === 'confirmed' && rulesVersion.value
+            ? rulesVersion.value
+            : undefined
+          await persistCachedBook(
+            {
+              key: bookKey(request.owner, request.bookId),
               owner: request.owner,
               book: updatedBook,
               toc: refreshed,
               ...(persistedRules ? { rulesVersion: persistedRules } : {}),
-            })
-          }
-          if (shouldCacheChapter && canUpdateBook) {
-            await putChapter(request.owner, request.bookId, i, request.context, loaded.result)
-          }
-        }).catch(() => undefined)
+            },
+            {
+              requireSameBookContext: true,
+              isCurrent: current,
+              ...(shouldCacheChapter ? { chapter: { index: i, context: request.context, content: loaded.result } } : {}),
+            },
+          ).catch(() => undefined)
+        }
         if (!current()) return false
-        if (matched) {
+        const existingToc = toc.value
+        const staleSourceVersion = existingToc != null && existingToc.source_id === refreshed.source_id &&
+          existingToc.source_version != null && (refreshed.source_version == null || existingToc.source_version > refreshed.source_version)
+        if (!staleSourceVersion) {
+          toc.value = refreshed
+          if (updatedBook) book.value = updatedBook
+          liveDirectory.value = true
+        }
+        if (matched && !staleSourceVersion) {
           identityVerified = true
         } else {
           saveError.value = '目录已更新，请重新从目录选择本章'
@@ -941,7 +949,7 @@ async function openChapter(i: number, at = 0, options: ChapterOptions = {}) {
       // Prune before neighbors can stall, retaining known sparse positions.
       void retainWindow(request.owner, request.bookId, i, keep).catch(() => undefined)
       void preloadChapters(neighbors, signal, async index => {
-        if (current()) await fetchChapter({ ...request, index, refresh: false, skipLocal: rulesUnknown, skipCacheWrite: rulesUnknown, preferCache: !rulesUnknown })
+        if (current()) await fetchChapter({ ...request, index, refresh: false, skipLocal: rulesUnknown, skipCacheWrite: rulesUnconfirmed, preferCache: !rulesUnknown })
       })
     }
     return identityVerified
@@ -1018,7 +1026,7 @@ async function boot(refresh = false) {
         fetchProgress: (id, sig) => boundDeadline(sig, deadline, request => api.progress(id, request)),
         fetchReplaceRules: sig => boundDeadline(sig, deadline, request => api.replaceRules(request)),
         readCachedBook: (userId, id) => db.books.get(bookKey(userId, id)),
-        writeCachedBook: entry => db.books.put(entry),
+        writeCachedBook: entry => persistCachedBook(entry, { isCurrent: () => !signal.aborted && getSession()?.user.id === owner }),
         chapterContext,
         bookKey,
       },
@@ -1220,7 +1228,7 @@ async function leave() {
   }
   if (disposed || saveEpoch !== epoch || !sameSession(session) || session !== ownerSession ||
       leaving.hadPut || saving.value || !dirty.value || uncertain.value || conflict.value ||
-      reviewing.value || recovery.value || chapterIdentityUnverified.value || !baseProgress.value || !book.value) return
+      !canSyncProgress() || !baseProgress.value || !book.value) return
   const version = baseProgress.value.version, sentRevision = revision
   const data = progressData(index.value, offset.value)
   saving.value = true; departurePutEpoch = epoch
@@ -1257,21 +1265,50 @@ function online() {
   const epoch = saveEpoch, requestedBook = bookId.value
   void saveProgressTask.afterPending(async () => {
     if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || getSession()?.user.id !== owner || !navigator.onLine) return false
-    if (rulesState.value === 'unknown') {
+    if (rulesState.value !== 'confirmed') {
       try {
         const rules = await boundDeadline(bookController.signal, 8_000, sig => api.replaceRules(sig))
         if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || getSession()?.user.id !== owner) return false
         if (Array.isArray(rules)) {
-          rulesVersion.value = contentRulesVersion(rules)
+          const nextRulesVersion = contentRulesVersion(rules)
+          rulesVersion.value = nextRulesVersion
           rulesState.value = 'confirmed'
+          if (book.value) {
+            await persistBookRulesVersion(
+              owner,
+              book.value,
+              nextRulesVersion,
+              () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner,
+            ).catch(() => undefined)
+          }
         }
-      } catch { /* Remain unknown until rules endpoint recovers. */ }
+      } catch { /* Remain unconfirmed until rules endpoint recovers. */ }
     }
     if (needsLiveDirectoryVerify.value && dirty.value && !conflict.value && !recovery.value) {
       try {
         const liveToc = await boundDeadline(bookController.signal, 8_000, sig => api.chapters(requestedBook, false, undefined, sig))
         if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || getSession()?.user.id !== owner) return false
+        const currentBook = book.value
+        const updatedBook = currentBook ? { ...currentBook, total_chapters: liveToc.total } : undefined
+        if (updatedBook) {
+          const persistedRules = rulesState.value === 'confirmed' && rulesVersion.value ? rulesVersion.value : undefined
+          await persistCachedBook(
+            {
+              key: bookKey(owner, requestedBook),
+              owner,
+              book: updatedBook,
+              toc: liveToc,
+              ...(persistedRules ? { rulesVersion: persistedRules } : {}),
+            },
+            {
+              requireSameBookContext: true,
+              isCurrent: () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner,
+            },
+          ).catch(() => undefined)
+        }
+        if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || getSession()?.user.id !== owner) return false
         toc.value = liveToc
+        if (updatedBook) book.value = updatedBook
         liveDirectory.value = true
         const resolution = resolveDraftChapter(index.value, preservedDraftChapter, liveToc)
         if (resolution.status === 'ambiguous') {

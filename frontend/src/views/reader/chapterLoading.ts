@@ -2,11 +2,26 @@ import type { Model } from '@/api/client'
 import { readingCacheValidity } from '@/db/chapters'
 import { canReadOffline, isOnlineSourceDomainError } from './offline'
 
+export function isSyntheticDirectory(toc: Model<'ChapterList'> | undefined): boolean {
+  return Boolean(toc && toc.items.length === 0 && toc.total > 0)
+}
+
 // Older offline snapshots have no source revision. Once a live directory
 // supplies it, a body without the same revision must be fetched again.
-export function matchesChapter(toc: Model<'ChapterList'> | undefined, index: number, body: Model<'ChapterContent'>) {
-  const row = toc?.items.find(c => c.chapter_index === index && !c.is_volume)
-  if (!toc || !row) return true
+export function matchesChapter(
+  toc: Model<'ChapterList'> | undefined,
+  index: number,
+  body: Model<'ChapterContent'>,
+  options?: { requireRow?: boolean },
+) {
+  if (!toc || isSyntheticDirectory(toc)) return !options?.requireRow
+  const row = toc.items.find(c => c.chapter_index === index && !c.is_volume)
+  if (!row) {
+    if (options?.requireRow) return false
+    const readableCount = toc.items.filter(c => !c.is_volume).length
+    if (readableCount >= toc.total) return false
+    return true
+  }
   if (row.url && body.chapter?.url && row.url !== body.chapter.url) return false
   const active = row.override_status ? row.override_status === 'active' : Boolean(row.is_overridden)
   if (active !== Boolean(body.is_overridden)) return false

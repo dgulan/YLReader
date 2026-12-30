@@ -236,6 +236,107 @@ export function contentRulesVersion(rules: readonly Model<'ReplaceRule'>[]): str
 }
 export const chapterContext = (book: Model<'Book'>, rulesVersion = '') =>
   rulesVersion ? `${book.active_source_id ?? 'none'}:${book.version}:${rulesVersion}` : `${book.active_source_id ?? 'none'}:${book.version}`
+export class StaleCachedBookWriteError extends Error {
+  constructor() { super('stale cached book write') }
+}
+export interface PersistCachedBookOptions {
+  requireSameBookContext?: boolean
+  requireExisting?: boolean
+  isCurrent?: () => boolean
+  chapter?: {
+    index: number
+    context: string
+    content: Model<'ChapterContent'>
+  }
+}
+export function canUpdateCachedBook(
+  existing: CachedBook | undefined,
+  incoming: CachedBook,
+  requireSameBookContext = false,
+): boolean {
+  if (incoming.book.book_type === 'online' && incoming.book.active_source_id &&
+      incoming.toc.source_id !== incoming.book.active_source_id) {
+    return false
+  }
+  if (!existing) return true
+  if (existing.owner !== incoming.owner) return false
+  const sameContext = chapterContext(existing.book) === chapterContext(incoming.book)
+  if (requireSameBookContext && !sameContext) return false
+  const sameSource = (existing.book.active_source_id ?? 'none') === (incoming.book.active_source_id ?? 'none')
+  if (sameSource && existing.book.version > incoming.book.version) return false
+  if (sameContext && existing.toc.source_id === incoming.toc.source_id) {
+    const existingVer = existing.toc.source_version
+    const incomingVer = incoming.toc.source_version
+    if (existingVer != null && (incomingVer == null || existingVer > incomingVer)) return false
+  }
+  return true
+}
+export async function persistCachedBook(
+  incoming: CachedBook,
+  options: PersistCachedBookOptions = {},
+): Promise<boolean> {
+  const { requireSameBookContext = false, requireExisting = false, isCurrent, chapter } = options
+  const assertCurrent = () => {
+    if (isCurrent && !isCurrent()) throw new StaleCachedBookWriteError()
+  }
+  assertCurrent()
+  const tables = chapter ? [db.books, db.chapters] : [db.books]
+  try {
+    let written = false
+    await db.transaction('rw', tables, async () => {
+      assertCurrent()
+      const existing = await db.books.get(incoming.key)
+      assertCurrent()
+      if (requireExisting && !existing) return
+      if (!canUpdateCachedBook(existing, incoming, requireSameBookContext)) return
+      const rulesVersion = incoming.rulesVersion ?? existing?.rulesVersion
+      const next: CachedBook = {
+        ...incoming,
+        ...(rulesVersion ? { rulesVersion } : {}),
+      }
+      await db.books.put(next)
+      assertCurrent()
+      if (chapter) {
+        await putChapter(incoming.owner, incoming.book.id, chapter.index, chapter.context, chapter.content)
+        assertCurrent()
+      }
+      written = true
+    })
+    return written
+  } catch (e) {
+    if (e instanceof StaleCachedBookWriteError) return false
+    throw e
+  }
+}
+export async function persistBookRulesVersion(
+  owner: string,
+  book: Model<'Book'>,
+  rulesVersion: string,
+  isCurrent?: () => boolean,
+): Promise<boolean> {
+  const assertCurrent = () => {
+    if (isCurrent && !isCurrent()) throw new StaleCachedBookWriteError()
+  }
+  assertCurrent()
+  const key = bookKey(owner, book.id)
+  try {
+    let written = false
+    await db.transaction('rw', db.books, async () => {
+      assertCurrent()
+      const existing = await db.books.get(key)
+      assertCurrent()
+      if (!existing || existing.owner !== owner || chapterContext(existing.book) !== chapterContext(book)) return
+      if (existing.rulesVersion === rulesVersion) { written = true; return }
+      await db.books.put({ ...existing, rulesVersion })
+      assertCurrent()
+      written = true
+    })
+    return written
+  } catch (e) {
+    if (e instanceof StaleCachedBookWriteError) return false
+    throw e
+  }
+}
 export async function putChapter(owner: string, bookId: string, index: number, context: string, content: Model<'ChapterContent'>) {
   await db.chapters.put({ key: chapterKey(owner, bookId, index), owner, bookId, index, context, content })
 }
