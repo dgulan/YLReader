@@ -11,12 +11,14 @@ import (
 	"yreader/backend/internal/repository"
 )
 
-func TestNumericReferencesInvalidateOldBodyCache(t *testing.T) {
+func TestNumericReferencesAndPlainTextInvalidateOldBodyCache(t *testing.T) {
 	for _, tc := range []struct {
 		source, replacement string
 		changed             bool
 	}{
-		{`{"content":{"content":"p@text"}}`, "plain", false},
+		{`{"content":{"content":"p@html"}}`, "plain", false},
+		{`{"content":{"content":"p@html"}}`, "第$1章", true},
+		{`{"content":{"content":"p@text"}}`, "plain", true},
 		{`{"content":{"content":"p@text"}}`, "第$1章", true},
 		{`{"content":{"content":"p@text##(x)##$1章"}}`, "plain", true},
 		{`{"content":{"replaceRegex":"##(x)##$1章"}}`, "plain", true},

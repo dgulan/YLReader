@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"math"
 	"slices"
+	"strings"
 
+	"yreader/backend/internal/pkg/textnorm"
 	"yreader/backend/internal/repository"
 )
 
@@ -39,6 +41,14 @@ func planTOCPositions(old []*repository.Chapter, next []repository.Chapter) (toc
 	}
 	for _, ch := range old {
 		if !ch.IsVolume && ch.ChapterIndex != nil {
+			// Before 兩 was recognized, 第兩百章 was stored as n:100.
+			// Use the corrected key for both uniqueness and fallback, keeping
+			// the original row intact for progress and bookmark relabeling.
+			if strings.ContainsRune(ch.Title, '兩') {
+				corrected := *ch
+				corrected.NormalizedTitle = textnorm.NormalizeChapter(ch.Title)
+				ch = &corrected
+			}
 			p.old[*ch.ChapterIndex] = ch
 		}
 	}

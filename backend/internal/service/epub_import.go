@@ -310,7 +310,14 @@ func classifyEPUBReadError(err error) error {
 
 // resolveHref 把 OPF/NCX 内相对路径解析为 zip 内绝对路径。
 func resolveHref(baseDir, href string) string {
-	href = strings.SplitN(href, "#", 2)[0]
+	// Strip URI delimiters before unescaping literal %3F or %23 in a member name.
+	if i := strings.IndexAny(href, "?#"); i >= 0 {
+		href = href[:i]
+	}
+	return resolveEPUBPath(baseDir, href)
+}
+
+func resolveEPUBPath(baseDir, href string) string {
 	if href == "" {
 		return ""
 	}
@@ -1191,7 +1198,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	if len(ctr.Rootfiles) == 0 || strings.TrimSpace(ctr.Rootfiles[0].FullPath) == "" {
 		return nil, nil, fmt.Errorf("%w: epub: missing container rootfile", repository.ErrInvalidArgument)
 	}
-	opfPath := resolveHref("", strings.TrimSpace(ctr.Rootfiles[0].FullPath))
+	opfPath := resolveEPUBPath("", strings.TrimSpace(ctr.Rootfiles[0].FullPath))
 	opfDir := path.Dir(opfPath)
 
 	opfRaw, err := readZipByName(ctx, zr, opfPath, budget)
@@ -1377,6 +1384,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	// 正文顺序：spine。
 	spineOrder := make([]string, 0, len(pkg.Spine.ItemRefs))
 	var auxiliary []string
+	missingPrimary := false
 	for _, ref := range pkg.Spine.ItemRefs {
 		if it, ok := manifest[ref.IDRef]; ok {
 			target := resolveHref(opfDir, it.Href)
@@ -1385,6 +1393,8 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 			} else {
 				spineOrder = append(spineOrder, target)
 			}
+		} else if ref.Linear != "no" {
+			missingPrimary = true
 		}
 	}
 
@@ -1544,6 +1554,13 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		body := item.text
 		if item.segments != nil {
 			body = item.segments[entryIndex]
+		} else if used[target] {
+			// A second whole-document link is an alias. Keep structural
+			// headings, but never copy the body into a second readable row.
+			if !entry.HasChild {
+				return nil
+			}
+			body = ""
 		}
 		if body == "" && entry.HasChild {
 			chapters = append(chapters, parsedChapter{Title: title, IsVolume: true})
@@ -1632,8 +1649,20 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		return nil, nil, err
 	}
 	pb.Chapters = chapters
+	var warnings []string
 	if coverRejected && len(pb.Cover) == 0 {
-		return pb, []string{"unsupported cover skipped"}, nil
+		warnings = append(warnings, "unsupported cover skipped")
 	}
-	return pb, nil, nil
+	// Every linear member has been visited by the TOC or the spine fallback.
+	// A successfully parsed blank page is allowed. A missing member is not blank.
+	for _, target := range spineOrder {
+		if !spineCache[target].ok {
+			missingPrimary = true
+			break
+		}
+	}
+	if missingPrimary {
+		warnings = append(warnings, "部分 EPUB 主阅读文档缺失或无法解析，导入内容可能不完整")
+	}
+	return pb, warnings, nil
 }

@@ -268,14 +268,21 @@ func (s *Server) probeReadyz(reqCtx context.Context) (int, map[string]string, bo
 		s.readyzWait = wait
 		s.readyzMu.Unlock()
 
+		// Release every waiter even if a dependency panics. The router
+		// handles the panic and the next caller can run a fresh probe.
+		defer func() {
+			s.readyzMu.Lock()
+			s.readyzWait = nil
+			close(wait)
+			s.readyzMu.Unlock()
+		}()
 		status, checks := s.runReadyzProbe()
+		cachedAt := nowFn()
 
 		s.readyzMu.Lock()
 		s.readyzStatus = status
 		s.readyzChecks = checks
-		s.readyzCachedAt = nowFn()
-		s.readyzWait = nil
-		close(wait)
+		s.readyzCachedAt = cachedAt
 		out := maps.Clone(checks)
 		s.readyzMu.Unlock()
 		return status, out, true

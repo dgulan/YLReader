@@ -281,8 +281,8 @@ export function canUpdateCachedBook(
   if (existing.owner !== incoming.owner) return false
   const sameContext = chapterContext(existing.book) === chapterContext(incoming.book)
   if (requireSameBookContext && !sameContext) return false
-  const sameSource = (existing.book.active_source_id ?? 'none') === (incoming.book.active_source_id ?? 'none')
-  if (sameSource && existing.book.version > incoming.book.version) return false
+  // Book versions advance across source switches, even if each source has its own TOC version.
+  if (existing.book.version > incoming.book.version) return false
   if (sameContext && existing.toc.source_id === incoming.toc.source_id) {
     const existingVer = existing.toc.source_version
     const incomingVer = incoming.toc.source_version
@@ -314,10 +314,11 @@ export async function persistCachedBook(
         ...incoming,
         ...(rulesVersion ? { rulesVersion } : {}),
       }
+      if (chapter && chapter.context !== chapterContext(next.book, next.rulesVersion)) return
       await db.books.put(next)
       assertCurrent()
       if (chapter) {
-        await putChapter(incoming.owner, incoming.book.id, chapter.index, chapter.context, chapter.content)
+        await db.chapters.put(chapterRow(incoming.owner, incoming.book.id, chapter.index, chapter.context, chapter.content))
         assertCurrent()
       }
       written = true
@@ -358,8 +359,18 @@ export async function persistBookRulesVersion(
     throw e
   }
 }
+function chapterRow(owner: string, bookId: string, index: number, context: string, content: Model<'ChapterContent'>): CachedChapter {
+  return { key: chapterKey(owner, bookId, index), owner, bookId, index, context, content: cacheSnapshot(content) }
+}
 export async function putChapter(owner: string, bookId: string, index: number, context: string, content: Model<'ChapterContent'>) {
-  await db.chapters.put({ key: chapterKey(owner, bookId, index), owner, bookId, index, context, content: cacheSnapshot(content) })
+  const row = chapterRow(owner, bookId, index, context, content)
+  // The key is shared across sources. Check the directory and write the body
+  // in one transaction so another tab cannot change the book between them.
+  await db.transaction('rw', [db.books, db.chapters], async () => {
+    const current = await db.books.get(bookKey(owner, bookId))
+    if (current && context !== chapterContext(current.book, current.rulesVersion)) return
+    await db.chapters.put(row)
+  })
 }
 export async function getChapter(owner: string, bookId: string, index: number, context: string) {
   const row = await db.chapters.get(chapterKey(owner, bookId, index))

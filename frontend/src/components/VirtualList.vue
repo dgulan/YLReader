@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T extends { id: string | number; label: string; disabled?: boolean }">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { enabledRow } from './virtualNavigation'
 const props = withDefaults(defineProps<{ items: T[]; selected?: string | number; label?: string; rowHeight?: number; preserveScroll?: boolean }>(), { label: '可选列表', rowHeight: 44 })
 defineEmits<{ select: [id: string | number] }>()
@@ -35,7 +35,8 @@ watch([() => props.items, () => props.selected], ([items, selected], [previous, 
   const activeId = previous[active.value]?.id
   active.value = items.findIndex(item => item.id === activeId && !item.disabled)
   onScroll()
-}, { immediate: true, flush: 'post' })
+}, { flush: 'post' })
+onMounted(revealSelected)
 async function navigate(event: KeyboardEvent) {
   const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End', 'PageDown', 'PageUp']
   if (!keys.includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
