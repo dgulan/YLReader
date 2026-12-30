@@ -32,12 +32,13 @@ async function mount(cache: boolean, bootHangs: boolean, options: {
   setSession({ access_token: 'synthetic', user: { id: owner, username: owner, role: 'user', created_at: '' } })
   if (cache) {
     const key = bookKey(owner, id)
-    await db.books.put({ key, owner, book: metadataData, toc: catalogData })
+    await db.books.put({ key, owner, book: metadataData, toc: catalogData, rulesVersion: 'r1:empty' })
     await db.positions.put({ key, owner, base: progress, index: 0, offset: 0, dirty: false })
-    for (const i of options.cachedIndices ?? [0]) await putChapter(owner, id, i, chapterContext(book), options.cachedBody ?? bodyFor(i))
+    for (const i of options.cachedIndices ?? [0]) await putChapter(owner, id, i, chapterContext(book, 'r1:empty'), options.cachedBody ?? bodyFor(i))
   }
   vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('unexpected fetch'))))
   vi.spyOn(api, 'settings').mockImplementation(() => pending())
+  vi.spyOn(api, 'replaceRules').mockImplementation(() => bootHangs ? pending() : Promise.resolve([]))
   const metadata = vi.spyOn(api, 'book').mockImplementation(() => options.abort === 'book' ? Promise.reject(new DOMException('Network interrupted', 'AbortError')) : bootHangs ? pending() : Promise.resolve(metadataData))
   const catalog = vi.spyOn(api, 'chapters').mockImplementation(() => bootHangs ? pending() : Promise.resolve(catalogData))
   const position = vi.spyOn(api, 'progress').mockImplementation(() => bootHangs ? pending() : Promise.resolve(progress))

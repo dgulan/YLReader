@@ -244,6 +244,7 @@ describe('CF-0305 real online 502/504 domain errors vs offline cache fallback', 
 
   it('shows safe upstream source/sandbox error in ReaderView on cache miss while rendering cached chapter on cache hit', async () => {
     vi.spyOn(api, 'settings').mockResolvedValue({})
+    vi.spyOn(api, 'replaceRules').mockResolvedValue([])
     vi.spyOn(api, 'book').mockResolvedValue({ ...sampleBook })
     vi.spyOn(api, 'chapters').mockResolvedValue(sampleToc)
     vi.spyOn(api, 'progress').mockResolvedValue(sampleProgress)
@@ -265,7 +266,7 @@ describe('CF-0305 real online 502/504 domain errors vs offline cache fallback', 
     host?.remove()
     host = undefined
 
-    const ctx = chapterContext(sampleBook)
+    const ctx = chapterContext(sampleBook, 'r1:empty')
     await putChapter(userId, bookId, 0, ctx, sampleContent)
     vi.spyOn(api, 'content').mockRejectedValue(new ApiError(502, 'source_request_failed', null))
 

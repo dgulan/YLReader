@@ -37,6 +37,7 @@ async function openAt(initial: Model<'Progress'>, wanted: number, adjusted: Mode
     user: { id: owner, username: 'reader', role: 'user', token_version: 1, created_at: '' } })
   vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('unexpected fetch'))))
   vi.spyOn(api, 'settings').mockResolvedValue({})
+  vi.spyOn(api, 'replaceRules').mockResolvedValue([])
   vi.spyOn(api, 'book').mockResolvedValue({
     id: bookId, name: '目录变化样书', book_type: 'online', status: 'unknown', active_source_id: sourceId,
     total_chapters: 2, version: 1,

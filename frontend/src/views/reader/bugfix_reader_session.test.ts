@@ -23,6 +23,7 @@ async function open(degraded=false, setup?:()=>Promise<void>, ready=true){
   setSession(account())
   vi.stubGlobal('fetch',vi.fn(()=>Promise.reject(new Error('unexpected fetch'))))
   vi.spyOn(api,'settings').mockResolvedValue({})
+  vi.spyOn(api,'replaceRules').mockResolvedValue([])
   vi.spyOn(api,'book').mockImplementation(async bookId=>({id:bookId,name:'合成书',book_type:'online',status:'unknown',active_source_id:source,total_chapters:1,version:1} as Model<'Book'>))
   const toc=vi.spyOn(api,'chapters')
   if(degraded)toc.mockRejectedValue(new TypeError('offline catalog'));else toc.mockImplementation(async bookId=>({book_id:bookId,source_id:source,total:1,items:[row]}))

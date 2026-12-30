@@ -109,6 +109,7 @@ afterAll(async () => {
 
 it.each(['directory', 'offline directory', 'chapter'])('CF-0284 handles a rejected IndexedDB %s read in the reader', async part => {
   vi.spyOn(api, 'settings').mockResolvedValue({})
+  vi.spyOn(api, 'replaceRules').mockResolvedValue([])
   const metadata = vi.spyOn(api, 'book').mockResolvedValue(bookB)
   vi.spyOn(api, 'progress').mockResolvedValue(progress0)
   const storageError = new Dexie.DatabaseClosedError()
@@ -211,11 +212,12 @@ describe('loadBookBootstrap', () => {
 
 describe('ReaderView 502 TOC reload fallback', () => {
   it('restores and renders locally cached chapter body when TOC returns 502 on reload', async () => {
-    const ctx = chapterContext(bookB)
-    await db.books.put({ key: bookKey(userId, bookId), owner: userId, book: bookB, toc: tocB })
+    const ctx = chapterContext(bookB, 'r1:empty')
+    await db.books.put({ key: bookKey(userId, bookId), owner: userId, book: bookB, toc: tocB, rulesVersion: 'r1:empty' })
     await putChapter(userId, bookId, 0, ctx, cachedContentB)
 
     vi.spyOn(api, 'settings').mockResolvedValue({})
+    vi.spyOn(api, 'replaceRules').mockResolvedValue([])
     vi.spyOn(api, 'book').mockResolvedValue({ ...bookB })
     vi.spyOn(api, 'chapters').mockRejectedValue(new ApiError(502, 'source_request_failed', null))
     vi.spyOn(api, 'progress').mockResolvedValue({ ...progress0 })

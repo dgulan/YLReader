@@ -24,6 +24,7 @@ async function mount(index: number) {
   for (const key of ['showModal', 'close'] as const) if (!HTMLDialogElement.prototype[key]) Object.defineProperty(HTMLDialogElement.prototype, key, { configurable: true, value(this: HTMLDialogElement) { this.open = key === 'showModal' } })
   if (!Range.prototype.getBoundingClientRect) Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, writable: true, value: () => new DOMRect(0, 100, 1, 1) })
   vi.spyOn(api, 'settings').mockResolvedValue({})
+  vi.spyOn(api, 'replaceRules').mockResolvedValue([])
   vi.spyOn(api, 'book').mockResolvedValue(book)
   vi.spyOn(api, 'chapters').mockResolvedValue({ book_id: id, source_id: source, total: 3, items: [chapter(0), chapter(4), chapter(8)] })
   vi.spyOn(api, 'progress').mockResolvedValue(progress(index))
@@ -46,7 +47,7 @@ afterEach(() => { app?.unmount(); app = undefined; host?.remove(); host = undefi
 
 it('A09 retains and refreshes sparsely numbered real neighbors by directory position', async () => {
   await reset()
-  await putChapter(owner, id, 0, chapterContext(book), { ...body(0), chapter: { ...chapter(0), url: 'https://fixture.invalid/old0' } })
+  await putChapter(owner, id, 0, chapterContext(book, 'r1:empty'), { ...body(0), chapter: { ...chapter(0), url: 'https://fixture.invalid/old0' } })
   const { content } = await mount(4)
   await vi.waitFor(async () => {
     const rows = await db.chapters.where('[owner+bookId]').equals([owner, id]).toArray()
@@ -57,7 +58,7 @@ it('A09 retains and refreshes sparsely numbered real neighbors by directory posi
 })
 it('A09 retains a valid sparse cache hit with zero redundant fetches', async () => {
   await reset()
-  await putChapter(owner, id, 0, chapterContext(book), body(0))
+  await putChapter(owner, id, 0, chapterContext(book, 'r1:empty'), body(0))
   const { content } = await mount(4)
   await vi.waitFor(async () => expect((await db.chapters.where('[owner+bookId]').equals([owner, id]).toArray()).map(row => row.index).sort((a,b) => a-b)).toEqual([0,4,8]))
   expect(content.mock.calls.map(c => c[1]).sort((a,b) => a-b)).toEqual([4,8])
