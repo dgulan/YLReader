@@ -82,7 +82,7 @@ services:
       - cover_cache:/cover-cache
 
   migrate:
-    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader:v2.0.2}
+    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader:v2.0.3}
     read_only: true
     user: "10001:10001"
     cap_drop:
@@ -103,7 +103,7 @@ services:
 
   worker1: &worker
     restart: unless-stopped
-    image: ${YLREADER_WORKER_IMAGE:-ghcr.io/dgulan/ylreader-worker:v2.0.2}
+    image: ${YLREADER_WORKER_IMAGE:-ghcr.io/dgulan/ylreader-worker:v2.0.3}
     user: "10001:10001"
     read_only: true
     network_mode: none
@@ -129,7 +129,7 @@ services:
   app:
     stop_grace_period: 65s
     restart: unless-stopped
-    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader:v2.0.2}
+    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader:v2.0.3}
     read_only: true
     user: "10001:10001"
     cap_drop:
