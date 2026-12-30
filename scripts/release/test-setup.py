@@ -904,7 +904,7 @@ c(){
     'stop app worker1 worker2 valkey-cache valkey pg'|'down') :;;
     'config --hash app') printf 'app %064d\n' 1;;
     'ps --all') printf 'SYNTHETIC STATUS\n';;
-    'ps --all --format table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}') printf 'SERVICE STATE HEALTH EXIT CODE\napp running healthy 0\n';;
+    'ps --all --format table {{.Service}}\t{{.State}}\t{{.Status}}') printf 'SERVICE STATE STATUS\napp running Up 2 minutes (healthy)\n';;
     *) echo 'UNEXPECTED COMPOSE CALL' >&2; return 99;;
   esac
 }
@@ -959,7 +959,7 @@ d(){
         code, out, trace = self.run_fixture()
         self.assertEqual(code, 0, out)
         for value in ("Chain:", "compose.yaml,", "compose.source-egress.yaml",
-                      "app running healthy 0", "Service=app Status=running Health=healthy RestartCount=2 OOMKilled=false ExitCode=0",
+                      "app running Up 2 minutes (healthy)", "Service=app Status=running Health=healthy RestartCount=2 OOMKilled=false ExitCode=0",
                       "Service=worker1 Status=exited Health=none RestartCount=3 OOMKilled=true ExitCode=137",
                       "synthetic-project_pg", "synthetic-project_storage"):
             self.assertIn(value, out)
@@ -1077,7 +1077,7 @@ d(){
 c(){
   case "$*" in
     'ps --all --quiet app') : ;;
-    'ps --all --format table {{.Service}}\\t{{.State}}\\t{{.Health}}\\t{{.ExitCode}}') printf 'SERVICE STATE HEALTH EXIT\\npg running healthy 0\\n';;
+    'ps --all --format table {{.Service}}\\t{{.State}}\\t{{.Status}}') printf 'SERVICE STATE STATUS\\npg running Up 2 minutes (healthy)\\n';;
     *) echo "UNEXPECTED COMPOSE: $*" >&2; return 99;;
   esac
 }

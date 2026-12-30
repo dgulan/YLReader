@@ -75,7 +75,7 @@ case $3 in
     if (( partial_install )); then echo 'Partial install detected (App container missing); showing read-only diagnostics.' >&2; fi
     printf 'Chain: %s\n' "$expected"
     # Project service status only; omit command lines and environment values.
-    c ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.ExitCode}}'
+    c ps --all --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
     ids=$(d container ls -a --quiet --filter "label=com.docker.compose.project=$project")
     while IFS= read -r id; do
       [[ -n $id ]] || continue

@@ -644,6 +644,11 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+        '503':
+          description: 沙箱执行排队超时，服务暂不可用（service_unavailable）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '504':
           $ref: '#/components/responses/GatewayTimeout'
         '409':

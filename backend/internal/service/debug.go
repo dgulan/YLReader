@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -34,9 +35,9 @@ func NewDebugService(pool *pgxpool.Pool, ft Fetcher, sb *sandbox.Sandbox) *Debug
 
 // Debug 执行规则调试。
 //
-// 返回值 err 仅表示「进入解析引擎之前」的失败（书源不存在、输入无法获取、
-// 抓取失败）；此时 steps 为空，HTTP 层返回顶层错误。规则执行阶段失败会体现
-// 在 steps 的最后一个失败步骤（error_code 已填充），err 为 nil。
+// 返回值 err 表示「进入解析引擎之前」的失败（书源不存在、输入无法获取、
+// 抓取失败）或基础设施级沙箱排队超时（ErrSandboxQueueTimeout，HTTP 503）；
+// 普通规则执行阶段失败会体现在 steps 的最后一个失败步骤（error_code 已填充），err 为 nil。
 func (s *DebugService) Debug(
 	ctx context.Context,
 	userID, sourceID uuid.UUID,
@@ -65,7 +66,7 @@ func (s *DebugService) Debug(
 	engine.SetVariableAny("result", input)
 
 	result, steps, evalErr := engine.EvalWithTrace(ctx, ruleType, rule, input, maxPreviewBytes)
-	if evalErr != nil && len(steps) == 0 {
+	if errors.Is(evalErr, sandbox.ErrSandboxQueueTimeout) || (evalErr != nil && len(steps) == 0) {
 		return "", nil, evalErr
 	}
 	return result, steps, nil

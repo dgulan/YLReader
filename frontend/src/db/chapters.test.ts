@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto'
 import { reactive, ref } from 'vue'
 import { beforeEach, afterAll, it, expect } from 'vitest'
-import { db, putChapter, getChapter, putPosition, persistCachedBook, persistBookRulesVersion, contentRulesVersion, retainWindow, clearUserCache, clearBookCache } from './chapters'
+import { db, putChapter, getChapter, putPosition, persistCachedBook, persistBookRulesVersion, contentRulesVersion, retainWindow, clearUserCache, clearBookCache, writePreferences, readPreferences } from './chapters'
+import { rememberCacheJob } from '@/views/admin/cacheTask'
 import type { Model } from '@/api/client'
 const content: Model<'ChapterContent'> = { chapter: { id: 1, chapter_index: 0, sort_order: 0, title: '一', normalized_title: '一', url: 'local://book', is_volume: false, is_overridden: false, word_count: 2 }, content: '正文', word_count: 2, cached: false, is_overridden: false }
 beforeEach(async () => { await db.open(); await db.chapters.clear(); await db.books.clear(); await db.positions.clear() })
@@ -68,4 +69,25 @@ it('invalidates only the switched book and leaves other books and accounts intac
   await clearBookCache('a', 'one')
   expect((await db.jobs.get('a:one'))?.job.id).toBe('inflight')
   expect(await getChapter('a', 'one', 0, 'old')).toBeUndefined(); expect(await db.chapters.count()).toBe(2)
+})
+
+it('persists reactive cache jobs and preferences with nested proxies without DataCloneError', async () => {
+  const nestedJob = reactive({
+    id: 'job-proxy', type: 'full_cache', status: 'running', progress: 10, created_at: '',
+    payload: reactive({ from: 0, to: 10 }),
+  }) as unknown as Model<'Job'>
+  await rememberCacheJob('a', 'book-proxy', nestedJob)
+  expect((await db.jobs.get('a:book-proxy'))?.job.id).toBe('job-proxy')
+
+  const reactivePrefs = reactive({
+    owner: 'a',
+    values: reactive({ theme: 'paper' as const, fontSize: 18 }),
+    pending: reactive({ 'reader.font_size': 18 }),
+  })
+  await db.transaction('rw', [db.preferences, db.preferenceProtections], () =>
+    writePreferences(reactivePrefs, undefined),
+  )
+  const loaded = await readPreferences('a')
+  expect(loaded?.values.fontSize).toBe(18)
+  expect(loaded?.pending['reader.font_size']).toBe(18)
 })
