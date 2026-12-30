@@ -46,7 +46,10 @@ export const api = {
   addMapping: (bookId: string, data: Model<'MappingCreate'>, signal?: AbortSignal) => request<Model<'BookSourceMapping'>>(`/books/${id(bookId)}/mappings`, { signal, method: 'POST', ...jsonBody(data) }),
   deleteMapping: (bookId: string, mappingId: string) => request<void>(`/books/${id(bookId)}/mappings/${id(mappingId)}`, { method: 'DELETE' }),
   setChapterOverride: (bookId: string, chapterIndex: number, data: Model<'ChapterOverrideCreate'>, signal?: AbortSignal) => request<Model<'ChapterOverride'>>(`/books/${id(bookId)}/chapters/${chapterIndex}/override`, { method: 'POST', signal, ...jsonBody(data) }),
-  deleteChapterOverride: (bookId: string, chapterIndex: number, signal?: AbortSignal) => request<void>(`/books/${id(bookId)}/chapters/${chapterIndex}/override`, { method: 'DELETE', signal }),
+  deleteChapterOverride: (bookId: string, chapterIndex: number, signal?: AbortSignal, revision?: string) =>
+    request<void>(`/books/${id(bookId)}/chapters/${chapterIndex}/override`, {
+      method: 'DELETE', signal, headers: revision ? { 'X-YLReader-Override-Revision': revision } : undefined,
+    }),
   switchSource: (bookId: string, data: Model<'SwitchSourceRequest'>, signal?: AbortSignal) => request<Model<'SwitchSourceResult'>>(`/books/${id(bookId)}/switch-source`, { method: 'POST', signal, ...jsonBody(data) }),
   sources: (page = 1, q = '', options?: { enabled?: boolean; signal?: AbortSignal }) =>
     request<Model<'SourcePage'>>(`/sources?page=${page}&page_size=100&q=${id(q)}${options?.enabled === undefined ? '' : '&enabled=' + options.enabled}`, { signal: options?.signal }),

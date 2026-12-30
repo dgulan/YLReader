@@ -17,6 +17,7 @@ const props = defineProps<{
   stale?: boolean
   activeSourceId?: string | null
   activeChapterUrl?: string
+  overrideRevision?: string
 }>()
 
 const emit = defineEmits<{ updated: [chapterIndex: number] }>()
@@ -149,12 +150,17 @@ async function submitOverride() {
 
 async function clearOverride() {
   const at = snapshot()
+  const revision = props.overrideRevision
+  if (!revision) {
+    error.value = '请刷新本章后再清除覆盖'
+    return
+  }
   if (!at.valid() || busy.value || fence.get(at.key)) return
   busy.value = true
   error.value = ''
   const intent = fence.begin(at.key,{kind:'clear'}); blocked.value=true
   try {
-    await withDeadline(signal => api.deleteChapterOverride(at.book, at.index, anySignal([at.signal, signal])))
+    await withDeadline(signal => api.deleteChapterOverride(at.book, at.index, anySignal([at.signal, signal]), revision))
     fence.complete(at.key,intent)
     if (!at.valid()) return
     blocked.value=false

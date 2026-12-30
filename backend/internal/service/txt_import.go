@@ -49,6 +49,13 @@ const (
 
 // decodeTXT 按 BOM → UTF-16 → UTF-8 → GBK → Big5 → GB18030 → ISO-8859-1 顺序解码。
 func decodeTXT(raw []byte) (string, error) {
+	return decodeTXTContext(context.Background(), raw)
+}
+
+func decodeTXTContext(ctx context.Context, raw []byte) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	switch {
 	case len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF:
 		if !utf8.Valid(raw[3:]) {
@@ -73,7 +80,15 @@ func decodeTXT(raw []byte) (string, error) {
 	big5Text, big5OK := decodeIfValid(raw, traditionalchinese.Big5)
 	switch {
 	case gbkOK && big5OK:
-		if chapterScore(big5Text) > chapterScore(gbkText) {
+		big5Score, err := chapterScore(ctx, big5Text)
+		if err != nil {
+			return "", err
+		}
+		gbkScore, err := chapterScore(ctx, gbkText)
+		if err != nil {
+			return "", err
+		}
+		if big5Score > gbkScore {
 			return big5Text, nil
 		}
 		return gbkText, nil
@@ -108,11 +123,23 @@ func decodeIfValid(raw []byte, enc encoding.Encoding) (string, bool) {
 }
 
 // chapterScore 统计文本中分章标题的命中数，用于在 GBK/Big5 之间择优。
-func chapterScore(s string) int {
+func chapterScore(ctx context.Context, s string) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	s = normalizeTXTLineEndings(normalizeTXTPageBreaks(s))
-	return len(reZhChapter.FindAllStringIndex(s, -1)) +
-		len(reZhSection.FindAllStringIndex(s, -1)) +
-		len(reVolume.FindAllStringIndex(s, -1))
+	const capScore = txtMaxChapters + 1
+	score := 0
+	for _, re := range []*regexp.Regexp{reZhChapter, reZhSection, reVolume} {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		score += len(re.FindAllStringIndex(s, capScore-score))
+		if score == capScore {
+			break
+		}
+	}
+	return score, ctx.Err()
 }
 
 func decodeUTF16(b []byte, order binary.ByteOrder) (string, error) {
@@ -423,7 +450,7 @@ func (s *ImportService) parseTXT(ctx context.Context, file *os.File, size int64,
 	if len(raw) == 0 {
 		return nil, nil, fmt.Errorf("%w: empty file", repository.ErrInvalidArgument)
 	}
-	text, err := decodeTXT(raw)
+	text, err := decodeTXTContext(ctx, raw)
 	if err != nil {
 		return nil, nil, err
 	}

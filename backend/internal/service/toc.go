@@ -161,7 +161,11 @@ func (s *TOCService) GetChapters(ctx context.Context, userID, bookID uuid.UUID, 
 			if row.IsVolume {
 				continue
 			}
-			if title := displayTitle(row.Title, titles); title != nil {
+			title, err := displayTitle(ctx, row.Title, titles)
+			if err != nil {
+				return nil, err
+			}
+			if title != nil {
 				remaining -= len(*title)
 				if remaining < 0 {
 					break

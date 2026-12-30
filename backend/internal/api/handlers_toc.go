@@ -73,6 +73,10 @@ func toAPIChapter(c *repository.TOCChapter) browsercontract.Chapter {
 	out.OverrideSourceVersion = c.OverrideSourceVersion
 	out.OverrideSourceName = c.OverrideSourceName
 	out.OverrideUrl = c.OverrideURL
+	if c.OverrideID != nil && c.OverrideUpdatedAt != nil {
+		revision := service.OverrideRevision(c.ID, *c.OverrideID, *c.OverrideUpdatedAt)
+		out.OverrideRevision = &revision
+	}
 	if c.OverrideStatus != nil {
 		status := browsercontract.ChapterOverrideStatus(*c.OverrideStatus)
 		out.OverrideStatus = &status

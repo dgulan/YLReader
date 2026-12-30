@@ -34,6 +34,7 @@ func ConfiguredRedis(rawURL, legacyAddr string, timeout time.Duration) (*Redis, 
 	if err != nil || n < 1 || n > 65535 {
 		return nil, errors.New("invalid Redis port")
 	}
+	port = strconv.Itoa(n)
 	addr := net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 	if legacyAddr != "" {
 		legacy, err := url.Parse("redis://" + legacyAddr)
@@ -44,7 +45,8 @@ func ConfiguredRedis(rawURL, legacyAddr string, timeout time.Duration) (*Redis, 
 		if p == "" {
 			p = "6379"
 		}
-		if net.JoinHostPort(strings.ToLower(legacy.Hostname()), p) != addr {
+		legacyPort, parseErr := strconv.Atoi(p)
+		if parseErr != nil || net.JoinHostPort(strings.ToLower(legacy.Hostname()), strconv.Itoa(legacyPort)) != addr {
 			return nil, errors.New("REDIS_URL and REDIS_ADDR endpoints disagree")
 		}
 	}
