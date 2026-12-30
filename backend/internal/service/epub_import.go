@@ -310,7 +310,14 @@ func classifyEPUBReadError(err error) error {
 
 // resolveHref 把 OPF/NCX 内相对路径解析为 zip 内绝对路径。
 func resolveHref(baseDir, href string) string {
-	href = strings.SplitN(href, "#", 2)[0]
+	// Strip URI delimiters before unescaping literal %3F or %23 in a member name.
+	if i := strings.IndexAny(href, "?#"); i >= 0 {
+		href = href[:i]
+	}
+	return resolveEPUBPath(baseDir, href)
+}
+
+func resolveEPUBPath(baseDir, href string) string {
 	if href == "" {
 		return ""
 	}
@@ -1191,7 +1198,7 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 	if len(ctr.Rootfiles) == 0 || strings.TrimSpace(ctr.Rootfiles[0].FullPath) == "" {
 		return nil, nil, fmt.Errorf("%w: epub: missing container rootfile", repository.ErrInvalidArgument)
 	}
-	opfPath := resolveHref("", strings.TrimSpace(ctr.Rootfiles[0].FullPath))
+	opfPath := resolveEPUBPath("", strings.TrimSpace(ctr.Rootfiles[0].FullPath))
 	opfDir := path.Dir(opfPath)
 
 	opfRaw, err := readZipByName(ctx, zr, opfPath, budget)
@@ -1544,6 +1551,13 @@ func (s *ImportService) parseEPUBWithOutputLimit(ctx context.Context, file *os.F
 		body := item.text
 		if item.segments != nil {
 			body = item.segments[entryIndex]
+		} else if used[target] {
+			// A second whole-document link is an alias. Keep structural
+			// headings, but never copy the body into a second readable row.
+			if !entry.HasChild {
+				return nil
+			}
+			body = ""
 		}
 		if body == "" && entry.HasChild {
 			chapters = append(chapters, parsedChapter{Title: title, IsVolume: true})
