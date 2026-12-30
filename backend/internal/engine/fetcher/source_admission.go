@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
-	"strconv"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -44,44 +44,40 @@ func WithSource(ctx context.Context, id, spec string) context.Context {
 	return context.WithValue(ctx, sourceContextKey{}, p)
 }
 
+// Legado treats a bare number as the interval between requests, in ms.
+// Saturate while parsing so an oversized decimal cannot overflow a duration.
+func sourceRateNumber(raw string, ceiling int) (int, bool) {
+	raw = strings.TrimSpace(raw)
+	n := 0
+	for _, c := range raw {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = min(ceiling, n*10+int(c-'0'))
+	}
+	return n, raw != ""
+}
+
 func parseSourcePolicy(spec string) sourcePolicy {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		return sourcePolicy{}
 	}
-	if len(spec) > 64 {
-		return sourcePolicy{err: ErrRateLimit}
+	count, interval, pair := strings.Cut(spec, "/")
+	if !pair {
+		count, interval = "1", spec
 	}
-	parts := strings.Split(spec, "/")
-	if len(parts) > 2 {
-		return sourcePolicy{err: ErrRateLimit}
+	n, validCount := sourceRateNumber(count, 256)
+	ms, validInterval := sourceRateNumber(interval, 600000)
+	if !validCount || !validInterval {
+		// Never log untrusted source text. Domain admission still applies.
+		slog.Warn("unrecognized concurrentRate, using domain pacing only")
+		return sourcePolicy{}
 	}
-	positive := func(raw string, max int) (int, bool) {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			return 0, false
-		}
-		for _, c := range raw {
-			if c < '0' || c > '9' {
-				return 0, false
-			}
-		}
-		n, err := strconv.Atoi(raw)
-		return n, err == nil && n > 0 && n <= max
+	if n == 0 || ms == 0 {
+		return sourcePolicy{}
 	}
-	n, ok := positive(parts[0], 256)
-	if !ok {
-		return sourcePolicy{err: ErrRateLimit}
-	}
-	p := sourcePolicy{limit: n}
-	if len(parts) == 2 {
-		ms, ok := positive(parts[1], 600000)
-		if !ok {
-			return sourcePolicy{err: ErrRateLimit}
-		}
-		p.window = time.Duration(ms) * time.Millisecond
-	}
-	return p
+	return sourcePolicy{limit: n, window: time.Duration(ms) * time.Millisecond}
 }
 
 type sourceMemoryState struct {

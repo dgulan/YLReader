@@ -17,9 +17,10 @@ import (
 )
 
 type tocStateFetcher struct {
-	urls   []string
-	titles map[string]string
-	before func()
+	urls          []string
+	chapterOrigin string
+	titles        map[string]string
+	before        func()
 }
 
 func (f *tocStateFetcher) Get(_ context.Context, target string, _ http.Header) (*fetcher.Response, error) {
@@ -36,7 +37,7 @@ func (f *tocStateFetcher) Get(_ context.Context, target string, _ http.Header) (
 			if f.titles[url] != "" {
 				title = f.titles[url]
 			}
-			body += fmt.Sprintf(`<li><a href="/%s">%s</a></li>`, url, title)
+			body += fmt.Sprintf(`<li><a href="%s/%s">%s</a></li>`, f.chapterOrigin, url, title)
 		}
 		body += "</ul>"
 	}
@@ -157,8 +158,128 @@ func TestTOCStateReorderPreservesReferencesAndCache(t *testing.T) {
 		t.Fatal(warmed, err)
 	}
 }
+func TestTOCStateDomainChangeByNormalizedTitle(t *testing.T) {
+	f, s, ft := tocStateSeed(t)
+	ctx := t.Context()
+	ft.chapterOrigin = "https://new.example"
+	ft.titles = map[string]string{"a": "Ａ", "b": "B"}
+	ft.urls = []string{"b", "c", "a", "d"}
+	pr := repository.NewProgressRepository()
+	p := &repository.ReadingProgress{UserID: f.user, BookID: f.book, ChapterIndex: 0, CharOffset: 17, ChapterRatio: .5, ClientUpdatedAt: time.Now()}
+	if err := pr.InsertInitial(ctx, f.pool, p); err != nil {
+		t.Fatal(err)
+	}
+	br := repository.NewBookmarkRepository()
+	b := &repository.Bookmark{UserID: f.user, BookID: f.book, ChapterIndex: 1, CharOffset: 9, ChapterTitle: "b"}
+	if err := br.Create(ctx, f.pool, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := tocStateRefresh(t, f, s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := pr.Get(ctx, f.pool, f.user, f.book)
+	if err != nil || got.ChapterIndex != 2 || got.ChapterTitle != "Ａ" || got.CharOffset != 17 || got.ChapterRatio != .5 || got.ProgressPercent != 62.5 || got.Version != p.Version+1 {
+		t.Fatal(got, err)
+	}
+	marks, err := br.ListByBook(ctx, f.pool, f.user, f.book)
+	if err != nil || len(marks) != 1 || marks[0].ID != b.ID || marks[0].ChapterIndex != 0 || marks[0].ChapterTitle != "B" || marks[0].CharOffset != 9 {
+		t.Fatal(marks, err)
+	}
+}
+
+func TestTOCStateDeletedChapterAndBookmarkCollision(t *testing.T) {
+	f, s, ft := tocStateSeed(t)
+	ctx := t.Context()
+	ft.urls = []string{"a", "c"} // b is gone, c claims its former position.
+	pr := repository.NewProgressRepository()
+	p := &repository.ReadingProgress{UserID: f.user, BookID: f.book, ChapterIndex: 1, ChapterTitle: "b", NormalizedTitle: "b", CharOffset: 21, ChapterRatio: .5, ClientUpdatedAt: time.Now()}
+	if err := pr.InsertInitial(ctx, f.pool, p); err != nil {
+		t.Fatal(err)
+	}
+	br := repository.NewBookmarkRepository()
+	note, excerpt := "我的笔记", "原章摘录"
+	deleted := &repository.Bookmark{UserID: f.user, BookID: f.book, ChapterIndex: 1, CharOffset: 7, ChapterTitle: "b", Note: &note, Excerpt: &excerpt}
+	live := &repository.Bookmark{UserID: f.user, BookID: f.book, ChapterIndex: 2, CharOffset: 7, ChapterTitle: "c"}
+	for _, b := range []*repository.Bookmark{deleted, live} {
+		if err := br.Create(ctx, f.pool, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tocStateRefresh(t, f, s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := pr.Get(ctx, f.pool, f.user, f.book)
+	if err != nil || got.ChapterIndex != 1 || got.ChapterTitle != "c" || got.NormalizedTitle != "c" || got.CharOffset != 0 || got.ChapterRatio != 0 || got.ProgressPercent != 50 || got.Version != p.Version+1 {
+		t.Fatal(got, err)
+	}
+	marks, err := br.ListByBook(ctx, f.pool, f.user, f.book)
+	if err != nil || len(marks) != 2 {
+		t.Fatal(marks, err)
+	}
+	for _, b := range marks {
+		if b.ChapterIndex != 1 {
+			t.Fatal(b)
+		}
+		switch b.ID {
+		case deleted.ID:
+			if b.CharOffset != 8 || b.ChapterTitle != "b" || b.Note == nil || *b.Note != note || b.Excerpt == nil || *b.Excerpt != excerpt || !b.CreatedAt.Equal(deleted.CreatedAt) {
+				t.Fatal(b)
+			}
+		case live.ID:
+			if b.CharOffset != 7 || b.ChapterTitle != "c" {
+				t.Fatal(b)
+			}
+		default:
+			t.Fatal("bookmark ID changed", b)
+		}
+	}
+	ft.urls = []string{"a", "c", "d"}
+	if err := tocStateRefresh(t, f, s); err != nil {
+		t.Fatal("next refresh blocked", err)
+	}
+}
+
+func TestTOCStateOverrideMovesAndConflicts(t *testing.T) {
+	f, s, ft := tocStateSeed(t)
+	ctx := t.Context()
+	set := func(i int32) *repository.ChapterSourceOverride {
+		t.Helper()
+		o, _, err := NewOverrideService(f.pool).Set(ctx, f.user, f.book, i, fmt.Sprintf("https://example.com/override%d", i), &f.b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	a, b := set(0), set(1)
+	check := func(i int32, original *repository.ChapterSourceOverride, status repository.OverrideStatus) {
+		t.Helper()
+		o, err := s.overrides.Get(ctx, f.pool, f.user, f.book, i)
+		if err != nil || o.ID != original.ID || o.Status != status || o.ChapterURL != original.ChapterURL || o.SourceID != original.SourceID || !o.CreatedAt.Equal(original.CreatedAt) {
+			t.Fatal(o, err)
+		}
+	}
+	ft.urls = []string{"notice", "a", "b", "c"}
+	if err := tocStateRefresh(t, f, s); err != nil {
+		t.Fatal(err)
+	}
+	check(1, a, repository.OverrideStatusActive)
+	check(2, b, repository.OverrideStatusActive)
+	ft.urls = []string{"notice", "b", "a", "c"} // Swap without violating immediate uniqueness.
+	if err := tocStateRefresh(t, f, s); err != nil {
+		t.Fatal(err)
+	}
+	check(2, a, repository.OverrideStatusActive)
+	check(1, b, repository.OverrideStatusActive)
+	ft.urls = []string{"notice", "a", "c"} // b must remain at 1 for audit, blocking a.
+	if err := tocStateRefresh(t, f, s); err != nil {
+		t.Fatal(err)
+	}
+	check(2, a, repository.OverrideStatusStale)
+	check(1, b, repository.OverrideStatusStale)
+}
+
 func TestTOCStateRejectsUnsafeRefreshAtomically(t *testing.T) {
-	for _, kind := range []string{"missing", "override", "source changed", "book changed", "mapping changed", "directory changed"} {
+	for _, kind := range []string{"source changed", "book changed", "mapping changed", "directory changed"} {
 		t.Run(kind, func(t *testing.T) {
 			f, s, ft := tocStateSeed(t)
 			ctx := context.Background()
@@ -173,12 +294,6 @@ func TestTOCStateRejectsUnsafeRefreshAtomically(t *testing.T) {
 					if _, err := s.chapters.ReplaceTOC(ctx, f.pool, f.user, f.book, f.a, tocStateRows("a", "b", "c")); err != nil {
 						t.Fatal(err)
 					}
-				}
-			case "missing":
-				ft.urls = []string{"b", "c"}
-			case "override":
-				if _, _, err := NewOverrideService(f.pool).Set(ctx, f.user, f.book, 0, "https://example.com/override", &f.b); err != nil {
-					t.Fatal(err)
 				}
 			case "source changed":
 				ft.before = func() {
@@ -301,6 +416,10 @@ func TestTOCStateDatabaseFailureRollsBackAllWrites(t *testing.T) {
 	if err := br.Create(ctx, f.pool, mark); err != nil {
 		t.Fatal(err)
 	}
+	ov, _, err := NewOverrideService(f.pool).Set(ctx, f.user, f.book, 0, "https://example.com/override", &f.b)
+	if err != nil {
+		t.Fatal(err)
+	}
 	book, _ := s.books.Get(ctx, f.pool, f.user, f.book)
 	constraint := "test_toc_" + strings.ReplaceAll(f.book.String(), "-", "")
 	if _, err := f.pool.Exec(ctx, fmt.Sprintf(`ALTER TABLE books ADD CONSTRAINT %s CHECK (id <> '%s'::uuid OR total_chapters <= 3)`, constraint, f.book)); err != nil {
@@ -318,6 +437,10 @@ func TestTOCStateDatabaseFailureRollsBackAllWrites(t *testing.T) {
 	got, _ := pr.Get(ctx, f.pool, f.user, f.book)
 	marks, _ := br.ListByBook(ctx, f.pool, f.user, f.book)
 	book2, _ := s.books.Get(ctx, f.pool, f.user, f.book)
+	saved, err := s.overrides.Get(ctx, f.pool, f.user, f.book, 0)
+	if err != nil || saved.ID != ov.ID || saved.Status != repository.OverrideStatusActive {
+		t.Fatal("override survived rollback at the wrong position", saved, err)
+	}
 	if len(rows) != 3 || rows[0].URL != "https://example.com/a" || got.Version != p.Version || got.ChapterIndex != 0 || len(marks) != 1 || marks[0].ID != mark.ID || marks[0].ChapterIndex != 0 || book.Version != book2.Version {
 		t.Fatal("partial refresh survived rollback", got, marks, book2)
 	}

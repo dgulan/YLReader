@@ -175,7 +175,7 @@ type RuleStep struct {
 
 #### 3.3.1 超时与准入
 
-默认每个共享 Sandbox 最多 4 个并发执行，排队最多 250ms，外层 context 和默认 3 秒脚本预算共同约束。编译、运行、result 兜底 getter、字符串转换与结构化导出属于同一次准入；JS 执行与转换均受同一个 Interrupt 监视周期保护。监视 goroutine 完全退出、原生调用实际结束后才释放名额，不将遗留工作伪装成已取消。
+默认每个共享 Sandbox 最多 4 个并发执行，远程执行还受 worker 数限制。执行槽默认最多等待 2 秒。排队和执行共用外层 context 和默认 3 秒脚本预算，获准后不会重新计时。编译、运行、result 兜底 getter、字符串转换与结构化导出属于同一次准入；JS 执行与转换均受同一个 Interrupt 监视周期保护。监视 goroutine 完全退出、原生调用实际结束后才释放名额，不将遗留工作伪装成已取消。
 
 goja.Compile 与原生 Go/内建函数不是可硬中断的 JS 指令；编译同步且长度受限，取消在返回后检查，不启动遗留编译 goroutine。HTTP 桥接继续透传原始调用 context 和可信书源身份，由父服务的 Fetcher 执行 SSRF、域名与源组合准入。
 
@@ -185,13 +185,13 @@ goja.Compile 与原生 Go/内建函数不是可硬中断的 JS 指令；编译�
 |---|---|
 | JS 源码 | 256 KiB |
 | 输入变量 | 32 MiB JSON 近似预算；根键最多 1024 |
-| 父进程在途编码预算 | 2×输入上限（默认 64 MiB）；每次求值按 2×输入成本准入，250ms 窗口内无法准入即拒绝 |
+| 父进程在途编码预算 | 2×输入上限（默认 64 MiB）；每次求值按 2×输入成本准入，输入校验后另有最多 2 秒的准入等待，仍受同一脚本期限约束 |
 | JSON 数据树 | 深度 32、节点 65536；拒绝循环和 Go callable |
 | 返回字符串/结构化 JSON | 1 MiB；数组先检查 length 再分配 |
 | 调用栈 | goja SetMaxCallStackSize(1024) |
 | Program 缓存 | 2048 条、32 MiB 源码权重；并非 AST 堆配额 |
 
-沿用既有 sentinel：取消/超时/队列到期/在途预算饱和为 ErrSandboxTimeout；输出预算超限为 ErrSandboxOutputLimit；脚本、输入不支持或非 JSON 导出为 ErrRuleExecution；未知 Go panic 为 ErrSandboxPanic。禁止用 Go panic 值拼接对外错误。上层继续按既有 OpenAPI 错误映射处理，不把超限输出截断成成功结果。
+执行槽或在途预算排队超时返回 `ErrSandboxQueueTimeout`，对外使用已有的 503 `service_unavailable`，不增加书源的 `failure_count`。执行超时仍返回 `ErrSandboxTimeout`，输出超限返回 `ErrSandboxOutputLimit`，脚本、输入不支持或非 JSON 导出返回 `ErrRuleExecution`，未知 Go panic 返回 `ErrSandboxPanic`。禁止用 Go panic 值拼接对外错误。上层继续按既有 OpenAPI 错误映射处理，不把超限输出截断成成功结果。
 
 #### 3.3.3 并发与生命周期
 
@@ -309,7 +309,7 @@ addr = addr.Unmap()                       // ::ffff:127.0.0.1 → 127.0.0.1
 | 分页目录 | 每页（抓取 + 解析）仍受 10s 约束，最多 100 页；整本目录总预算为交互请求 60s、后台任务 100s。任一页失败或超出预算即整体失败，不落部分目录 |
 | 响应体 | 16 MiB 上限；超限 → `response_too_large`（502）且不读入内存 |
 | 重试 | 仅对幂等失败（连接错误、502/503/504）重试 **2 次**（共 3 attempts），指数退避 200ms/600ms + 抖动；4xx 不重试 |
-| 限流 | 按 `concurrent_rate`：纯数字=并发上限（信号量）；`n/ms`=窗口限速（Redis 令牌桶 key `rate:source:{id}`）；另有域名级令牌桶 `rate:host:{host}` |
+| 限流 | Legado `concurrentRate` 原样保存为 `concurrent_rate`。纯数字 `N` 等同 `1/N`，即每 N 毫秒一次。`c/ms` 按每 ms 毫秒 c 次补充令牌，容量最多 256，窗口最多 600000 毫秒。空串、零次数或零间隔不限制书源，格式异常时仅记录脱敏警告。域名限流及 SSRF 校验始终生效 |
 | Cookie | 结构化（domain/path/secure/httpOnly/sameSite/expires），按 source 隔离；不落明文日志 |
 
 ---
@@ -500,7 +500,15 @@ override **只影响该章正文来源**，不改变 `books.active_source_id`、
 
 #### 4.6.4 生命周期
 
-① **整本换源**（`switch-source` 且 `dry_run=false`）→ 同事务内 `DELETE` 清空该书所有 override；② **追更任务** → 不触碰 override；③ **目录刷新** → 不触碰 override，但若章节数减少导致 `chapter_index >= new_total_chapters` 越界则标记 `status='stale'`；④ **删除书源** → `ON DELETE CASCADE` 级联删除；⑤ **用户手动重置** → `DELETE` 单条。
+整本换源（`switch-source` 且 `dry_run=false`）在同一事务内清空该书所有覆盖。删除书源会级联删除对应覆盖，用户也可手动重置单条覆盖。
+
+活跃源目录刷新时跳过空标题占位节点，按阅读顺序为每个可读章节 URL 保留最后一条及其完整元数据。卷标不参与去重。没有可读章节、分页失败、目标索引不连续或抓取期间目录绑定变化时，禁止发布部分结果。
+
+进度、书签和覆盖先按原索引同 URL、唯一 URL 定位，URL 消失后才尝试在新旧目录中均唯一的非空归一化标题。已被其他旧章节按 URL 命中的目标不参与标题匹配。所有变更与目录在同一事务内提交。
+
+- 能定位的覆盖跟随章节移动，包括连续移位和互换。无法定位或目标被占用的覆盖在原位标为 `stale`，保留审计信息。已有 `stale` 记录不会自动激活。
+- 书签无法定位时钳位到有效索引，保留原标题、摘录和笔记。同位置冲突优先保留 URL 命中项，其次是标题命中项，其余在同章取空闲字符偏移。
+- 进度无法定位时将原索引钳位到新目录范围，从该章开头继续，重算进度百分比。预览非活跃源目录不移动阅读状态。
 
 #### 4.6.5 GET /content 读取顺序与缓存隔离规则
 

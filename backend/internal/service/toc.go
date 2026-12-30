@@ -301,12 +301,9 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	var progress *repository.ReadingProgress
 	var refs repository.TOCReferences
 	var moves []repository.BookmarkTOCMove
+	var overrideMoves []repository.OverrideTOCMove
 	summaryOnly, appendedTotal := false, 0
-	// Exact duplicates have already been removed. A remaining URL conflict
-	// must reach the repository uniqueness rejection even when its ambiguous
-	// position would otherwise cause relocation to return early.
-	conflicting := hasTOCURLConflict(chapters)
-	if active && !conflicting {
+	if active {
 		positions, err := planTOCPositions(old, chapters)
 		if err != nil {
 			return err
@@ -320,10 +317,12 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 			if err != nil {
 				return err
 			}
+			overrideMoves = positions.relocateOverrides(refs.Overrides)
 			// Other chapters can move even when the saved position did not.
 			// Let the existing summary update compare persisted fields before
 			// changing its version; bookmark moves still publish in this transaction.
-			if refs.Progress != nil && progress.ChapterIndex == refs.Progress.ChapterIndex {
+			if before := positions.old[progress.ChapterIndex]; refs.Progress != nil && progress.ChapterIndex == refs.Progress.ChapterIndex &&
+				before != nil && before.URL == positions.next[progress.ChapterIndex].URL {
 				// Apply the same label ownership rule as a rename with no reorder.
 				// Moving other chapters does not make a reader-supplied label ours to replace.
 				labels := refs.Progress
@@ -341,7 +340,7 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 			progress = positions.relabelProgress(old, refs.Progress)
 			moves = positions.relabelBookmarks(old, refs.Bookmarks)
 			if refs.Progress != nil && positions.total > len(positions.old) {
-				if oldURL := positions.old[refs.Progress.ChapterIndex]; oldURL != "" {
+				if before := positions.old[refs.Progress.ChapterIndex]; before != nil && before.URL != "" {
 					appendedTotal = positions.total
 					if progress == nil {
 						progress = refs.Progress
@@ -383,17 +382,12 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 		if rollbackErr != nil {
 			return rollbackErr
 		}
-		ruleErr := fmt.Errorf("%w: duplicate chapter url with conflicting metadata", sandbox.ErrRuleExecution)
+		ruleErr := fmt.Errorf("%w: duplicate chapter identity", sandbox.ErrRuleExecution)
 		s.health.RecordFailure(userID, src.ID, ruleErr)
 		return ruleErr
 	}
 	if err != nil {
 		return err
-	}
-	if conflicting {
-		// The uniqueness constraint is part of the schema contract. Refuse
-		// publication even if a nonconforming database accepted the rows.
-		return fmt.Errorf("%w: duplicate chapter url with conflicting metadata", sandbox.ErrRuleExecution)
 	}
 	if progress != nil {
 		progress.UserID, progress.BookID = userID, book.ID
@@ -412,6 +406,11 @@ func (s *TOCService) refresh(ctx context.Context, userID uuid.UUID, book *reposi
 	}
 	if len(moves) > 0 {
 		if err := s.chapters.MoveTOCBookmarks(ctx, tx, userID, book.ID, moves); err != nil {
+			return err
+		}
+	}
+	if len(overrideMoves) > 0 {
+		if err := s.chapters.MoveTOCOverrides(ctx, tx, userID, book.ID, overrideMoves); err != nil {
 			return err
 		}
 	}
@@ -654,7 +653,7 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 			return err
 		}
 		if len(nodes) == 0 {
-			return fmt.Errorf("%w: no chapters extracted (rule mismatch or empty toc)", sandbox.ErrRuleExecution)
+			return fmt.Errorf("%w: no readable chapters extracted (rule mismatch or empty toc)", sandbox.ErrRuleExecution)
 		}
 
 		for _, node := range nodes {
@@ -664,23 +663,35 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 			if err != nil {
 				return err
 			}
+			title = strings.TrimSpace(title)
+			if title == "" {
+				continue // Empty list items are common layout placeholders.
+			}
 			rawURL, err := engine.EvalField(pageCtx, node, rules.ChapterUrl)
 			if err != nil {
 				return err
 			}
 
-			isVolume := evalFlag(pageCtx, engine, node, rules.IsVolume)
-			if strings.TrimSpace(title) == "" || (!isVolume && (strings.TrimSpace(rawURL) == "" || validateHTTPURL(resolveURL(base, rawURL)) != nil)) {
+			optional := optionalNodeFields(pageCtx, engine, node)
+			isVolume := tocFlag(optional.text(rules.IsVolume))
+			if optional.err != nil {
+				return optional.err
+			}
+			url := resolveURL(base, rawURL)
+			if !isVolume && (strings.TrimSpace(rawURL) == "" || validateHTTPURL(url) != nil) {
 				return fmt.Errorf("%w: invalid toc chapter", sandbox.ErrRuleExecution)
 			}
 			chapter := repository.Chapter{
-				Title:           strings.TrimSpace(title),
-				URL:             resolveURL(base, rawURL),
+				Title:           title,
+				URL:             url,
 				IsVolume:        isVolume,
-				IsVIP:           evalFlag(pageCtx, engine, node, rules.IsVIP),
+				IsVIP:           tocFlag(optional.text(rules.IsVIP)),
 				WordCount:       0,
-				PublishedAt:     parseTOCTime(evalText(pageCtx, engine, node, rules.UpdateTime)),
+				PublishedAt:     parseTOCTime(optional.text(rules.UpdateTime)),
 				NormalizedTitle: "",
+			}
+			if optional.err != nil {
+				return optional.err
 			}
 			if isVolume {
 				chapter.NormalizedTitle = textnorm.NormalizeChapterTitle(chapter.Title)
@@ -790,47 +801,19 @@ func (s *TOCService) fetchTOCFromURLWithDetail(ctx context.Context, rules tocRul
 	return out, nil
 }
 
-// hasTOCURLConflict detects remaining same-URL readable rows after exact
-// deduplication. The existing ReplaceTOC transaction remains authoritative.
-func hasTOCURLConflict(rows []repository.Chapter) bool {
-	seen := make(map[string]bool, len(rows))
-	for _, ch := range rows {
-		if ch.IsVolume {
-			continue
-		}
-		if seen[ch.URL] {
-			return true
-		}
-		seen[ch.URL] = true
-	}
-	return false
-}
-
-// keepLastTOCChapters drops exact repeated readable rows from earlier positions.
-// Conflicting metadata at the same URL remains visible to ReplaceTOC, and
-// volume rows never participate in this deduplication.
+// The full catalogue can repeat a truncated "latest" entry. Keep the
+// last readable row for each URL in reading order, including all its metadata.
 func keepLastTOCChapters(rows []repository.Chapter) []repository.Chapter {
-	type chapterIdentity struct {
-		url, title, normalizedTitle string
-		vip                         bool
-		wordCount                   int32
-		publishedAt                 time.Time
-		hasPublishedAt              bool
-	}
-	seen := make(map[chapterIdentity]bool)
+	seen := make(map[string]bool)
 	// Compact backwards inside the same allocation, then retain original order.
 	write := len(rows)
 	for i := len(rows) - 1; i >= 0; i-- {
 		ch := rows[i]
 		if !ch.IsVolume {
-			key := chapterIdentity{url: ch.URL, title: ch.Title, normalizedTitle: ch.NormalizedTitle, vip: ch.IsVIP, wordCount: ch.WordCount}
-			if ch.PublishedAt != nil {
-				key.publishedAt, key.hasPublishedAt = ch.PublishedAt.UTC(), true
-			}
-			if seen[key] {
+			if seen[ch.URL] {
 				continue
 			}
-			seen[key] = true
+			seen[ch.URL] = true
 		}
 		write--
 		rows[write] = ch
@@ -859,21 +842,8 @@ func tocPageKey(raw string) string {
 		strings.ToLower(authority[hostStart:]) + authorityAndRest[end:]
 }
 
-// evalText 求值可选规则；规则为空或求值失败返回空串。
-func evalText(ctx context.Context, engine *parser.Engine, node parser.RuleNode, rule string) string {
-	if strings.TrimSpace(rule) == "" {
-		return ""
-	}
-	v, err := engine.EvalField(ctx, node, rule)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(v)
-}
-
-// evalFlag 求值布尔型规则：空规则默认 false；"true"/"1"/"yes" 视为真。
-func evalFlag(ctx context.Context, engine *parser.Engine, node parser.RuleNode, rule string) bool {
-	v := strings.ToLower(evalText(ctx, engine, node, rule))
+func tocFlag(value string) bool {
+	v := strings.ToLower(value)
 	return v == "true" || v == "1" || v == "yes"
 }
 

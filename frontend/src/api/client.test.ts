@@ -63,6 +63,10 @@ describe('authenticated requests', () => {
     await expect(request('/books', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
     expect(fetcher).not.toHaveBeenCalled()
   })
+  it('distinguishes service congestion from source script timeouts', () => {
+    expect(errorText(new ApiError(503, 'service_unavailable', null))).toBe('服务暂不可用，请稍后重试')
+    expect(errorText(new ApiError(504, 'sandbox_timeout', null))).toContain('书源规则执行超时')
+  })
   it('keeps import timeouts distinct and advises checking the shelf before a manual retry', () => {
     const message = errorText(new ApiError(504, 'import_timeout', null))
     expect(message).toContain('结果尚未确认'); expect(message).toContain('刷新书架')

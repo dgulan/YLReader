@@ -152,6 +152,8 @@ func TestWorkerPerformance(t *testing.T) {
 						} else {
 							code := "other"
 							switch {
+							case errors.Is(e, ErrSandboxQueueTimeout):
+								code = "queue_timeout"
 							case errors.Is(e, ErrSandboxTimeout):
 								code = "timeout"
 							case errors.Is(e, ErrRuleExecution):
@@ -217,7 +219,9 @@ func TestWorkerPerformance(t *testing.T) {
 						good = append(good, ms)
 					} else {
 						code := "other"
-						if errors.Is(e, ErrSandboxTimeout) {
+						if errors.Is(e, ErrSandboxQueueTimeout) {
+							code = "queue_timeout"
+						} else if errors.Is(e, ErrSandboxTimeout) {
 							code = "timeout"
 						}
 						failures[code]++
@@ -236,8 +240,8 @@ func TestWorkerPerformance(t *testing.T) {
 			if strict && len(good) != wantSuccess {
 				t.Errorf("%s admitted %d calls, want %d (budget %d bytes)", name, len(good), wantSuccess, subject.cfg.InflightBytes)
 			}
-			if strict && failures["timeout"] != conc-wantSuccess {
-				t.Errorf("%s refused %d calls with timeout, want %d", name, failures["timeout"], conc-wantSuccess)
+			if strict && failures["queue_timeout"] != conc-wantSuccess {
+				t.Errorf("%s refused %d calls with queue timeout, want %d", name, failures["queue_timeout"], conc-wantSuccess)
 			}
 		}
 		// Production budget: multibyte input is encoded conservatively but all
@@ -248,7 +252,7 @@ func TestWorkerPerformance(t *testing.T) {
 		// QueueTimeout, so the remaining callers are refused instead of being
 		// admitted sequentially as short evaluations complete.
 		tightPaths := strings.Split(os.Getenv("TEST_WORKER_SOCKETS"), ",")
-		tight, err := NewRemote(Config{InputLimit: 5 << 20}, slowHTTP{600 * time.Millisecond}, tightPaths)
+		tight, err := NewRemote(Config{InputLimit: 5 << 20, QueueTimeout: 250 * time.Millisecond}, slowHTTP{600 * time.Millisecond}, tightPaths)
 		if err != nil {
 			t.Fatal(err)
 		}

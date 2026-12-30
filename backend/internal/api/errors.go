@@ -26,6 +26,8 @@ func mapErrorToCode(err error) (int, string) {
 	switch {
 	case err == nil:
 		return http.StatusOK, ""
+	case errors.Is(err, sandbox.ErrSandboxQueueTimeout):
+		return http.StatusServiceUnavailable, "service_unavailable"
 	case errors.Is(err, sandbox.ErrSandboxTimeout):
 		return http.StatusGatewayTimeout, "sandbox_timeout"
 	case errors.Is(err, context.DeadlineExceeded) && errors.Is(err, fetcher.ErrUpstreamError):

@@ -47,6 +47,7 @@ func TestClassifySourceFailure_SanitizedAndAccurate(t *testing.T) {
 		wantCode string
 	}{
 		{"timeout", fmt.Errorf("%w: %s", context.DeadlineExceeded, secretURL), repository.FailureKindTimeout, "source_timeout"},
+		{"sandbox_queue", fmt.Errorf("%w: %s", sandbox.ErrSandboxQueueTimeout, secretURL), "", "service_unavailable"},
 		{"sandbox_timeout", fmt.Errorf("%w: %s", sandbox.ErrSandboxTimeout, secretURL), repository.FailureKindTimeout, "sandbox_timeout"},
 		{"ssrf", fmt.Errorf("%w: %s", fetcher.ErrSSRFBlocked, secretURL), repository.FailureKindBlocked, "blocked_private_address"},
 		{"challenge", fmt.Errorf("%w: %s", fetcher.ErrChallengeRequired, secretURL), repository.FailureKindBlocked, "source_request_failed"},
@@ -86,6 +87,20 @@ func TestSourceHealthService_IgnoresCanceledAndRecordsOutcomes(t *testing.T) {
 	svc.RecordSuccess(uid, sid, 42*time.Millisecond)
 	if store.successCalls != 1 || store.lastElapsed != 42 {
 		t.Fatalf("successCalls=%d elapsed=%d", store.successCalls, store.lastElapsed)
+	}
+}
+
+func TestSourceHealthIgnoresSandboxQueueOnly(t *testing.T) {
+	store := &stubHealthStore{}
+	svc := NewSourceHealthServiceWithStore(store, nil)
+	user, source := uuid.New(), uuid.New()
+	svc.RecordFailure(user, source, fmt.Errorf("parse: %w", sandbox.ErrSandboxQueueTimeout))
+	if store.failureCalls != 0 {
+		t.Fatal("local queue penalized source")
+	}
+	svc.RecordFailure(user, source, sandbox.ErrSandboxTimeout)
+	if store.failureCalls != 1 || store.lastCode != "sandbox_timeout" {
+		t.Fatal("execution timeout not recorded", store)
 	}
 }
 

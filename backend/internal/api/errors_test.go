@@ -31,6 +31,7 @@ func TestMapErrorToCode(t *testing.T) {
 		{"body-too-large", fetcher.ErrBodyTooLarge, http.StatusBadGateway, "response_too_large"},
 		{"redirect-limit", fetcher.ErrRedirectTooMany, http.StatusBadGateway, "redirect_limit"},
 		{"upstream", fmt.Errorf("%w: boom", fetcher.ErrUpstreamError), http.StatusBadGateway, "source_request_failed"},
+		{"sandbox-queue", fmt.Errorf("waiting: %w", sandbox.ErrSandboxQueueTimeout), http.StatusServiceUnavailable, "service_unavailable"},
 		{"sandbox-timeout", sandbox.ErrSandboxTimeout, http.StatusGatewayTimeout, "sandbox_timeout"},
 		{"sandbox-output", sandbox.ErrSandboxOutputLimit, http.StatusUnprocessableEntity, "sandbox_output_limit"},
 		{"sandbox-panic", sandbox.ErrSandboxPanic, http.StatusInternalServerError, "sandbox_panic"},

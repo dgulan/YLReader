@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,17 +25,49 @@ func TestSourcePolicyParsing(t *testing.T) {
 		n      int
 		window time.Duration
 	}{
-		{"", 0, 0}, {"  ", 0, 0}, {"003", 3, 0}, {" 02 / 01000 ", 2, time.Second}, {"256/600000", 256, 10 * time.Minute},
+		{"", 0, 0}, {"  ", 0, 0}, {"0", 0, 0}, {"0/500", 0, 0}, {"2/0", 0, 0},
+		{"003", 1, 3 * time.Millisecond}, {"500", 1, 500 * time.Millisecond},
+		{"1000", 1, time.Second}, {"1/1000", 1, time.Second}, {" 02 / 01000 ", 2, time.Second},
+		{"256/600000", 256, 10 * time.Minute}, {"257/600001", 256, 10 * time.Minute},
+		{"600001", 1, 10 * time.Minute}, {strings.Repeat("9", 100), 1, 10 * time.Minute},
 	} {
 		p := parseSourcePolicy(tc.raw)
 		if p.err != nil || p.limit != tc.n || p.window != tc.window {
 			t.Fatal(tc.raw, p)
 		}
 	}
-	for _, raw := range []string{"0", "-1", "+1", "257", "1/0", "1/600001", "1/2/3", "1.2", "３", "999999999999999999999", "1/", strings.Repeat("/", 10000)} {
-		if p := parseSourcePolicy(raw); p.err == nil {
-			t.Fatal("invalid policy allowed", raw)
+	for _, raw := range []string{"invalid", "-1", "+1", "1/2/3", "1.2", "３", "1/", strings.Repeat("/", 10000)} {
+		if p := parseSourcePolicy(raw); p != (sourcePolicy{}) {
+			t.Fatal("malformed rate should only disable source pacing", raw, p)
 		}
+	}
+}
+
+func TestLegadoSourcePacingAcrossDomains(t *testing.T) {
+	for _, tc := range []struct {
+		spec  string
+		delay time.Duration
+	}{{"0", 0}, {"invalid", 0}, {"500", 500 * time.Millisecond}, {"1000", time.Second}, {"1/1000", time.Second}} {
+		t.Run(tc.spec, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := NewDomainLimiter(NewMemoryAdmission())
+				ctx := WithSource(t.Context(), uuid.NewString(), tc.spec)
+				start := time.Now()
+				for _, host := range []string{"a.example", "b.example"} {
+					if err := l.wait(ctx, &url.URL{Host: host}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := time.Since(start); got != tc.delay {
+					t.Fatalf("delay=%v, want %v", got, tc.delay)
+				}
+				if tc.delay == 0 {
+					if err := l.wait(ctx, &url.URL{Host: "b.example"}); err != nil || time.Since(start) != DefaultDomainInterval {
+						t.Fatal("domain guard bypassed", err)
+					}
+				}
+			})
+		})
 	}
 }
 
@@ -118,7 +151,7 @@ func TestSourceAdmissionStoreConformance(t *testing.T) {
 					}
 				}
 				if d := take(key(), s, "new", 1, 0, 5*time.Second); d != 0 {
-					t.Fatal("idle numeric policy not changed", d)
+					t.Fatal("idle concurrency policy not changed", d)
 				}
 				if err := store.ReleaseSource(ctx, s, old); err != nil {
 					t.Fatal(err)
@@ -209,9 +242,9 @@ func TestSourceResponseLifecycle(t *testing.T) {
 			until := time.Now().Add(time.Second)
 			for {
 				m.mu.Lock()
-				s := m.sources[p.key]
+				released := m.sources[p.key] != nil && len(m.sources[p.key].leases) == 0
 				m.mu.Unlock()
-				if s == nil {
+				if released {
 					break
 				}
 				if time.Now().After(until) {
@@ -229,7 +262,7 @@ func TestSourceResponseLifecycle(t *testing.T) {
 func TestInvalidSourceOrMissingDriverFailsClosed(t *testing.T) {
 	u, _ := url.Parse("https://example.com")
 	for _, ctx := range []context.Context{
-		WithSource(context.Background(), uuid.NewString(), "-1"),
+		WithSource(context.Background(), "invalid-id", "500"),
 		WithSource(context.Background(), "", "1"),
 		WithSource(context.Background(), uuid.NewString(), "1"),
 	} {
@@ -306,7 +339,7 @@ func TestSourceIdentityAndLeaseAcrossRetryRedirect(t *testing.T) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.sources[p.key] != nil {
+	if m.sources[p.key] == nil || len(m.sources[p.key].leases) != 0 {
 		t.Fatal("final response lease leaked")
 	}
 }

@@ -181,25 +181,28 @@ func TestIntegrationTOCOrderCompleteBookInfoAndAtomicConflict(t *testing.T) {
 	if got := takeCalls(); !reflect.DeepEqual(got, []string{origin + "/book", origin + "/full"}) {
 		t.Fatalf("initial calls=%v", got)
 	}
-	// A formerly unique saved chapter becomes ambiguous in the invalid
-	// incoming TOC. The repository duplicate rejection must still win.
+	// A duplicate with a different title keeps its last metadata and the saved offset.
 	if _, err := pool.Exec(ctx, `INSERT INTO reading_progress (user_id,book_id,chapter_index,char_offset,chapter_title,version) VALUES ($1,$2,0,8,'A',1)`, uid, book.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range []string{"conflict", "broken"} {
-		before := snapshot()
-		mu.Lock()
-		mode = m
-		mu.Unlock()
-		status, _, raw := readChapters()
-		if status == 200 || snapshot() != before {
-			t.Fatalf("atomic failure mode %s status=%d", m, status)
-		}
-		if m == "conflict" && (status != 422 || !strings.Contains(string(raw), "rule_execution_failed")) {
-			t.Fatalf("duplicate conflict contract %d %s", status, raw)
-		}
-		takeCalls()
+	mu.Lock()
+	mode = "conflict"
+	mu.Unlock()
+	refresh("B", "Different", "C")
+	var relocated bool
+	if err := pool.QueryRow(ctx, `SELECT chapter_index=1 AND char_offset=8 AND chapter_title='Different'
+		FROM reading_progress WHERE user_id=$1 AND book_id=$2`, uid, book.ID).Scan(&relocated); err != nil || !relocated {
+		t.Fatalf("saved position lost: relocated=%v err=%v", relocated, err)
 	}
+	takeCalls()
+	before := snapshot()
+	mu.Lock()
+	mode = "broken"
+	mu.Unlock()
+	if status, _, _ := readChapters(); status == 200 || snapshot() != before {
+		t.Fatalf("broken pagination changed the catalogue, status=%d", status)
+	}
+	takeCalls()
 	mu.Lock()
 	mode = "normal"
 	mu.Unlock()

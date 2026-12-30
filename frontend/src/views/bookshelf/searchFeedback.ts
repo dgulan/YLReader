@@ -4,6 +4,7 @@ import { ApiError, type Model } from '@/api/client'
 // server's message or display a source ID as a name.
 function failureLabel(code: string): string {
   switch (code) {
+    case 'service_unavailable': return '搜索服务暂不可用，请稍后重试'
     case 'source_request_failed': return '无法获取书源响应'
     case 'source_timeout':
     case 'sandbox_timeout': return '书源处理超时'

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	"yreader/backend/internal/repository"
@@ -61,13 +62,89 @@ func TestTOCStateExactURLProtection(t *testing.T) {
 		t.Fatal("append changed existing positions")
 	}
 }
-func TestTOCStateOverrideAndBookmarkCollision(t *testing.T) {
-	p, _ := planTOCPositions(tocStatePointers(tocStateRows("a", "b")), tocStateRows("b", "a"))
-	if _, _, err := p.relocate(repository.TOCReferences{Overrides: []*repository.ChapterSourceOverride{{ChapterIndex: 0}}}); !errors.Is(err, ErrRelocationFailed) {
+func TestTOCStateRejectsBrokenCatalogue(t *testing.T) {
+	for _, next := range [][]repository.Chapter{nil, {{IsVolume: true}}, {{URL: "missing index"}}, append(tocStateRows("a"), tocStateRows("b")...), tocStateRows("a", "b")[1:]} {
+		if _, err := planTOCPositions(nil, next); !errors.Is(err, ErrRelocationFailed) {
+			t.Fatalf("accepted malformed catalogue %+v", next)
+		}
+	}
+}
+
+func TestTOCStateTitleFallbackAndProgressClamp(t *testing.T) {
+	old := tocStatePointers(tocStateRows("a", "b", "c"))
+	next := tocStateRows("renamed", "rewritten")
+	next[0].NormalizedTitle, next[1].NormalizedTitle = "c", "c"
+	p, err := planTOCPositions(old, next)
+	if err != nil {
 		t.Fatal(err)
 	}
-	p, _ = planTOCPositions(tocStatePointers(tocStateRows("a", "a", "c")), tocStateRows("c", "b", "a"))
-	if _, _, err := p.relocate(repository.TOCReferences{Bookmarks: []*repository.Bookmark{{ChapterIndex: 0, CharOffset: 5}, {ChapterIndex: 1, CharOffset: 5}}}); !errors.Is(err, ErrRelocationFailed) {
+	if _, err := p.target(2); !errors.Is(err, ErrRelocationFailed) {
+		t.Fatal("ambiguous title accepted", err)
+	}
+	progress, _, err := p.relocate(repository.TOCReferences{Progress: &repository.ReadingProgress{ChapterIndex: 2, CharOffset: 12, ChapterRatio: .3}})
+	if err != nil || progress.ChapterIndex != 1 || progress.ChapterTitle != "rewritten" || progress.CharOffset != 0 || progress.ChapterRatio != 0 {
+		t.Fatal(progress, err)
+	}
+	next[1].NormalizedTitle = "b"
+	p, err = planTOCPositions(old, next)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if ch, err := p.target(2); err != nil || *ch.ChapterIndex != 0 {
+		t.Fatal(ch, err)
+	}
+	next[1].URL = old[2].URL
+	p, err = planTOCPositions(old, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch, err := p.target(2); err != nil || *ch.ChapterIndex != 1 {
+		t.Fatal("URL must win", ch, err)
+	}
+}
+
+func TestTOCStateTitleCannotStealSurvivingChapter(t *testing.T) {
+	old := tocStatePointers(tocStateRows("a", "b"))
+	next := tocStateRows("b")
+	next[0].NormalizedTitle = "a"
+	for _, url := range []string{old[1].URL, "https://new.example/a"} {
+		next[0].URL = url
+		if url != old[1].URL {
+			old[1].NormalizedTitle = "a"
+		}
+		p, err := planTOCPositions(old, next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = p.target(0); !errors.Is(err, ErrRelocationFailed) {
+			t.Fatal("unsafe title match", url, err)
+		}
+		moves := p.relocateOverrides([]*repository.ChapterSourceOverride{{ChapterIndex: 0}})
+		if !moves[0].Stale {
+			t.Fatal("override attached to unrelated chapter")
+		}
+	}
+}
+
+func TestTOCStateOverrideAndBookmarkCollision(t *testing.T) {
+	p, err := planTOCPositions(tocStatePointers(tocStateRows("a", "b", "c")), tocStateRows("x", "a", "b", "c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moves := p.relocateOverrides([]*repository.ChapterSourceOverride{
+		{ChapterIndex: 0}, {ChapterIndex: 1}, {ChapterIndex: 2, Status: repository.OverrideStatusStale},
+	})
+	if len(moves) != 3 || !moves[0].Stale || !moves[1].Stale || moves[2].Stale || moves[2].To != 2 {
+		t.Fatal("stale row must block the chain", moves)
+	}
+	p, err = planTOCPositions(tocStatePointers(tocStateRows("a", "b", "c")), tocStateRows("b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, marks, err := p.relocate(repository.TOCReferences{Bookmarks: []*repository.Bookmark{
+		{ChapterIndex: 0, CharOffset: math.MaxInt32}, {ChapterIndex: 1, CharOffset: math.MaxInt32}, {ChapterIndex: 2, CharOffset: 0},
+	}})
+	if err != nil || len(marks) != 3 || marks[0].Offset != 1 || marks[1].Offset != math.MaxInt32 || marks[2].Offset != 0 {
+		t.Fatal(marks, err)
 	}
 }

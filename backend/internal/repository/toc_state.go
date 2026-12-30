@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type TOCReferences struct {
@@ -16,9 +15,16 @@ type TOCReferences struct {
 	Overrides []*ChapterSourceOverride
 }
 type BookmarkTOCMove struct {
-	ID               uuid.UUID
-	From, To, Offset int32
-	NewTitle         *string
+	ID                 uuid.UUID
+	From, To           int32
+	FromOffset, Offset int32
+	NewTitle           *string
+}
+
+type OverrideTOCMove struct {
+	ID       uuid.UUID
+	From, To int32
+	Stale    bool
 }
 
 // LockForTOC keeps the selected mapping stable through directory publication.
@@ -88,68 +94,89 @@ func (r *ChapterRepository) LockTOCReferences(ctx context.Context, tx pgx.Tx, us
 	rows.Close()
 	return out, err
 }
-func bookmarkStagingIndices(moves []BookmarkTOCMove) (map[uuid.UUID]int32, error) {
-	used := map[int32]bool{}
-	for _, m := range moves {
-		used[m.From] = true
-		used[m.To] = true
-	}
-	out := map[uuid.UUID]int32{}
-	var next int64
-	for _, m := range moves {
-		if m.From == m.To {
-			continue
-		}
-		for next <= math.MaxInt32 && used[int32(next)] {
-			next++
-		}
-		if next > math.MaxInt32 {
-			return nil, ErrInvalidArgument
-		}
-		out[m.ID] = int32(next)
-		used[int32(next)] = true
-		next++
-	}
-	return out, nil
+
+// The published uniqueness constraints are immediate. Reserve temporary
+// indices outside both the old and final sets, including stationary rows.
+type tocStaging struct {
+	used map[int32]bool
+	next int64
 }
+
+func (s *tocStaging) take() (int32, error) {
+	for s.next <= math.MaxInt32 && s.used[int32(s.next)] {
+		s.next++
+	}
+	if s.next > math.MaxInt32 {
+		return 0, ErrInvalidArgument
+	}
+	index := int32(s.next)
+	s.next++
+	return index, nil
+}
+
 func (r *ChapterRepository) MoveTOCBookmarks(ctx context.Context, tx pgx.Tx, user, book uuid.UUID, moves []BookmarkTOCMove) error {
-	staging, err := bookmarkStagingIndices(moves)
-	if err != nil {
-		return err
+	staging := tocStaging{used: make(map[int32]bool)}
+	for _, m := range moves {
+		staging.used[m.From], staging.used[m.To] = true, true
 	}
 	for _, m := range moves {
-		if m.From == m.To {
+		if m.From == m.To && m.FromOffset == m.Offset {
 			continue
 		}
-		if _, err = tx.Exec(ctx, `UPDATE bookmarks SET chapter_index=$4 WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, m.ID, staging[m.ID]); err != nil {
+		temp, err := staging.take()
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE bookmarks SET chapter_index=$4 WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, m.ID, temp); err != nil {
 			return err
 		}
 	}
 	for _, m := range moves {
-		if m.From == m.To {
-			if m.NewTitle != nil {
-				tag, e := tx.Exec(ctx, `UPDATE bookmarks SET chapter_title=$4 WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, m.ID, *m.NewTitle)
-				if e != nil {
-					return e
-				}
-				if tag.RowsAffected() != 1 {
-					return fmt.Errorf("bookmark disappeared during TOC relabel")
-				}
-			}
+		if m.From == m.To && m.FromOffset == m.Offset && m.NewTitle == nil {
 			continue
 		}
-		var tag pgconn.CommandTag
-		var e error
-		if m.NewTitle != nil {
-			tag, e = tx.Exec(ctx, `UPDATE bookmarks SET chapter_index=$4, chapter_title=$5 WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, m.ID, m.To, *m.NewTitle)
-		} else {
-			tag, e = tx.Exec(ctx, `UPDATE bookmarks SET chapter_index=$4 WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, m.ID, m.To)
-		}
-		if e != nil {
-			return e
+		tag, err := tx.Exec(ctx, `UPDATE bookmarks SET chapter_index=$4, char_offset=$5, chapter_title=COALESCE($6,chapter_title)
+			WHERE user_id=$1 AND book_id=$2 AND id=$3`, user, book, m.ID, m.To, m.Offset, m.NewTitle)
+		if err != nil {
+			return err
 		}
 		if tag.RowsAffected() != 1 {
 			return fmt.Errorf("bookmark disappeared during TOC relocation")
+		}
+	}
+	return nil
+}
+
+func (r *ChapterRepository) MoveTOCOverrides(ctx context.Context, tx pgx.Tx, user, book uuid.UUID, moves []OverrideTOCMove) error {
+	staging := tocStaging{used: make(map[int32]bool)}
+	for _, m := range moves {
+		staging.used[m.From], staging.used[m.To] = true, true
+	}
+	for _, m := range moves {
+		if m.From == m.To {
+			continue
+		}
+		temp, err := staging.take()
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE chapter_source_overrides SET chapter_index=$4
+			WHERE user_id=$1 AND book_id=$2 AND id=$3 AND status='active'`, user, book, m.ID, temp); err != nil {
+			return err
+		}
+	}
+	for _, m := range moves {
+		if m.From == m.To && !m.Stale {
+			continue
+		}
+		tag, err := tx.Exec(ctx, `UPDATE chapter_source_overrides SET chapter_index=$4,
+			status=CASE WHEN $5 THEN 'stale' ELSE status END
+			WHERE user_id=$1 AND book_id=$2 AND id=$3 AND status='active'`, user, book, m.ID, m.To, m.Stale)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("override disappeared during TOC relocation")
 		}
 	}
 	return nil

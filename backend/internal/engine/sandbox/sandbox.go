@@ -12,6 +12,8 @@ import (
 
 // 哨兵错误，严格区分超时 / 输出超限 / panic / 规则执行失败 / 不支持的规则。
 var (
+	// ErrSandboxQueueTimeout 表示本地执行槽或在途输入预算排队超时。
+	ErrSandboxQueueTimeout = errors.New("sandbox: admission queue timed out")
 	// ErrSandboxTimeout 表示执行超时（外层 reqCtx 或内层 ScriptTimeout 触发）。
 	ErrSandboxTimeout = errors.New("sandbox: execution timed out")
 	// ErrSandboxOutputLimit 表示结果字符串超过 OutputLimit。
@@ -33,7 +35,7 @@ const (
 	DefaultScriptLimit         = 256 << 10
 	DefaultInputLimit          = 32 << 20
 	DefaultMaxConcurrent       = 4
-	DefaultQueueTimeout        = 250 * time.Millisecond
+	DefaultQueueTimeout        = 2 * time.Second
 	DefaultValueDepth          = 32
 	DefaultValueNodes          = 65536
 )
@@ -146,38 +148,53 @@ func (s *Sandbox) EvalValue(ctx context.Context, script string, vars map[string]
 	return s.evaluate(ctx, script, vars, true)
 }
 
+func admissionError(err error) error {
+	switch err {
+	case context.DeadlineExceeded:
+		return ErrSandboxQueueTimeout
+	case context.Canceled:
+		// Preserve the existing cancellation contract and the caller's cause.
+		return errors.Join(ErrSandboxTimeout, err)
+	default:
+		return err
+	}
+}
+
 func (s *Sandbox) evaluate(parent context.Context, script string, vars map[string]any, structured bool) (result any, err error) {
 	if observe := s.cfg.OnEvaluation; observe != nil {
 		defer func() { observe(err) }()
 	}
-	if s.remote != nil {
-		return s.remote.evaluate(parent, script, vars, structured)
+	if err := parent.Err(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, errors.Join(ErrSandboxTimeout, err)
+		}
+		return nil, ErrSandboxTimeout
 	}
+	// Local and remote evaluation share one slot queue and one absolute
+	// deadline. Waiting never grants a fresh script budget.
 	ctx, cancel := context.WithTimeout(parent, s.cfg.ScriptTimeout)
 	defer cancel()
 	queue, stopQueue := context.WithTimeout(ctx, s.cfg.QueueTimeout)
 	defer stopQueue()
-	if queue.Err() != nil {
-		return nil, ErrSandboxTimeout
-	}
 	select {
 	case s.slots <- struct{}{}:
 		defer func() { <-s.slots }()
 	case <-queue.Done():
-		return nil, ErrSandboxTimeout
+		return nil, admissionError(queue.Err())
 	}
-	if queue.Err() != nil {
-		return nil, ErrSandboxTimeout
+	if err := queue.Err(); err != nil {
+		return nil, admissionError(err)
 	}
 	stopQueue()
-	if ctx.Err() != nil {
-		return nil, ErrSandboxTimeout
-	}
 	if len(script) > s.cfg.ScriptLimit {
 		return nil, ErrRuleExecution
 	}
-	if _, err := validateInput(ctx, vars, s.cfg.InputLimit); err != nil {
+	size, err := validateInput(ctx, vars, s.cfg.InputLimit)
+	if err != nil {
 		return nil, err
+	}
+	if s.remote != nil {
+		return s.remote.evaluate(ctx, script, vars, structured, size)
 	}
 	// Compilation remains synchronous: never abandon native work and release its slot.
 	defer func() {
