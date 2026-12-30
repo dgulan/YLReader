@@ -697,6 +697,9 @@ func contentPageURL(raw string) string {
 	return strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
 }
 
+// Previously cached bodies may have lost both a numeric capture and its suffix.
+var numericCaptureRef = regexp.MustCompile(`\$[0-9]`)
+
 // Headers are the whole configured set, not the subset scoped to the chapter URL:
 // a script may call the source origin from a chapter hosted elsewhere.
 func contentRulesFingerprint(source json.RawMessage, rules []*repository.ReplaceRule, headers ...http.Header) string {
@@ -711,22 +714,26 @@ func contentRulesFingerprint(source json.RawMessage, rules []*repository.Replace
 		Pattern, Replacement string
 	}
 	var active []effectiveRule
+	projected := parseContentRules(source)
+	numericRefs := numericCaptureRef.MatchString(projected.Content) || numericCaptureRef.MatchString(projected.NextContentURL) ||
+		numericCaptureRef.MatchString(projected.ReplaceRegex)
 	if rules != nil {
 		active = make([]effectiveRule, 0, len(rules))
 		for _, rule := range rules {
 			active = append(active, effectiveRule{ID: rule.ID, Pattern: rule.Pattern, Replacement: rule.Replacement})
+			numericRefs = numericRefs || numericCaptureRef.MatchString(rule.Replacement)
 		}
 	}
-	projected := parseContentRules(source)
 	// EvalContent trims this selected expression before interpreting it.
 	// Do not fold whitespace in ReplaceRegex: it is part of the pattern/output.
 	projected.Content = strings.TrimSpace(projected.Content)
 	encoded, _ := json.Marshal(struct {
-		Pagination string
-		Source     contentRules
-		Rules      []effectiveRule
-		Headers    http.Header `json:",omitempty"`
-	}{"complete-pages-v11", projected, active, requestHeaders})
+		Pagination  string
+		Source      contentRules
+		Rules       []effectiveRule
+		Headers     http.Header `json:",omitempty"`
+		NumericRefs bool        `json:",omitempty"`
+	}{"complete-pages-v11", projected, active, requestHeaders, numericRefs})
 	return fmt.Sprintf("%x", sha256.Sum256(encoded))
 }
 

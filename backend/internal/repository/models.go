@@ -182,6 +182,7 @@ type BookshelfEntry struct {
 	CoverURL             *string
 	TotalChapters        int32
 	LatestChapterTitle   *string
+	LatestChapterAt      *time.Time
 	LastReadAt           *time.Time
 	ActiveSourceID       *uuid.UUID
 	ActiveBookURL        *string

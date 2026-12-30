@@ -15,11 +15,18 @@ type BookshelfRepository struct{}
 // NewBookshelfRepository 构造书架仓库。
 func NewBookshelfRepository() *BookshelfRepository { return &BookshelfRepository{} }
 
-const bookshelfColumns = `id, user_id, name, author, book_type, status, cover_url, total_chapters,
-	latest_chapter_title, last_read_at, active_source_id, active_book_url, version, created_at, updated_at,
-	needs_source, override_count, active_source_name,
-	progress_chapter_index, progress_chapter_title, progress_ratio::float8,
-	progress_percent::float8, progress_updated_at, progress_char_offset, progress_version`
+// The published view omits latest_chapter_at. Filter and page the books first
+// so only selected rows need the view's progress, source and override lookups.
+func bookshelfWithLatest(selection string) string {
+	return `SELECT v.id, v.user_id, v.name, v.author, v.book_type, v.status, v.cover_url, v.total_chapters,
+		v.latest_chapter_title, b.latest_chapter_at, v.last_read_at, v.active_source_id, v.active_book_url,
+		v.version, v.created_at, v.updated_at, v.needs_source, v.override_count, v.active_source_name,
+		v.progress_chapter_index, v.progress_chapter_title, v.progress_ratio::float8,
+		v.progress_percent::float8, v.progress_updated_at, v.progress_char_offset, v.progress_version
+	FROM v_bookshelf v
+	JOIN (SELECT id, user_id, latest_chapter_at FROM books WHERE ` + selection + `) b
+		ON b.id = v.id AND b.user_id = v.user_id`
+}
 
 func scanBookshelf(row pgx.Row) (*BookshelfEntry, error) {
 	var e BookshelfEntry
@@ -32,7 +39,7 @@ func scanBookshelf(row pgx.Row) (*BookshelfEntry, error) {
 func bookshelfScanTargets(e *BookshelfEntry) []any {
 	return []any{
 		&e.ID, &e.UserID, &e.Name, &e.Author, &e.BookType, &e.Status, &e.CoverURL, &e.TotalChapters,
-		&e.LatestChapterTitle, &e.LastReadAt, &e.ActiveSourceID, &e.ActiveBookURL, &e.Version, &e.CreatedAt, &e.UpdatedAt,
+		&e.LatestChapterTitle, &e.LatestChapterAt, &e.LastReadAt, &e.ActiveSourceID, &e.ActiveBookURL, &e.Version, &e.CreatedAt, &e.UpdatedAt,
 		&e.NeedsSource, &e.OverrideCount, &e.ActiveSourceName,
 		&e.ProgressChapterIndex, &e.ProgressChapterTitle, &e.ProgressRatio,
 		&e.ProgressPercent, &e.ProgressUpdatedAt, &e.ProgressCharOffset, &e.ProgressVersion,
@@ -91,16 +98,14 @@ func (r *BookshelfRepository) ListPage(ctx context.Context, q Querier, userID uu
 		offset = 0
 	}
 	pageArgs := append(all, limit, offset)
+	page := bookshelfWithLatest(where + `
+		ORDER BY last_read_at DESC NULLS LAST, created_at DESC, id DESC
+		LIMIT $` + strconv.Itoa(len(args)+2) + ` OFFSET $` + strconv.Itoa(len(args)+3))
 	// Both reads share one statement snapshot. Keep the total available even
 	// when the requested page is empty.
 	rows, err := q.Query(ctx, `SELECT counted.total, page.*
 		FROM (SELECT count(*) AS total FROM v_bookshelf WHERE `+where+`) counted
-		LEFT JOIN (
-			SELECT `+bookshelfColumns+`
-			FROM v_bookshelf WHERE `+where+`
-			ORDER BY last_read_at DESC NULLS LAST, created_at DESC, id DESC
-			LIMIT $`+strconv.Itoa(len(args)+2)+` OFFSET $`+strconv.Itoa(len(args)+3)+`
-		) page ON true
+		LEFT JOIN (`+page+`) page ON true
 		ORDER BY page.last_read_at DESC NULLS LAST, page.created_at DESC, page.id DESC`, pageArgs...)
 	if err != nil {
 		return nil, 0, err
@@ -127,9 +132,11 @@ func (r *BookshelfRepository) ListPage(ctx context.Context, q Querier, userID uu
 
 // List 返回某用户的书架列表（含 override_count / needs_source / 进度摘要）。
 func (r *BookshelfRepository) List(ctx context.Context, q Querier, userID uuid.UUID) ([]*BookshelfEntry, error) {
-	rows, err := q.Query(ctx, `SELECT `+bookshelfColumns+`
-		FROM v_bookshelf WHERE user_id = $1
-		ORDER BY last_read_at DESC NULLS LAST, created_at DESC, name`, userID)
+	// OFFSET 0 keeps PostgreSQL from flattening this subquery and repeatedly
+	// scanning the entire user's shelf for each ID when statistics are stale.
+	query := bookshelfWithLatest(`user_id = $1 OFFSET 0`)
+	rows, err := q.Query(ctx, query+`
+		ORDER BY v.last_read_at DESC NULLS LAST, v.created_at DESC, v.name`, userID)
 	if err != nil {
 		return nil, err
 	}

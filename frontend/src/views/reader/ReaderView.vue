@@ -4,7 +4,7 @@ import { computed, ref, watch, nextTick, toRaw, onMounted, onBeforeUnmount } fro
 import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { api } from '@/api/reader'
 import { getSession, getSessionGeneration, sessionSnapshot, sessionEvents, errorText, ApiError, type Model } from '@/api/client'
-import { jobClearSnapshot, db, bookKey, chapterContext, contentRulesVersion, persistCachedBook, persistBookRulesVersion, getChapter, putChapter, deleteChapter, retainWindow, clearBookCache, readingCacheValidity, type DraftChapterIdentity, type LocalPosition } from '@/db/chapters'
+import { jobClearSnapshot, db, bookKey, chapterContext, contentRulesVersion, persistCachedBook, persistBookRulesVersion, getChapter, putChapter, putPosition, deleteChapter, retainWindow, clearBookCache, readingCacheValidity, type DraftChapterIdentity, type LocalPosition } from '@/db/chapters'
 import { useReaderDeviceAppearance } from '@/stores/readerDeviceAppearance'
 import ReaderFontPicker from './ReaderFontPicker.vue'
 import { scrollPalette, useReaderConfig } from '@/stores/readerConfig'
@@ -308,7 +308,7 @@ async function openBookmarks() {
 async function visitBookmark(mark: Model<'Bookmark'>) { await changeChapter(mark.chapter_index, mark.char_offset) }
 async function openOverride() { clearTimeout(timer); capture(true); void flush(); await overrideDialog.value?.open() }
 async function overrideUpdated(targetIndex: number) {
-  const requested=bookId.value,epoch=saveEpoch,metadata=book.value
+  const requested=bookId.value,epoch=saveEpoch,metadata=toRaw(book.value)
   controller.abort()
   try { await deleteChapter(owner, requested, targetIndex) } catch { /* Best-effort cache invalidation. */ }
   if(disposed||saveEpoch!==epoch||requested!==bookId.value||!sameSession(ownerSession))return
@@ -545,7 +545,7 @@ async function saveCheckpoint(requestedBook: string, session: number, version: n
   await db.transaction('rw', db.positions, async () => {
     const stored = await db.positions.get(key)
     if (!sameSession(session) || stored?.owner !== owner || stored.writer !== positionWriter || !stored.dirty || stored.base.version !== version) throw new NewerReadingCheckpoint()
-    await db.positions.put({ ...stored, base: { ...next }, dirty: stored.index !== next.chapter_index || stored.offset !== next.char_offset })
+    await putPosition({ ...stored, base: { ...next }, dirty: stored.index !== next.chapter_index || stored.offset !== next.char_offset })
   })
 }
 
@@ -577,7 +577,7 @@ async function persistLocal(selectedRemote?: Model<'Progress'>, acknowledgement 
       if (!acknowledgement && (selectedRemote || writingRevision === checkpointRevision) &&
           !samePosition(stored, checkpointSnapshot)) throw new NewerReadingCheckpoint()
       if (!selectedRemote && !acknowledgement && !row.dirty && stored?.dirty && stored.writer !== positionWriter) throw new NewerReadingCheckpoint()
-      await db.positions.put(row)
+      await putPosition(row)
       if (current()) { checkpointSnapshot = row; checkpointRevision = writingRevision }
     })
     if (current()) localFault.value = false
@@ -872,7 +872,7 @@ async function openChapter(i: number, at = 0, options: ChapterOptions = {}) {
       try {
         const refreshed = await boundDeadline(signal, 8_000, sig => api.chapters(request.bookId, false, undefined, sig))
         if (!current()) return false
-        const currentBook = book.value
+        const currentBook = toRaw(book.value)
         const updatedBook = currentBook ? { ...currentBook, total_chapters: refreshed.total } : undefined
         const matched = matchesChapter(refreshed, i, loaded.result, { requireRow: true })
         const shouldCacheChapter = matched && !request.skipCacheWrite && cacheOwnerActive.value &&
@@ -1276,7 +1276,7 @@ function online() {
           if (book.value) {
             await persistBookRulesVersion(
               owner,
-              book.value,
+              toRaw(book.value),
               nextRulesVersion,
               () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && getSession()?.user.id === owner,
             ).catch(() => undefined)
@@ -1288,7 +1288,7 @@ function online() {
       try {
         const liveToc = await boundDeadline(bookController.signal, 8_000, sig => api.chapters(requestedBook, false, undefined, sig))
         if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || getSession()?.user.id !== owner) return false
-        const currentBook = book.value
+        const currentBook = toRaw(book.value)
         const updatedBook = currentBook ? { ...currentBook, total_chapters: liveToc.total } : undefined
         if (updatedBook) {
           const persistedRules = rulesState.value === 'confirmed' && rulesVersion.value ? rulesVersion.value : undefined

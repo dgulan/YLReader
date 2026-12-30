@@ -3,6 +3,11 @@ import type { Model } from '@/api/client'
 import { createShelfOrganization, defaultShelfOrganization, orderShelf, observeChapters, acknowledgeBook, chapterDelta, checkShelfUpdates } from './shelfOrganization'
 const book=(id:string, name:string, total=3, extras:Partial<Model<'Book'>>={}):Model<'Book'>=>({id,name,author:'',book_type:'online',status:'unknown',total_chapters:total,version:1,created_at:'2026-01-01',updated_at:'2026-01-01',...extras})
 describe('shelf organization',()=>{
+ it('sorts latest_update by publication time even when reading made an older book more recent',()=>{
+  const read = book('read','刚读过',3,{latest_chapter_at:'2026-01-01',last_read_at:'2026-04-01',updated_at:'2026-04-01'})
+  const fresh = book('fresh','刚更新',3,{latest_chapter_at:'2026-03-01',last_read_at:'2026-02-01',updated_at:'2026-03-01'})
+  expect(orderShelf([read,fresh],{...defaultShelfOrganization(),sort:'latest_update'}).map(b=>b.id)).toEqual(['fresh','read'])
+ })
  it('keeps exact default order and pins first in stored order, then sorts by date/title',()=>{
   const bs=[book('b','乙',3,{latest_chapter_at:'2026-02-01'}),book('a','甲',3,{last_read_at:'2026-03-01'}),book('c','丙')]
   const s=defaultShelfOrganization()

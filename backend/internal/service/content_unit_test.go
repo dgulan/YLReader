@@ -1,8 +1,57 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"testing"
+
+	"github.com/google/uuid"
+
+	"yreader/backend/internal/repository"
 )
+
+func TestNumericReferencesInvalidateOldBodyCache(t *testing.T) {
+	for _, tc := range []struct {
+		source, replacement string
+		changed             bool
+	}{
+		{`{"content":{"content":"p@text"}}`, "plain", false},
+		{`{"content":{"content":"p@text"}}`, "第$1章", true},
+		{`{"content":{"content":"p@text##(x)##$1章"}}`, "plain", true},
+		{`{"content":{"replaceRegex":"##(x)##$1章"}}`, "plain", true},
+	} {
+		source := json.RawMessage(tc.source)
+		rule := &repository.ReplaceRule{Pattern: "(x)", Replacement: tc.replacement}
+		type oldRule struct {
+			ID                   uuid.UUID
+			Pattern, Replacement string
+		}
+		old, err := json.Marshal(struct {
+			Pagination string
+			Source     contentRules
+			Rules      []oldRule
+		}{"complete-pages-v11", parseContentRules(source), []oldRule{{rule.ID, rule.Pattern, rule.Replacement}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := contentRulesFingerprint(source, []*repository.ReplaceRule{rule})
+		if (got != fmt.Sprintf("%x", sha256.Sum256(old))) != tc.changed {
+			t.Errorf("unexpected cache revision for %+v", tc)
+		}
+	}
+}
+
+func TestChapterNumberReplacementInUserAndSourceRules(t *testing.T) {
+	const input, want = "12、风起", "第12章风起"
+	rule := &repository.ReplaceRule{Pattern: `^(\d+)、`, Replacement: "第$1章"}
+	if got, applied := applyRuleList([]*repository.ReplaceRule{rule}, input); got != want || len(applied) != 1 {
+		t.Errorf("user rule produced %q, applied=%v", got, applied)
+	}
+	if got := applySourceReplaceRegex(input, "##"+rule.Pattern+"##"+rule.Replacement); got != want {
+		t.Errorf("source rule produced %q", got)
+	}
+}
 
 func TestParseContentRules(t *testing.T) {
 	nested := []byte(`{"content":{"content":"div#c@html","nextContentUrl":"a.next@href","replaceRegex":"a.*##"}}`)

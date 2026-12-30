@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie'
+import { isRef, toRaw } from 'vue'
 import { getSessionGeneration, type Model } from '@/api/client'
 import { throwIfAborted } from '@/api/deadline'
 import { defaultPreferences, parsePreferences, type ReaderPreferences, type PreferencePatch } from '@/stores/readerPreferences'
@@ -184,6 +185,21 @@ class ReaderDB extends Dexie {
   }) }
 }
 export const db = new ReaderDB()
+
+// Reader DTOs are plain data. A spread of a reactive object can still contain
+// proxies (progress, TOC rows, etc.) that IndexedDB cannot structured-clone.
+function cacheSnapshot<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value
+  const raw = toRaw(value)
+  if (isRef(raw)) return cacheSnapshot(raw.value) as T
+  if (Array.isArray(raw)) return raw.map(cacheSnapshot) as T
+  return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, cacheSnapshot(v)])) as T
+}
+
+export function putPosition(row: LocalPosition) {
+  return db.positions.put(cacheSnapshot(row))
+}
+
 export function readPreferences(owner: string) {
   return db.transaction('r', [db.preferences,db.preferenceProtections], async () =>
     joinPreferences(owner,await db.preferences.get(owner),await db.preferenceProtections.get(owner)))
@@ -232,7 +248,9 @@ export function contentRulesVersion(rules: readonly Model<'ReplaceRule'>[]): str
     .sort((a, b) => a.order_index - b.order_index || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   if (!active.length) return 'r1:empty'
   const canonical = JSON.stringify(active.map(r => [r.id, r.order_index, r.pattern, r.replacement]))
-  return 'r1:' + hashString64(canonical)
+  // Retire bodies rendered with the old numeric capture semantics on reconnect.
+  const revision = active.some(r => /\$[0-9]/.test(r.replacement)) ? 'r2:' : 'r1:'
+  return revision + hashString64(canonical)
 }
 export const chapterContext = (book: Model<'Book'>, rulesVersion = '') =>
   rulesVersion ? `${book.active_source_id ?? 'none'}:${book.version}:${rulesVersion}` : `${book.active_source_id ?? 'none'}:${book.version}`
@@ -272,7 +290,7 @@ export function canUpdateCachedBook(
   return true
 }
 export async function persistCachedBook(
-  incoming: CachedBook,
+  entry: CachedBook,
   options: PersistCachedBookOptions = {},
 ): Promise<boolean> {
   const { requireSameBookContext = false, requireExisting = false, isCurrent, chapter } = options
@@ -280,6 +298,7 @@ export async function persistCachedBook(
     if (isCurrent && !isCurrent()) throw new StaleCachedBookWriteError()
   }
   assertCurrent()
+  const incoming = cacheSnapshot(entry)
   const tables = chapter ? [db.books, db.chapters] : [db.books]
   try {
     let written = false
@@ -319,15 +338,16 @@ export async function persistBookRulesVersion(
   }
   assertCurrent()
   const key = bookKey(owner, book.id)
+  const context = chapterContext(book)
   try {
     let written = false
     await db.transaction('rw', db.books, async () => {
       assertCurrent()
       const existing = await db.books.get(key)
       assertCurrent()
-      if (!existing || existing.owner !== owner || chapterContext(existing.book) !== chapterContext(book)) return
+      if (!existing || existing.owner !== owner || chapterContext(existing.book) !== context) return
       if (existing.rulesVersion === rulesVersion) { written = true; return }
-      await db.books.put({ ...existing, rulesVersion })
+      await db.books.put(cacheSnapshot({ ...existing, rulesVersion }))
       assertCurrent()
       written = true
     })
@@ -338,7 +358,7 @@ export async function persistBookRulesVersion(
   }
 }
 export async function putChapter(owner: string, bookId: string, index: number, context: string, content: Model<'ChapterContent'>) {
-  await db.chapters.put({ key: chapterKey(owner, bookId, index), owner, bookId, index, context, content })
+  await db.chapters.put({ key: chapterKey(owner, bookId, index), owner, bookId, index, context, content: cacheSnapshot(content) })
 }
 export async function getChapter(owner: string, bookId: string, index: number, context: string) {
   const row = await db.chapters.get(chapterKey(owner, bookId, index))
