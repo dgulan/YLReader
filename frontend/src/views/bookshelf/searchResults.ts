@@ -3,8 +3,45 @@ import type { Model } from '@/api/client'
 type Variant = { key: string; source: string; book: Model<'SearchBook'> }
 type BookGroup = { key: string; variants: Variant[] }
 
+// Mirrors backend/internal/pkg/textnorm.isZeroWidth.
+const ZERO_WIDTH_RE = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/gu
+const ZERO_WIDTH_OR_CONTROL_RE = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060\uFEFF\p{Cc}]/gu
+// Mirrors backend/internal/pkg/textnorm.normalizeRe (whitespace, ASCII punct, CJK punct).
+const BOOK_KEY_STRIP_RE = /[\s!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~，。、；：？！“”‘’（）《》【】〈〉「」『』…—～·\u3000]+/gu
+// Mirrors backend/internal/pkg/textnorm.isSeparator.
+const AUTHOR_SEPARATOR_RE = /[\s\p{P}$+<=>^`|~～]+/gu
+
 export function normalized(value: string | null | undefined) {
-  return (value ?? '').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/gu, '').trim().toLowerCase().replace(/\s+/gu, ' ')
+  return (value ?? '').normalize('NFKC').replace(ZERO_WIDTH_RE, '').trim().toLowerCase().replace(/\s+/gu, ' ')
+}
+
+function prepareLabel(value: string | null | undefined): string {
+  return (value ?? '')
+    .normalize('NFKC')
+    .replace(/\s+/gu, ' ')
+    .replace(ZERO_WIDTH_OR_CONTROL_RE, '')
+    .trim()
+}
+
+// Cleans a book title before sending it as an upstream search keyword:
+// strips invisible characters and enclosing 《...》 pairs while keeping readable spacing/casing.
+export function cleanSearchBookTitle(value: string | null | undefined): string {
+  const cleaned = (value ?? '')
+    .replace(/\s+/gu, ' ')
+    .replace(ZERO_WIDTH_OR_CONTROL_RE, '')
+    .trim()
+  let title = cleaned
+  while (title.startsWith('《') && title.endsWith('》')) {
+    // Only strip a balanced enclosing pair, not adjacent titles or unmatched brackets.
+    let depth = 0, end = 0
+    for (; end < title.length; end++) {
+      if (title[end] === '《') depth++
+      else if (title[end] === '》' && --depth === 0) break
+    }
+    if (depth !== 0 || end !== title.length - 1) break
+    title = title.slice(1, -1).trim()
+  }
+  return title || cleaned
 }
 
 // Keep normalized() unchanged: search history and generic query normalization
@@ -31,6 +68,32 @@ export function normalizedBookAuthor(value: string | null | undefined): string {
     .replace(/^(?:作者|著)\s*[:：]?\s*/u, '')
     .replace(/\s*(?:[(（]\s*著\s*[)）]|著)\s*$/u, '')
     .trim() || original
+}
+
+// Mirrors backend/internal/pkg/textnorm.NormalizeBook for backend book identity parity.
+export function canonicalBookKey(value: string | null | undefined): string {
+  return (value ?? '')
+    .normalize('NFKC')
+    .replace(ZERO_WIDTH_RE, '')
+    .toLowerCase()
+    .replace(BOOK_KEY_STRIP_RE, '')
+    .normalize('NFC')
+}
+
+// Mirrors backend/internal/pkg/textnorm.NormalizeAuthor for backend author identity parity.
+export function canonicalAuthorKey(value: string | null | undefined): string {
+  let author = prepareLabel(value)
+  if (author.startsWith('作者') || author.startsWith('著')) {
+    author = author.replace(/^(?:作者|著)\s*[:：]?/u, '')
+  }
+  if (author.includes('著')) {
+    author = author.replace(/\s*(?:[（(]\s*著\s*[)）]|著)\s*$/u, '')
+  }
+  return author.replace(AUTHOR_SEPARATOR_RE, '').toLowerCase().normalize('NFC')
+}
+
+export function canonicalBookIdentity(name: string | null | undefined, author: string | null | undefined): string {
+  return JSON.stringify([canonicalBookKey(name), canonicalAuthorKey(author)])
 }
 
 export function bookGroupIdentity(name: string | null | undefined, author: string | null | undefined): string {

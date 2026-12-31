@@ -4,7 +4,7 @@ import { api } from '@/api/reader'
 import { anySignal, RequestDeadlineError, withDeadline } from '@/api/deadline'
 import { ApiError, errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import VirtualList from '@/components/VirtualList.vue'
-import { normalizedBookAuthor, normalizedBookTitle } from '@/views/bookshelf/searchResults'
+import { canonicalAuthorKey, canonicalBookKey, cleanSearchBookTitle } from '@/views/bookshelf/searchResults'
 import { createMutationFence, definiteMutationRejection } from './mutationFence'
 const fence=createMutationFence(), blocked=ref(false)
 const unresolved='操作结果未确认，请关闭后重新核对'
@@ -293,7 +293,12 @@ function snapshot() {
   }
 }
 
-async function open() {
+export interface SwitchPreselect {
+  sourceId?: string
+  bookUrl?: string
+}
+
+async function open(preselect?: SwitchPreselect) {
   reset()
   openedOwner = getSession()?.user.id ?? ''
   openedSessionGen = sessionGen
@@ -332,22 +337,63 @@ async function open() {
   } finally {
     if (at.valid()) {busy.value=false;initialLoading.value=false}
   }
+  if (at.valid() && !error.value && !blocked.value && version.value !== undefined && preselect?.sourceId?.trim()) {
+    const wantSource = preselect.sourceId.trim()
+    const wantUrl = preselect.bookUrl?.trim()
+    const candidates = sourceRows.value.filter(row =>
+      row.sourceId === wantSource
+      && !row.current
+      && !row.ambiguous
+      && !row.missingUrl
+      && (!wantUrl || row.bookUrl?.trim() === wantUrl),
+    )
+    if (candidates.length === 1) {
+      await prepare(candidates[0]!.id)
+    } else if (sourceRows.value.some(row => row.sourceId === wantSource && row.ambiguous)) {
+      error.value = '同一书源存在多个书址候选；现行目录接口仅按书源编号预热，暂不支持同源异址预览与切换。'
+    }
+  }
 }
 
 function collectMatches(group: Model<'SearchGroup'>, keyword: string, author?: string): SearchMatch[] {
-  const wantTitle = normalizedBookTitle(keyword)
-  const sameName = group.items.filter(item => {
-    const itemTitle = normalizedBookTitle(item.name)
-    return wantTitle ? itemTitle === wantTitle : item.name.trim() === keyword
-  })
-  if (!sameName.length) return []
-  const wantAuthor = normalizedBookAuthor(author)
-  const matched = wantAuthor
-    ? (() => {
-        const exactAuthor = sameName.filter(item => normalizedBookAuthor(item.author) === wantAuthor)
-        return exactAuthor.length ? exactAuthor : sameName.filter(item => !normalizedBookAuthor(item.author))
-      })()
-    : sameName
+  const rawTitle = keyword.trim()
+  const rawAuthor = author?.trim() ?? ''
+  const wantTitle = canonicalBookKey(rawTitle)
+  const wantAuthor = canonicalAuthorKey(rawAuthor)
+
+  // Tier 1: exact raw title + exact raw author (when author is present) so a source returning
+  // both an exact match and a bracketed/suffixed variant with different URLs keeps the exact match selectable.
+  const exactTitleItems = group.items.filter(item => item.name.trim() === rawTitle)
+  let matched: Model<'SearchBook'>[] = []
+  if (exactTitleItems.length) {
+    if (!rawAuthor) {
+      matched = exactTitleItems
+    } else {
+      const exactBoth = exactTitleItems.filter(item => (item.author?.trim() ?? '') === rawAuthor)
+      if (exactBoth.length) {
+        matched = exactBoth
+      } else if (wantAuthor) {
+        // Tier 2: exact raw title + canonical author match before broadening to normalized titles.
+        matched = exactTitleItems.filter(item => canonicalAuthorKey(item.author) === wantAuthor)
+      }
+    }
+  }
+
+  // Tier 3: normalized fallback when exact tiers produced no candidate.
+  if (!matched.length) {
+    const sameName = group.items.filter(item => {
+      const itemTitle = canonicalBookKey(item.name)
+      return wantTitle ? itemTitle === wantTitle : item.name.trim() === rawTitle
+    })
+    if (!sameName.length) return []
+    matched = wantAuthor
+      ? (() => {
+          const matchedAuthor = sameName.filter(item => canonicalAuthorKey(item.author) === wantAuthor)
+          return matchedAuthor.length ? matchedAuthor : sameName.filter(item => !canonicalAuthorKey(item.author))
+        })()
+      : sameName
+  }
+
   const unique = new Map<string, SearchMatch>()
   for (const item of matched) {
     const cleanUrl = item.book_url?.trim() ?? ''
@@ -369,8 +415,11 @@ function collectMatches(group: Model<'SearchGroup'>, keyword: string, author?: s
 }
 
 async function refreshSources() {
-  const at = snapshot(), keyword = props.bookName?.trim(), author = props.bookAuthor?.trim()
-  if (!at.valid() || !keyword || busy.value || blocked.value || refreshing.value) return
+  const at = snapshot()
+  const rawTitle = props.bookName?.trim()
+  const searchKeyword = cleanSearchBookTitle(rawTitle) || rawTitle
+  const author = props.bookAuthor?.trim()
+  if (!at.valid() || !rawTitle || !searchKeyword || busy.value || blocked.value || refreshing.value) return
   const request = new AbortController()
   scan = request
   refreshing.value = true
@@ -385,18 +434,18 @@ async function refreshSources() {
   const active = () => at.valid() && scan === request && !request.signal.aborted
   function accept(group: Model<'SearchGroup'>) {
     if (!active()) return
-    const items = collectMatches(group, keyword!, author)
+    const items = collectMatches(group, rawTitle!, author)
     if (!items.length) return
     const next = new Map(discovered.value)
     for (const item of items) next.set(item.key, item)
     discovered.value = next
   }
   try {
-    const result = await api.search(keyword, request.signal, accept, count => { if (active()) searched.value = count })
+    const result = await api.search(searchKeyword, request.signal, accept, count => { if (active()) searched.value = count })
     if (active()) {
       const reconciled = new Map<string, SearchMatch>()
       for (const group of result.groups ?? []) {
-        for (const item of collectMatches(group, keyword, author)) {
+        for (const item of collectMatches(group, rawTitle, author)) {
           reconciled.set(item.key, item)
         }
       }

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { groupSearchResults, sortSearchResults, filterMultiSource, normalizedBookAuthor } from './searchResults'
+import { canonicalAuthorKey, canonicalBookKey, cleanSearchBookTitle, groupSearchResults, sortSearchResults, filterMultiSource, normalizedBookAuthor } from './searchResults'
 
 it('groups normalized title and author, while keeping distinct authors and selectable sources', () => {
   const first = { source_id: 'a', book_url: 'https://a.example/book', name: 'Ａ 记', author: '甲' }
@@ -51,4 +51,16 @@ it('normalizes author prefixes, parenthesized 著 suffixes, and zero-width chara
   expect(normalizedBookAuthor('不偷半日闲（著）')).toBe('不偷半日闲')
   expect(normalizedBookAuthor('不偷半日闲 (著)')).toBe('不偷半日闲')
   expect(normalizedBookAuthor('不偷\u200b半日闲 著')).toBe('不偷半日闲')
+  expect(canonicalAuthorKey('不偷\u2060 半日闲')).toBe('不偷半日闲')
+  expect(canonicalAuthorKey('不偷\u00AD·半日闲')).toBe('不偷半日闲')
+  expect(canonicalAuthorKey('J. K. Rowling')).toBe(canonicalAuthorKey('J.K.Rowling'))
+})
+
+it('aligns canonical keys with Go textnorm and cleans outgoing search keywords without mangling readable titles', () => {
+  expect(canonicalBookKey('《从金刚功\u2060开始 肉身成圣》')).toBe('从金刚功开始肉身成圣')
+  expect(canonicalBookKey('从金刚功开始肉身成圣')).toBe('从金刚功开始肉身成圣')
+  expect(cleanSearchBookTitle('《从金刚功开始肉身成圣》')).toBe('从金刚功开始肉身成圣')
+  expect(cleanSearchBookTitle('《从金刚功\u200b开始\u2060肉身成圣》')).toBe('从金刚功开始肉身成圣')
+  expect(cleanSearchBookTitle('  Harry   Potter  ')).toBe('Harry Potter')
+  expect(cleanSearchBookTitle('《前传》《后传》')).toBe('《前传》《后传》')
 })

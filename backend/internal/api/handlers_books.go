@@ -174,6 +174,7 @@ func (s *Server) DeleteBook(w http.ResponseWriter, r *http.Request, bookId BookI
 
 // toAPIBook 把 repository.Book 映射为 OpenAPI Book。
 func toAPIBook(b *repository.Book, p *repository.ReadingProgress) Book {
+	needs := b.BookType == repository.BookTypeOnline && b.ActiveSourceID == nil
 	out := Book{
 		Id:                 b.ID,
 		Name:               b.Name,
@@ -194,6 +195,7 @@ func toAPIBook(b *repository.Book, p *repository.ReadingProgress) Book {
 		UpdatedAt:          b.UpdatedAt,
 		Version:            int(b.Version),
 		FileHash:           b.FileHash,
+		NeedsSource:        &needs,
 	}
 	if b.WordCount != nil {
 		wc := int(*b.WordCount)
