@@ -18,6 +18,7 @@ import { visibleOffset, readingTop, utf16Offset, codePointLength, chapterFractio
 import { isOwnPut, reconcileProgress, remoteProgressState, resolveDraftChapter, type UnconfirmedPut } from './progress'
 import { loadChapter, matchesChapter, preloadChapters, type ChapterRequest } from './chapterLoading'
 import { loadBookBootstrap, type RulesVersionState } from './bookBootstrap'
+import { canReadOffline } from './offline'
 import { singleFlight, watchPageCheckpoint } from './checkpoint'
 import { anySignal, throwIfAborted, withDeadline, RequestDeadlineError } from '@/api/deadline'
 import { detectHorizontalSwipe, detectTapZoneAction, type TouchPoint } from './touchNavigation'
@@ -382,6 +383,9 @@ async function switched() {
 const bookId = computed(() => String(route.params.bookId))
 const canQuickCache = computed(() => cacheOwnerActive.value && !cacheSourceChanging.value && book.value?.id === bookId.value && book.value.book_type === 'online' && book.value.total_chapters > 0)
 const canSwitchSource = computed(() => book.value?.book_type === 'online')
+const needsSourceState = computed(() => !loading.value && !error.value && !content.value &&
+  book.value?.book_type === 'online' &&
+  (book.value.needs_source === true || book.value.active_source_id === null))
 const entries = computed(() => {
   const rows = directoryEntries(toc.value?.items ?? [], directoryQuery.value, directoryNewestFirst.value)
   return conflict.value ? rows.map(row => ({ ...row, disabled: true })) : rows
@@ -1050,11 +1054,46 @@ async function boot(refresh = false) {
     check()
     checkpointSnapshot=local; checkpointRevision=revision
     const deadline = local && cachedBook ? 2_500 : 15_000
+    const rawSwitchSource = Array.isArray(route.query.switch_source) ? route.query.switch_source[0] : route.query.switch_source
+    const requestedReselectSource = typeof rawSwitchSource === 'string' && rawSwitchSource.trim() ? rawSwitchSource.trim() : undefined
+    const routerState = (router.options.history?.state as { reselectBookUrl?: unknown } | null)
+      ?? (window.history.state as { reselectBookUrl?: unknown } | null)
+    const requestedReselectBookUrl = requestedReselectSource && typeof routerState?.reselectBookUrl === 'string'
+      ? routerState.reselectBookUrl.trim() || undefined
+      : undefined
+    const consumeSwitchSourceQuery = () => {
+      if (!requestedReselectSource) return
+      const rest = { ...route.query }
+      delete rest.switch_source
+      void router.replace({ path: route.path, query: rest }).catch(() => undefined)
+    }
     let liveTOC: Model<'ChapterList'> | undefined, liveBook: Model<'Book'> | undefined
+    let prefetchedBook: Model<'Book'> | undefined
+    if (requestedReselectSource) {
+      try {
+        prefetchedBook = await boundDeadline(signal, deadline, request => api.book(requestedBook, request))
+      } catch (e) {
+        check()
+        if (!canReadOffline(e)) throw e
+      }
+      check()
+      if (prefetchedBook) {
+        consumeSwitchSourceQuery()
+        if (prefetchedBook.book_type === 'online' && (prefetchedBook.needs_source === true || prefetchedBook.active_source_id === null)) {
+          book.value = prefetchedBook
+          loading.value = false
+          booting.value = false
+          await nextTick()
+          check()
+          void switcher.value?.open({ sourceId: requestedReselectSource, bookUrl: requestedReselectBookUrl })
+          return
+        }
+      }
+    }
     const bootstrap = await loadBookBootstrap(
       { owner, bookId: requestedBook, local, signal },
       {
-        fetchBook: async (id, sig) => { liveBook = await boundDeadline(sig, deadline, request => api.book(id, request)); return liveBook },
+        fetchBook: async (id, sig) => { liveBook = prefetchedBook ?? await boundDeadline(sig, deadline, request => api.book(id, request)); return liveBook },
         onBookLoaded: metadata => { check(); book.value = metadata },
         fetchChapters: async (id, sig) => { liveTOC = await boundDeadline(sig, deadline, request => api.chapters(id, false, undefined, request)); return liveTOC },
         fetchProgress: (id, sig) => boundDeadline(sig, deadline, request => api.progress(id, request)),
@@ -1482,7 +1521,14 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
         </div>
         <RouterLink to="/bookshelf">返回书架</RouterLink>
       </div>
-      <article ref="article" v-show="!loading && !error && (!recovery || content)" class="reader-article">
+      <div v-else-if="needsSourceState" class="reader-state" role="status">
+        <p>当前书籍尚无可用书源，请选择新书源后继续阅读。</p>
+        <div class="reader-error-actions">
+          <button type="button" class="reader-error-switch" :disabled="saving" @click="openSwitcher">选择书源</button>
+        </div>
+        <RouterLink to="/bookshelf">返回书架</RouterLink>
+      </div>
+      <article ref="article" v-show="!loading && !error && !needsSourceState && (!recovery || content)" class="reader-article">
         <h1>{{ title }}</h1>
         <div class="reader-kicker">{{ chapterDetails }}</div>
         <div ref="body" class="chapter-body">

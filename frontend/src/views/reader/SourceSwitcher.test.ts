@@ -309,3 +309,143 @@ it('matches re-imported sources when author prefix/suffix or title brackets diff
   expect(host.textContent).not.toContain('同名异作者源')
   expect(host.querySelector('.source-counts')?.textContent).toContain('共 2 源')
 })
+
+it('prefers exact match over normalized variant from the same source so exact candidate stays selectable', async () => {
+  app.unmount()
+  app = createApp({
+    render: () => h(SourceSwitcher, {
+      bookId: book.value,
+      activeSource: null,
+      activeBookUrl: null,
+      bookName: '从金刚功开始肉身成圣',
+      bookAuthor: '不偷半日闲',
+      ref: child,
+    }),
+  })
+  app.mount(host)
+
+  vi.spyOn(api, 'mappings').mockResolvedValue([])
+  vi.spyOn(api, 'progress').mockResolvedValue({ version: 502 } as Model<'Progress'>)
+  vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 2,
+    failures: [],
+    groups: [{
+      source_id: 'src-sudugu',
+      source_name: '速读谷',
+      source_host: 'www.sudugu520.com',
+      elapsed_ms: 180,
+      items: [
+        {
+          source_id: 'src-sudugu',
+          book_url: 'https://www.sudugu520.com/426/',
+          name: '从金刚功开始肉身成圣',
+          author: '不偷半日闲',
+          latest_chapter: '第651章 现身',
+        },
+        {
+          source_id: 'src-sudugu',
+          book_url: 'https://www.sudugu520.com/426-mirror/',
+          name: '《从金刚功开始肉身成圣》',
+          author: '不偷半日闲（著）',
+          latest_chapter: '第650章',
+        },
+      ],
+    }],
+  } as Model<'SearchResponse'>)
+
+  await child.value!.open()
+  await nextTick()
+  ;[...host.querySelectorAll('button')].find(b => b.textContent?.includes('刷新书源'))!.click()
+  await vi.waitFor(() => expect(host.textContent).toContain('速读谷'))
+
+  const rows = [...host.querySelectorAll<HTMLButtonElement>('button[data-row]')]
+  expect(rows).toHaveLength(1)
+  expect(rows[0]!.disabled).toBe(false)
+  expect(host.textContent).not.toContain('同源多址受限')
+})
+
+it('cleans enclosing brackets and zero-width characters from outgoing search keyword and matches spaced authors', async () => {
+  app.unmount()
+  app = createApp({
+    render: () => h(SourceSwitcher, {
+      bookId: book.value,
+      activeSource: null,
+      activeBookUrl: null,
+      bookName: '《从金刚功\u200b开始\u2060肉身成圣》',
+      bookAuthor: '作者：不偷 半日闲',
+      ref: child,
+    }),
+  })
+  app.mount(host)
+
+  vi.spyOn(api, 'mappings').mockResolvedValue([])
+  vi.spyOn(api, 'progress').mockResolvedValue({ version: 502 } as Model<'Progress'>)
+  const searchSpy = vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 1,
+    failures: [],
+    groups: [{
+      source_id: 'src-sudugu',
+      source_name: '速读谷',
+      items: [{
+        source_id: 'src-sudugu',
+        book_url: 'https://www.sudugu520.com/426/',
+        name: '从金刚功开始肉身成圣',
+        author: '不偷半日闲',
+      }],
+    }],
+  } as Model<'SearchResponse'>)
+
+  await child.value!.open()
+  await nextTick()
+  ;[...host.querySelectorAll('button')].find(b => b.textContent?.includes('刷新书源'))!.click()
+  await vi.waitFor(() => expect(host.textContent).toContain('速读谷'))
+  expect(searchSpy.mock.calls[0]?.[0]).toBe('从金刚功开始肉身成圣')
+  expect(host.querySelector<HTMLButtonElement>('button[data-row]')?.disabled).toBe(false)
+})
+
+it('auto-previews a preselected source on open while still requiring explicit user confirmation to commit', async () => {
+  app.unmount()
+  app = createApp({
+    render: () => h(SourceSwitcher, {
+      bookId: book.value,
+      activeSource: null,
+      activeBookUrl: null,
+      bookName: '从金刚功开始肉身成圣',
+      bookAuthor: '作者：不偷半日闲',
+      ref: child,
+    }),
+  })
+  app.mount(host)
+
+  vi.spyOn(api, 'mappings').mockResolvedValue([{
+    id: 'm-sudugu',
+    book_id: book.value,
+    source_id: 'src-sudugu',
+    source_name: '速读谷',
+    book_url: 'https://www.sudugu520.com/426/',
+    sync_status: 'pending',
+  } as Model<'BookSourceMapping'>])
+  vi.spyOn(api, 'progress').mockResolvedValue({ version: 502 } as Model<'Progress'>)
+  const chaptersSpy = vi.spyOn(api, 'chapters').mockResolvedValue({ book_id: book.value, source_id: 'src-sudugu', total: 651, items: [] } as Model<'ChapterList'>)
+  const switchSpy = vi.spyOn(api, 'switchSource').mockResolvedValue({
+    book_id: book.value,
+    source_id: 'src-sudugu',
+    chapter_index: 537,
+    confidence: 1,
+    strategy: 'exact',
+    dry_run: true,
+  } as Model<'SwitchSourceResult'>)
+
+  await child.value!.open({ sourceId: 'src-sudugu', bookUrl: 'https://www.sudugu520.com/426/' })
+  await vi.waitFor(() => expect(host.textContent).toContain('预计第 538 章'))
+  expect(chaptersSpy).toHaveBeenCalledWith(book.value, false, 'src-sudugu', expect.any(AbortSignal))
+  expect(switchSpy).toHaveBeenCalledTimes(1)
+  expect(switchSpy.mock.calls[0]?.[1]).toEqual({
+    source_id: 'src-sudugu',
+    book_url: 'https://www.sudugu520.com/426/',
+    dry_run: true,
+  })
+  expect(host.textContent).toContain('确认切换并清除单章覆盖')
+})

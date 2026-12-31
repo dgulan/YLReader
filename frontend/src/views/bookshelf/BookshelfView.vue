@@ -11,7 +11,7 @@ import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
 import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
 import { isCacheJobId } from '@/views/admin/cacheTask'
-import { bookGroupIdentity, uniqueSourceCount, filterMultiSource, groupSearchResults, normalizedBookTitle, pickPreferredVariant, pickResultCover, searchBookIdentity, searchCoverCandidateKey, sortSearchResults, type SearchCoverCandidate, type SearchResultSort } from './searchResults'
+import { canonicalBookIdentity, canonicalBookKey, uniqueSourceCount, filterMultiSource, groupSearchResults, pickPreferredVariant, pickResultCover, searchBookIdentity, searchCoverCandidateKey, sortSearchResults, type SearchCoverCandidate, type SearchResultSort } from './searchResults'
 import { createSearchHistory } from './searchHistory'
 import { buildSearchScopeOptions, resolveSearchScope, SEARCH_SOURCE_LIMIT } from './searchScope'
 import { createShelfOrganization, orderShelf, observeChapters, acknowledgeBook, chapterDelta, shelfUpdateTargets, checkShelfUpdates, type ShelfSort, type ShelfOrganization, type ShelfUpdateProgress } from './shelfOrganization'
@@ -286,16 +286,23 @@ watch(query, (next, prev) => {
         getSessionGeneration() === session && query.value === next) submitShelfFilter()
   }, 300)
 }, { flush: 'sync' })
+const reselectBooks = ref<Record<string, Model<'Book'>>>({})
+function bookNeedsSource(book: Model<'Book'> | undefined): boolean {
+  if (!book || book.book_type !== 'online') return false
+  if (typeof book.needs_source === 'boolean') return book.needs_source
+  return book.active_source_id === null
+}
 function matchedShelfBook(item: Model<'SearchBook'>): Model<'Book'> | undefined {
   const list = books.value?.items ?? []
-  const title = normalizedBookTitle(item.name)
-  const identity = bookGroupIdentity(item.name, item.author)
-  return list.find(b => (b.active_source_id === item.source_id && b.active_book_url === item.book_url)
-    || (Boolean(title) && bookGroupIdentity(b.name, b.author) === identity))
+  const title = canonicalBookKey(item.name)
+  const identity = canonicalBookIdentity(item.name, item.author)
+  const onShelf = list.find(b => (b.active_source_id === item.source_id && b.active_book_url === item.book_url)
+    || (Boolean(title) && canonicalBookIdentity(b.name, b.author) === identity))
+  return onShelf ?? (title ? reselectBooks.value[identity] : undefined)
 }
 function needsSourceShelfBook(item: Model<'SearchBook'>): Model<'Book'> | undefined {
   const existing = matchedShelfBook(item)
-  return existing?.book_type === 'online' && existing.needs_source ? existing : undefined
+  return bookNeedsSource(existing) ? existing : undefined
 }
 function isBookInShelf(item: Model<'SearchBook'>): boolean {
   if (addedUrls.value[searchBookIdentity(item.source_id, item.book_url)]) return true
@@ -566,7 +573,7 @@ function resetSearchResults() {
 }
 function clearSearch() {
   resetSearchResults()
-  keyword.value = ''; addedUrls.value = {}; resetAddedBook()
+  keyword.value = ''; addedUrls.value = {}; reselectBooks.value = {}; resetAddedBook()
   if (noticeFloating.value) dismissNotice()
 }
 async function findBooks() {
@@ -630,22 +637,44 @@ async function add(book: Model<'SearchBook'>) {
   adding.value=identity;error.value=''
   try{
     if (needsSourceBook) {
-      const body: Model<'MappingCreate'> = { source_id: book.source_id, book_url: book.book_url }
-      if (book.toc_url && book.toc_url !== book.book_url) body.toc_url = book.toc_url
-      try {
-        await api.addMapping(needsSourceBook.id, body)
-      } catch (e) {
-        if (!(e instanceof ApiError && e.status === 409)) throw e
+      const cleanUrl = book.book_url.trim()
+      const existingMappings = await api.mappings(needsSourceBook.id)
+      if (!show()) return
+      const sameSource = existingMappings.filter(mapping => mapping.source_id === book.source_id)
+      const sameUrlAlreadyBound = sameSource.length === 1 && sameSource[0]!.book_url?.trim() === cleanUrl
+      if (sameSource.length > 0 && !sameUrlAlreadyBound) {
+        error.value = '该书已绑定同一书源的其他书址，为避免同源多址冲突未重复添加；请前往阅读器核对现有书源绑定'
+        return
       }
-      if(!current()||disposed||pageHidden)return
-      read(needsSourceBook)
+      if (!sameUrlAlreadyBound) {
+        const body: Model<'MappingCreate'> = { source_id: book.source_id, book_url: book.book_url }
+        if (book.toc_url && book.toc_url !== book.book_url) body.toc_url = book.toc_url
+        try {
+          await api.addMapping(needsSourceBook.id, body)
+        } catch (e) {
+          if (!(e instanceof ApiError && e.status === 409)) throw e
+        }
+      }
+      if (!show()) return
+      readForReselect(needsSourceBook, book)
       return
     }
     const added=await api.addBook(book)
     if(!current()||disposed||pageHidden)return
+    if (bookNeedsSource(added)) {
+      if (show()) {
+        if (canonicalBookKey(added.name)) {
+          reselectBooks.value = { ...reselectBooks.value, [canonicalBookIdentity(added.name, added.author)]: added }
+        }
+        readForReselect(added, book)
+        return
+      }
+      await load()
+      return
+    }
     addedUrls.value[identity]=added.id
     if(show()){
-      showNotice(added.needs_source ? `《${added.name}》已添加备用书源，请前往阅读器重新选源` : `《${added.name}》已加入书架`, true)
+      showNotice(`《${added.name}》已加入书架`, true)
       importedBook.value=undefined;importNotice.value=''
       addedBook.value=added;addNotice.value=notice.value
     }
@@ -654,6 +683,14 @@ async function add(book: Model<'SearchBook'>) {
   finally{if(current())adding.value=''}
 }
 function read(book: Model<'Book'>) { markBookRead(book); void router.push(`/reader/${book.id}`) }
+function readForReselect(book: Model<'Book'>, searchBook: Model<'SearchBook'>) {
+  markBookRead(book)
+  void router.push({
+    path: `/reader/${book.id}`,
+    query: { switch_source: searchBook.source_id },
+    state: { reselectBookUrl: searchBook.book_url },
+  })
+}
 onMounted(() => { window.addEventListener('storage',shelfStorageChanged); sessionEvents.addEventListener('change', shelfSessionChanged); document.addEventListener('click', dismissCardMenu); window.addEventListener('pagehide', hidePage); window.addEventListener('pageshow', showPage); void load() })
 onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged); sessionEvents.removeEventListener('change', shelfSessionChanged); disposed = true; dismissNotice(); stopUpdateCheck(); resetRemoval(); cancelScopeLoad(); cancelShelfFilter(); resetImport(); resetRecovery(); cancelLoad(); cancelSearch(); document.removeEventListener('click', dismissCardMenu); window.removeEventListener('pagehide', hidePage); window.removeEventListener('pageshow', showPage) })
 </script>

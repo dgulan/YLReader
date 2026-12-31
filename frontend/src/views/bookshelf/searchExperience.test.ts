@@ -151,6 +151,7 @@ it('offers reselect-source action when a search result matches a needs_source bo
       }],
     }],
   } as Model<'SearchResponse'>)
+  const mappings = vi.spyOn(api, 'mappings').mockResolvedValue([])
   const addMapping = vi.spyOn(api, 'addMapping').mockResolvedValue({
     id: 'm-new',
     book_id: 'book-orphan',
@@ -171,10 +172,160 @@ it('offers reselect-source action when a search result matches a needs_source bo
   action.click()
 
   await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/reader/book-orphan'))
+  expect(router.currentRoute.value.query.switch_source).toBe('src-sudugu')
+  expect((router.options.history.state as { reselectBookUrl?: string }).reselectBookUrl).toBe('https://www.sudugu520.com/426/')
+  expect(mappings).toHaveBeenCalledWith('book-orphan')
   expect(addMapping).toHaveBeenCalledWith('book-orphan', {
     source_id: 'src-sudugu',
     book_url: 'https://www.sudugu520.com/426/',
     toc_url: 'https://www.sudugu520.com/426/toc',
   })
   expect(addBook).not.toHaveBeenCalled()
+})
+
+it('refuses duplicate same-source different-URL binding during discovery reselect to preserve catalogue ownership', async () => {
+  const orphanBook = {
+    id: 'book-orphan',
+    name: '从金刚功开始肉身成圣',
+    author: '作者：不偷半日闲',
+    book_type: 'online',
+    status: 'unknown',
+    total_chapters: 650,
+    active_source_id: null,
+    active_book_url: null,
+    needs_source: true,
+  } as Model<'Book'>
+  vi.spyOn(api, 'books').mockResolvedValue({ items: [orphanBook], total: 1, page: 1, page_size: 20 })
+  vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 1,
+    failures: [],
+    groups: [{
+      source_id: 'src-sudugu',
+      source_name: '速读谷',
+      items: [{
+        source_id: 'src-sudugu',
+        book_url: 'https://www.sudugu520.com/426-alt/',
+        name: '从金刚功开始肉身成圣',
+        author: '不偷半日闲',
+      }],
+    }],
+  } as Model<'SearchResponse'>)
+  vi.spyOn(api, 'mappings').mockResolvedValue([{
+    id: 'm-existing',
+    book_id: 'book-orphan',
+    source_id: 'src-sudugu',
+    book_url: 'https://www.sudugu520.com/426/',
+    sync_status: 'pending',
+  } as Model<'BookSourceMapping'>])
+  const addMapping = vi.spyOn(api, 'addMapping')
+
+  const router = await mount()
+  await vi.waitFor(() => expect(host.textContent).toContain('需要重新选源'))
+  submit('从金刚功开始肉身成圣')
+  await vi.waitFor(() => expect(names()).toEqual(['从金刚功开始肉身成圣']))
+
+  find<HTMLButtonElement>('.search-result button').click()
+  await vi.waitFor(() => expect(host.textContent).toContain('同源多址冲突'))
+  expect(addMapping).not.toHaveBeenCalled()
+  expect(router.currentRoute.value.path).toBe('/')
+})
+
+it('detects needs_source books hidden on later shelf pages via active_source_id === null and routes to source reselect', async () => {
+  vi.spyOn(api, 'books').mockResolvedValue({ items: [], total: 25, page: 1, page_size: 20 })
+  vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 1,
+    failures: [],
+    groups: [{
+      source_id: 'src-sudugu',
+      source_name: '速读谷',
+      items: [{
+        source_id: 'src-sudugu',
+        book_url: 'https://www.sudugu520.com/426/',
+        name: '从金刚功开始肉身成圣',
+        author: '不偷半日闲',
+      }],
+    }],
+  } as Model<'SearchResponse'>)
+  // Intentionally omit needs_source to verify active_source_id === null fallback too.
+  vi.spyOn(api, 'addBook').mockResolvedValue({
+    id: 'book-page-2',
+    name: '从金刚功开始肉身成圣',
+    author: '作者：不偷半日闲',
+    book_type: 'online',
+    status: 'unknown',
+    total_chapters: 650,
+    active_source_id: null,
+    active_book_url: null,
+  } as Model<'Book'>)
+
+  const router = await mount()
+  submit('从金刚功开始肉身成圣')
+  await vi.waitFor(() => expect(names()).toEqual(['从金刚功开始肉身成圣']))
+
+  const action = find<HTMLButtonElement>('.search-result button')
+  expect(action.textContent).toBe('加入书架')
+  action.click()
+
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/reader/book-page-2'))
+  expect(router.currentRoute.value.query.switch_source).toBe('src-sudugu')
+  expect((router.options.history.state as { reselectBookUrl?: string }).reselectBookUrl).toBe('https://www.sudugu520.com/426/')
+})
+
+it('does not force navigation when search is cleared while reselect mapping request is still in flight', async () => {
+  const orphanBook = {
+    id: 'book-orphan',
+    name: '从金刚功开始肉身成圣',
+    author: '作者：不偷半日闲',
+    book_type: 'online',
+    status: 'unknown',
+    total_chapters: 650,
+    active_source_id: null,
+    active_book_url: null,
+    needs_source: true,
+  } as Model<'Book'>
+  vi.spyOn(api, 'books').mockResolvedValue({ items: [orphanBook], total: 1, page: 1, page_size: 20 })
+  vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 1,
+    failures: [],
+    groups: [{
+      source_id: 'src-sudugu',
+      source_name: '速读谷',
+      items: [{
+        source_id: 'src-sudugu',
+        book_url: 'https://www.sudugu520.com/426/',
+        name: '从金刚功开始肉身成圣',
+        author: '不偷半日闲',
+      }],
+    }],
+  } as Model<'SearchResponse'>)
+  vi.spyOn(api, 'mappings').mockResolvedValue([])
+  const pendingMapping = deferred<Model<'BookSourceMapping'>>()
+  vi.spyOn(api, 'addMapping').mockReturnValue(pendingMapping.promise)
+
+  const router = await mount()
+  await vi.waitFor(() => expect(host.textContent).toContain('需要重新选源'))
+  submit('从金刚功开始肉身成圣')
+  await vi.waitFor(() => expect(names()).toEqual(['从金刚功开始肉身成圣']))
+
+  find<HTMLButtonElement>('.search-result button').click()
+  await vi.waitFor(() => expect(api.addMapping).toHaveBeenCalledTimes(1))
+
+  const clearBtn = [...host.querySelectorAll<HTMLButtonElement>('.discovery-search-row button')].find(x => x.textContent === '清空')!
+  clearBtn.click()
+  await nextTick()
+
+  pendingMapping.resolve({
+    id: 'm-new',
+    book_id: 'book-orphan',
+    source_id: 'src-sudugu',
+    book_url: 'https://www.sudugu520.com/426/',
+    sync_status: 'pending',
+  } as Model<'BookSourceMapping'>)
+  await nextTick()
+  await nextTick()
+
+  expect(router.currentRoute.value.path).toBe('/')
 })

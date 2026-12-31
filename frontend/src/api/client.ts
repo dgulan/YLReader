@@ -301,6 +301,7 @@ export function errorText(error: unknown) {
       progress_conflict: '另一端已更新阅读进度',
       chapter_identity_mismatch: '章节目录或书源已变动，请刷新目录后重试',
       relocation_failed: '目标源目录为空或无法定位，请先同步目录',
+      no_matching_source: '当前书籍尚无可用书源，请重新选择书源',
       blocked_private_address: '书源地址被安全策略阻止',
       session_account_changed: '当前浏览器已切换账号或会话，请重新确认身份。',
       stale_session_projection: '账号或会话已变化，已丢弃旧请求。',
