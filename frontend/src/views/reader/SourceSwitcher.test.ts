@@ -238,3 +238,74 @@ it('R2-R1-02 trial-specific error does not release unknown formal source switch'
  row().click();await vi.waitFor(()=>expect(btn()).toBeDefined());btn()!.click();await vi.waitFor(()=>expect(host.textContent).toContain('未确认'));row().click();await nextTick();btn()?.click()
  expect(sw.mock.calls.filter(c=>!c[1].dry_run)).toHaveLength(1)
 })
+
+it('matches re-imported sources when author prefix/suffix or title brackets differ while rejecting distinct authors', async () => {
+  app.unmount()
+  app = createApp({
+    render: () => h(SourceSwitcher, {
+      bookId: book.value,
+      activeSource: null,
+      activeBookUrl: null,
+      bookName: '从金刚功开始肉身成圣',
+      bookAuthor: '作者：不偷半日闲',
+      ref: child,
+    }),
+  })
+  app.mount(host)
+
+  vi.spyOn(api, 'mappings').mockResolvedValue([])
+  vi.spyOn(api, 'progress').mockResolvedValue({ version: 502 } as Model<'Progress'>)
+  vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 3,
+    failures: [],
+    groups: [
+      {
+        source_id: 'src-sudugu',
+        source_name: '速读谷',
+        source_host: 'www.sudugu520.com',
+        elapsed_ms: 215,
+        items: [{
+          source_id: 'src-sudugu',
+          book_url: 'https://www.sudugu520.com/426/',
+          toc_url: 'https://www.sudugu520.com/426/',
+          name: '从金刚功开始肉身成圣',
+          author: '不偷半日闲',
+          latest_chapter: '第651章 现身',
+        }],
+      },
+      {
+        source_id: 'src-alt',
+        source_name: '备选源',
+        source_host: 'alt.fixture.invalid',
+        elapsed_ms: 300,
+        items: [{
+          source_id: 'src-alt',
+          book_url: 'https://alt.fixture.invalid/book/1',
+          name: '《从金刚功开始肉身成圣》',
+          author: '不偷半日闲（著）',
+        }],
+      },
+      {
+        source_id: 'src-wrong-author',
+        source_name: '同名异作者源',
+        source_host: 'wrong.fixture.invalid',
+        elapsed_ms: 100,
+        items: [{
+          source_id: 'src-wrong-author',
+          book_url: 'https://wrong.fixture.invalid/book/1',
+          name: '从金刚功开始肉身成圣',
+          author: '另一作者',
+        }],
+      },
+    ],
+  } as Model<'SearchResponse'>)
+
+  await child.value!.open()
+  await nextTick()
+  ;[...host.querySelectorAll('button')].find(b => b.textContent?.includes('刷新书源'))!.click()
+  await vi.waitFor(() => expect(host.textContent).toContain('速读谷'))
+  expect(host.textContent).toContain('备选源')
+  expect(host.textContent).not.toContain('同名异作者源')
+  expect(host.querySelector('.source-counts')?.textContent).toContain('共 2 源')
+})

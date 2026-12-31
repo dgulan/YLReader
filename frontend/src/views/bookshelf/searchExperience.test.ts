@@ -121,3 +121,60 @@ it('P2-17 clear search keeps in-flight add lock and suppresses stale receipt',as
  finally{held.resolve(shelfBook)}
  await vi.waitFor(()=>expect(host.querySelector('.added-read')).toBeNull())
 })
+
+it('offers reselect-source action when a search result matches a needs_source book on the shelf', async () => {
+  const orphanBook = {
+    id: 'book-orphan',
+    name: '从金刚功开始肉身成圣',
+    author: '作者：不偷半日闲',
+    book_type: 'online',
+    status: 'unknown',
+    total_chapters: 650,
+    active_source_id: null,
+    active_book_url: null,
+    needs_source: true,
+  } as Model<'Book'>
+  vi.spyOn(api, 'books').mockResolvedValue({ items: [orphanBook], total: 1, page: 1, page_size: 20 })
+  vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 1,
+    failures: [],
+    groups: [{
+      source_id: 'src-sudugu',
+      source_name: '速读谷',
+      items: [{
+        source_id: 'src-sudugu',
+        book_url: 'https://www.sudugu520.com/426/',
+        toc_url: 'https://www.sudugu520.com/426/toc',
+        name: '从金刚功开始肉身成圣',
+        author: '不偷半日闲',
+      }],
+    }],
+  } as Model<'SearchResponse'>)
+  const addMapping = vi.spyOn(api, 'addMapping').mockResolvedValue({
+    id: 'm-new',
+    book_id: 'book-orphan',
+    source_id: 'src-sudugu',
+    book_url: 'https://www.sudugu520.com/426/',
+    sync_status: 'pending',
+  } as Model<'BookSourceMapping'>)
+  const addBook = vi.spyOn(api, 'addBook')
+
+  const router = await mount()
+  await vi.waitFor(() => expect(host.textContent).toContain('需要重新选源'))
+  submit('从金刚功开始肉身成圣')
+  await vi.waitFor(() => expect(names()).toEqual(['从金刚功开始肉身成圣']))
+
+  const action = find<HTMLButtonElement>('.search-result button')
+  expect(action.textContent).toBe('重新选源')
+  expect(action.disabled).toBe(false)
+  action.click()
+
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/reader/book-orphan'))
+  expect(addMapping).toHaveBeenCalledWith('book-orphan', {
+    source_id: 'src-sudugu',
+    book_url: 'https://www.sudugu520.com/426/',
+    toc_url: 'https://www.sudugu520.com/426/toc',
+  })
+  expect(addBook).not.toHaveBeenCalled()
+})

@@ -4,7 +4,7 @@ type Variant = { key: string; source: string; book: Model<'SearchBook'> }
 type BookGroup = { key: string; variants: Variant[] }
 
 export function normalized(value: string | null | undefined) {
-  return (value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, ' ')
+  return (value ?? '').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/gu, '').trim().toLowerCase().replace(/\s+/gu, ' ')
 }
 
 // Keep normalized() unchanged: search history and generic query normalization
@@ -27,7 +27,10 @@ export function normalizedBookTitle(value: string | null | undefined): string {
 
 export function normalizedBookAuthor(value: string | null | undefined): string {
   const original = normalized(value)
-  return original.replace(/^(?:作者|著)\s*[:：]?\s*/u, '').replace(/\s*著$/u, '').trim() || original
+  return original
+    .replace(/^(?:作者|著)\s*[:：]?\s*/u, '')
+    .replace(/\s*(?:[(（]\s*著\s*[)）]|著)\s*$/u, '')
+    .trim() || original
 }
 
 export function bookGroupIdentity(name: string | null | undefined, author: string | null | undefined): string {

@@ -5,7 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElInput, ElAlert, ElEmpty, ElPagination, ElTabs, ElTabPane, ElSkeleton, ElMessageBox, ElDialog } from 'element-plus'
 import { api } from '@/api/reader'
-import { errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
+import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import BookCover from './BookCover.vue'
 import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
@@ -286,13 +286,20 @@ watch(query, (next, prev) => {
         getSessionGeneration() === session && query.value === next) submitShelfFilter()
   }, 300)
 }, { flush: 'sync' })
-function isBookInShelf(item: Model<'SearchBook'>): boolean {
-  if (addedUrls.value[searchBookIdentity(item.source_id, item.book_url)]) return true
+function matchedShelfBook(item: Model<'SearchBook'>): Model<'Book'> | undefined {
   const list = books.value?.items ?? []
   const title = normalizedBookTitle(item.name)
   const identity = bookGroupIdentity(item.name, item.author)
-  return list.some(b => (b.active_source_id === item.source_id && b.active_book_url === item.book_url)
+  return list.find(b => (b.active_source_id === item.source_id && b.active_book_url === item.book_url)
     || (Boolean(title) && bookGroupIdentity(b.name, b.author) === identity))
+}
+function needsSourceShelfBook(item: Model<'SearchBook'>): Model<'Book'> | undefined {
+  const existing = matchedShelfBook(item)
+  return existing?.book_type === 'online' && existing.needs_source ? existing : undefined
+}
+function isBookInShelf(item: Model<'SearchBook'>): boolean {
+  if (addedUrls.value[searchBookIdentity(item.source_id, item.book_url)]) return true
+  return Boolean(matchedShelfBook(item))
 }
 let listOwner = getSession()?.user.id
 const organization = createShelfOrganization(), shelfOrg = ref(organization.read(listOwner))
@@ -612,7 +619,8 @@ async function findBooks() {
 }
 
 async function add(book: Model<'SearchBook'>) {
-  if(adding.value||disposed||pageHidden||!getSession()||isBookInShelf(book))return
+  const needsSourceBook = needsSourceShelfBook(book)
+  if(adding.value||disposed||pageHidden||!getSession()||(!needsSourceBook&&isBookInShelf(book)))return
   const session=getSessionGeneration(),token=++addToken
   const identity=searchBookIdentity(book.source_id,book.book_url)
   resetAddedBook()
@@ -621,11 +629,23 @@ async function add(book: Model<'SearchBook'>) {
   const show=()=>current()&&noticeSerial===addNoticeSerial&&!disposed&&!pageHidden
   adding.value=identity;error.value=''
   try{
+    if (needsSourceBook) {
+      const body: Model<'MappingCreate'> = { source_id: book.source_id, book_url: book.book_url }
+      if (book.toc_url && book.toc_url !== book.book_url) body.toc_url = book.toc_url
+      try {
+        await api.addMapping(needsSourceBook.id, body)
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 409)) throw e
+      }
+      if(!current()||disposed||pageHidden)return
+      read(needsSourceBook)
+      return
+    }
     const added=await api.addBook(book)
     if(!current()||disposed||pageHidden)return
     addedUrls.value[identity]=added.id
     if(show()){
-      showNotice(`《${added.name}》已加入书架`, true)
+      showNotice(added.needs_source ? `《${added.name}》已添加备用书源，请前往阅读器重新选源` : `《${added.name}》已加入书架`, true)
       importedBook.value=undefined;importNotice.value=''
       addedBook.value=added;addNotice.value=notice.value
     }
@@ -802,7 +822,7 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
           <div class="search-copy">
             <div class="search-title-row">
               <h3>{{ result.current.book.name }}</h3>
-              <ElButton class="discovery-add" :loading="adding === result.current.key" :disabled="!!adding || isBookInShelf(result.current.book)" @click="add(result.current.book)">{{ isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
+              <ElButton class="discovery-add" :loading="adding === result.current.key" :disabled="!!adding || (!needsSourceShelfBook(result.current.book) && isBookInShelf(result.current.book))" @click="add(result.current.book)">{{ needsSourceShelfBook(result.current.book) ? '重新选源' : isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
             </div>
             <p class="muted search-sub">{{ result.current.book.author || '佚名' }} · {{ result.current.book.latest_chapter || '暂无更新信息' }}</p>
             <p v-if="result.current.book.intro" class="intro">{{ result.current.book.intro }}</p>
