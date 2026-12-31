@@ -4,6 +4,7 @@ import { api } from '@/api/reader'
 import { anySignal, RequestDeadlineError, withDeadline } from '@/api/deadline'
 import { ApiError, errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import VirtualList from '@/components/VirtualList.vue'
+import { normalizedBookAuthor, normalizedBookTitle } from '@/views/bookshelf/searchResults'
 import { createMutationFence, definiteMutationRejection } from './mutationFence'
 const fence=createMutationFence(), blocked=ref(false)
 const unresolved='操作结果未确认，请关闭后重新核对'
@@ -334,12 +335,17 @@ async function open() {
 }
 
 function collectMatches(group: Model<'SearchGroup'>, keyword: string, author?: string): SearchMatch[] {
-  const sameName = group.items.filter(item => item.name.trim() === keyword)
+  const wantTitle = normalizedBookTitle(keyword)
+  const sameName = group.items.filter(item => {
+    const itemTitle = normalizedBookTitle(item.name)
+    return wantTitle ? itemTitle === wantTitle : item.name.trim() === keyword
+  })
   if (!sameName.length) return []
-  const matched = author
+  const wantAuthor = normalizedBookAuthor(author)
+  const matched = wantAuthor
     ? (() => {
-        const exactAuthor = sameName.filter(item => item.author?.trim() === author)
-        return exactAuthor.length ? exactAuthor : sameName.filter(item => !item.author?.trim())
+        const exactAuthor = sameName.filter(item => normalizedBookAuthor(item.author) === wantAuthor)
+        return exactAuthor.length ? exactAuthor : sameName.filter(item => !normalizedBookAuthor(item.author))
       })()
     : sameName
   const unique = new Map<string, SearchMatch>()

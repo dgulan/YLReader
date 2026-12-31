@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { groupSearchResults, sortSearchResults, filterMultiSource } from './searchResults'
+import { groupSearchResults, sortSearchResults, filterMultiSource, normalizedBookAuthor } from './searchResults'
 
 it('groups normalized title and author, while keeping distinct authors and selectable sources', () => {
   const first = { source_id: 'a', book_url: 'https://a.example/book', name: 'Ａ 记', author: '甲' }
@@ -43,4 +43,12 @@ it('P2-20 counts distinct source ids rather than URLs for filter and ties',()=>{
  expect(filterMultiSource(groups,true)).toEqual([groups[1]])
  expect(sortSearchResults(groups,'关键词','sources_desc')).toEqual([groups[1],groups[0]])
  expect(sortSearchResults(groups,'关键词','relevance')).toEqual([groups[1],groups[0]])
+})
+
+it('normalizes author prefixes, parenthesized 著 suffixes, and zero-width characters', () => {
+  expect(normalizedBookAuthor('作者：不偷半日闲')).toBe('不偷半日闲')
+  expect(normalizedBookAuthor('作者: 不偷半日闲')).toBe('不偷半日闲')
+  expect(normalizedBookAuthor('不偷半日闲（著）')).toBe('不偷半日闲')
+  expect(normalizedBookAuthor('不偷半日闲 (著)')).toBe('不偷半日闲')
+  expect(normalizedBookAuthor('不偷\u200b半日闲 著')).toBe('不偷半日闲')
 })
