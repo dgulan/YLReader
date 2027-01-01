@@ -509,11 +509,29 @@ async function prepare(id: string | number) {
       const body: Model<'MappingCreate'> = { source_id: target.sourceId, book_url: target.bookUrl }
       if (found.tocUrl && found.tocUrl !== target.bookUrl) body.toc_url = found.tocUrl
       creating = fence.begin(at.key,{kind:'mapping',source:target.sourceId,url:target.bookUrl});blocked.value=true
-      const created = await withDeadline(signal => api.addMapping(at.book, body, anySignal([at.signal, signal])))
-      fence.complete(at.key,creating); creating = undefined
-      if (!at.valid()) return
-      blocked.value=false
-      mappings.value = [...mappings.value, created]
+      try {
+        const created = await withDeadline(signal => api.addMapping(at.book, body, anySignal([at.signal, signal])))
+        fence.complete(at.key,creating); creating = undefined
+        if (!at.valid()) return
+        blocked.value=false
+        mappings.value = [...mappings.value, created]
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 409) {
+          if (creating) { fence.complete(at.key, creating); creating = undefined }
+          blocked.value = false
+          const verified = await withDeadline(signal => api.mappings(at.book, anySignal([at.signal, signal])))
+          if (!at.valid()) return
+          mappings.value = verified
+          const verifiedSame = verified.filter(m => m.source_id === target.sourceId)
+          const confirmedUnique = verifiedSame.length === 1 && verifiedSame[0]!.book_url?.trim() === target.bookUrl
+          if (!confirmedUnique) {
+            error.value = '该书已绑定同一书源的其他书址，请先核对现有书源绑定'
+            return
+          }
+        } else {
+          throw e
+        }
+      }
     }
     await withDeadline(signal => api.chapters(at.book, false, target.sourceId, anySignal([at.signal, signal])))
     if (!at.valid()) return

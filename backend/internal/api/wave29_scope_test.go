@@ -101,6 +101,12 @@ func wave29NewHandler(t *testing.T, mutate func(pool *pgxpool.Pool, deps *api.De
 	return api.NewServer(deps).BrowserHandler(auth), pool, root
 }
 
+type wave29Recorder struct {
+	*httptest.ResponseRecorder
+}
+
+func (r *wave29Recorder) SetReadDeadline(time.Time) error { return nil }
+
 func wave29Do(ctx context.Context, h http.Handler, method, target, token, contentType string, body []byte) (int, []byte) {
 	var r io.Reader
 	if body != nil {
@@ -115,7 +121,7 @@ func wave29Do(ctx context.Context, h http.Handler, method, target, token, conten
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	rec := httptest.NewRecorder()
+	rec := &wave29Recorder{httptest.NewRecorder()}
 	h.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.Bytes()
 }
@@ -129,7 +135,7 @@ func wave29Login(t *testing.T, h http.Handler, username, password string) string
 	req.Header.Set("Origin", "https://wave29.fixture.invalid")
 	req.Header.Set("X-YLReader-CSRF", "1")
 	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
+	rec := &wave29Recorder{httptest.NewRecorder()}
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("login failed HTTP=%d body=%s", rec.Code, rec.Body.String())

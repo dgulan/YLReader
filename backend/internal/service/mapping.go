@@ -331,8 +331,16 @@ func (s *MappingService) List(ctx context.Context, userID, bookID uuid.UUID) ([]
 }
 
 // Add 新增一条备用源绑定（pending）。源不存在/禁用/非本人 → ErrUnprocessable(422)；
-// 相同 (book, source, url) 重复，或待换源书（active_source_id 为空）同源已有其他书址 → ErrDuplicate(409)。
+// 相同 (book, source, url) 重复，或待换源书（含锁前仍处于恢复态的书）同源已有其他书址 → ErrDuplicate(409)。
 func (s *MappingService) Add(ctx context.Context, userID, bookID, sourceID uuid.UUID, bookURL string, tocURL *string) (*repository.BookSourceMapping, error) {
+	// Capture pre-lock recovery state so a concurrent Switch commit cannot let a
+	// queued alternate-URL add slip past the needs_source single-URL guard.
+	wasNeedsSource := false
+	if preBook, preErr := s.books.Get(ctx, s.pool, userID, bookID); preErr == nil &&
+		preBook.BookType == repository.BookTypeOnline && preBook.ActiveSourceID == nil {
+		wasNeedsSource = true
+	}
+
 	var created *repository.BookSourceMapping
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// Source before book: match Switch lock ordering to avoid deadlocks.
@@ -371,7 +379,7 @@ func (s *MappingService) Add(ctx context.Context, userID, bookID, sourceID uuid.
 			}
 			cleanTOC = &target
 		}
-		if book.ActiveSourceID == nil {
+		if book.ActiveSourceID == nil || wasNeedsSource {
 			count, matched, cerr := s.mappings.CountBySource(ctx, tx, userID, bookID, sourceID, u)
 			if cerr != nil {
 				return cerr
