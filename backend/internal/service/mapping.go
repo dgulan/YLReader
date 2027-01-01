@@ -331,57 +331,79 @@ func (s *MappingService) List(ctx context.Context, userID, bookID uuid.UUID) ([]
 }
 
 // Add 新增一条备用源绑定（pending）。源不存在/禁用/非本人 → ErrUnprocessable(422)；
-// 相同 (book, source, url) 重复 → ErrDuplicate(409)。
+// 相同 (book, source, url) 重复，或待换源书（active_source_id 为空）同源已有其他书址 → ErrDuplicate(409)。
 func (s *MappingService) Add(ctx context.Context, userID, bookID, sourceID uuid.UUID, bookURL string, tocURL *string) (*repository.BookSourceMapping, error) {
-	book, err := s.books.Get(ctx, s.pool, userID, bookID)
-	if err != nil {
-		return nil, err
-	}
-	if book.BookType == repository.BookTypeLocal {
-		return nil, fmt.Errorf("%w: local books cannot use alternate source mappings", repository.ErrInvalidArgument)
-	}
-	src, err := s.sources.Get(ctx, s.pool, userID, sourceID)
-	if err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
-			return nil, fmt.Errorf("%w: source not found", ErrUnprocessable)
+	var created *repository.BookSourceMapping
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// Source before book: match Switch lock ordering to avoid deadlocks.
+		src, srcErr := s.sources.GetForShare(ctx, tx, userID, sourceID)
+		if srcErr != nil && !errors.Is(srcErr, repository.ErrNotFound) {
+			return srcErr
 		}
-		return nil, err
-	}
-	if !src.Enabled {
-		return nil, fmt.Errorf("%w: source disabled", ErrUnprocessable)
-	}
-	if src.BookSourceType == 3 {
-		return nil, fmt.Errorf("%w: local source cannot be used for online books", ErrUnprocessable)
-	}
-	u := strings.TrimSpace(bookURL)
-	if verr := ValidateSourceURL(u); verr != nil {
-		return nil, verr
-	}
-	if tocURL != nil {
-		target := strings.TrimSpace(*tocURL)
-		if err := ValidateSourceURL(target); err != nil {
-			return nil, err
+		if err := s.books.Lock(ctx, tx, userID, bookID); err != nil {
+			return err
 		}
-		tocURL = &target
-	}
+		book, err := s.books.Get(ctx, tx, userID, bookID)
+		if err != nil {
+			return err
+		}
+		if book.BookType == repository.BookTypeLocal {
+			return fmt.Errorf("%w: local books cannot use alternate source mappings", repository.ErrInvalidArgument)
+		}
+		if srcErr != nil {
+			return fmt.Errorf("%w: source not found", ErrUnprocessable)
+		}
+		if !src.Enabled {
+			return fmt.Errorf("%w: source disabled", ErrUnprocessable)
+		}
+		if src.BookSourceType == 3 {
+			return fmt.Errorf("%w: local source cannot be used for online books", ErrUnprocessable)
+		}
+		u := strings.TrimSpace(bookURL)
+		if verr := ValidateSourceURL(u); verr != nil {
+			return verr
+		}
+		var cleanTOC *string
+		if tocURL != nil {
+			target := strings.TrimSpace(*tocURL)
+			if err := ValidateSourceURL(target); err != nil {
+				return err
+			}
+			cleanTOC = &target
+		}
+		if book.ActiveSourceID == nil {
+			count, matched, cerr := s.mappings.CountBySource(ctx, tx, userID, bookID, sourceID, u)
+			if cerr != nil {
+				return cerr
+			}
+			if count > 1 || (count == 1 && !matched) {
+				return fmt.Errorf("%w: target source already has a different bound book URL", repository.ErrDuplicate)
+			}
+		}
 
-	srcName, authorName := book.Name, book.Author
-	m := &repository.BookSourceMapping{
-		BookID:     bookID,
-		SourceID:   sourceID,
-		BookURL:    u,
-		TOCURL:     tocURL,
-		Name:       &srcName,
-		Author:     &authorName,
-		SyncStatus: repository.MappingStatusPending,
-	}
-	if err := s.mappings.Insert(ctx, s.pool, userID, m); err != nil {
+		srcName, authorName := book.Name, book.Author
+		m := &repository.BookSourceMapping{
+			BookID:     bookID,
+			SourceID:   sourceID,
+			BookURL:    u,
+			TOCURL:     cleanTOC,
+			Name:       &srcName,
+			Author:     &authorName,
+			SyncStatus: repository.MappingStatusPending,
+		}
+		if err := s.mappings.Insert(ctx, tx, userID, m); err != nil {
+			return err
+		}
+		// The reader uses this newly created mapping before reloading the list.
+		m.SourceName = &src.BookSourceName
+		m.SourceURL = &src.BookSourceURL
+		created = m
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	// The reader uses this newly created mapping before reloading the list.
-	m.SourceName = &src.BookSourceName
-	m.SourceURL = &src.BookSourceURL
-	return m, nil
+	return created, nil
 }
 
 // Delete 删除一条备用源绑定；删除当前活跃源绑定 → ErrMappingActive(409)。

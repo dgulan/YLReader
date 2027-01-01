@@ -5,17 +5,20 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElButton, ElInput, ElAlert, ElEmpty, ElPagination, ElTabs, ElTabPane, ElSkeleton, ElMessageBox, ElDialog } from 'element-plus'
 import { api } from '@/api/reader'
+import { withDeadline } from '@/api/deadline'
 import { ApiError, errorText, getSession, getSessionGeneration, sessionEvents, type Model } from '@/api/client'
 import BookCover from './BookCover.vue'
 import BookEditorView from './BookEditorView.vue'
 import { invalidateBookCover } from './coverCache'
 import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
 import { isCacheJobId } from '@/views/admin/cacheTask'
-import { canonicalBookIdentity, canonicalBookKey, uniqueSourceCount, filterMultiSource, groupSearchResults, pickPreferredVariant, pickResultCover, searchBookIdentity, searchCoverCandidateKey, sortSearchResults, type SearchCoverCandidate, type SearchResultSort } from './searchResults'
+import { bookGroupIdentity, canonicalBookIdentity, canonicalBookKey, uniqueSourceCount, filterMultiSource, groupSearchResults, pickPreferredVariant, pickResultCover, searchBookIdentity, searchCoverCandidateKey, sortSearchResults, type SearchCoverCandidate, type SearchResultSort } from './searchResults'
 import { createSearchHistory } from './searchHistory'
 import { buildSearchScopeOptions, resolveSearchScope, SEARCH_SOURCE_LIMIT } from './searchScope'
 import { createShelfOrganization, orderShelf, observeChapters, acknowledgeBook, chapterDelta, shelfUpdateTargets, checkShelfUpdates, type ShelfSort, type ShelfOrganization, type ShelfUpdateProgress } from './shelfOrganization'
 import { detectTabSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
+import { createMutationFence, definiteMutationRejection } from '@/views/reader/mutationFence'
+const sourceFence = createMutationFence()
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
 const noticeFloating = ref(false)
@@ -553,8 +556,14 @@ async function importFiles(files: File[], initialFailures: string[] = []) {
   }
 }
 let searchController: AbortController | undefined
+let searchResultGeneration = 0
+let variantSelectionSerial = 0
 const searchOwner = ref<string | undefined>(undefined)
 const searchGeneration = ref<number | undefined>(undefined)
+function selectVariant(groupKey: string, variantKey: string) {
+  variantSelectionSerial++
+  selectedVariants.value[groupKey] = variantKey
+}
 function cancelSearch() {
   searchController?.abort()
   searchController = undefined
@@ -565,6 +574,7 @@ function stopSearch() {
   cancelSearch()
 }
 function resetSearchResults() {
+  searchResultGeneration++
   cancelSearch()
   searchOwner.value = undefined; searchGeneration.value = undefined
   searchState.value = 'idle'; search.value = undefined; partialGroups.value = []
@@ -625,47 +635,96 @@ async function findBooks() {
   }
 }
 
-async function add(book: Model<'SearchBook'>) {
+async function add(book: Model<'SearchBook'>, resultKey?: string) {
   const needsSourceBook = needsSourceShelfBook(book)
-  if(adding.value||disposed||pageHidden||!getSession()||(!needsSourceBook&&isBookInShelf(book)))return
+  const owner = getSession()?.user.id
+  if(adding.value||disposed||pageHidden||!owner||(!needsSourceBook&&isBookInShelf(book)))return
   const session=getSessionGeneration(),token=++addToken
   const identity=searchBookIdentity(book.source_id,book.book_url)
+  const cardKey = resultKey ?? bookGroupIdentity(book.name, book.author)
+  const startedSearchGen = searchResultGeneration
+  const startedVariantSerial = variantSelectionSerial
   resetAddedBook()
   const noticeSerial=addNoticeSerial
-  const current=()=>token===addToken&&session===getSessionGeneration()
+  const current=()=>token===addToken&&session===getSessionGeneration()&&getSession()?.user.id===owner
   const show=()=>current()&&noticeSerial===addNoticeSerial&&!disposed&&!pageHidden
+  const stillSelected = () => {
+    if (!show() || searchResultGeneration !== startedSearchGen || variantSelectionSerial !== startedVariantSerial) return false
+    const card = results.value.find(item => item.key === cardKey)
+    return Boolean(card && card.current.key === identity)
+  }
+  const sameSourceConflictMessage = '该书已绑定同一书源的其他书址，为避免同源多址冲突未重复添加；请前往阅读器核对现有书源绑定'
   adding.value=identity;error.value=''
   try{
     if (needsSourceBook) {
       const cleanUrl = book.book_url.trim()
-      const existingMappings = await api.mappings(needsSourceBook.id)
-      if (!show()) return
+      const fenceKey = sourceFence.key(owner, needsSourceBook.id, 'source')
+      const existingMappings = await withDeadline(signal => api.mappings(needsSourceBook.id, signal))
+      if (!current() || disposed || pageHidden) return
+      const uncertain = sourceFence.get(fenceKey)
+      if (uncertain) {
+        if (uncertain.kind === 'mapping' && existingMappings.some(m => m.source_id === uncertain.source && m.book_url?.trim() === uncertain.url)) {
+          sourceFence.complete(fenceKey, uncertain)
+        } else if (uncertain.kind === 'switch') {
+          const actual = await withDeadline(signal => api.book(needsSourceBook.id, signal))
+          if (!current() || disposed || pageHidden) return
+          if (actual.active_source_id === uncertain.source && actual.active_book_url?.trim() === uncertain.url) {
+            sourceFence.complete(fenceKey, uncertain)
+            await load()
+            return
+          }
+        }
+        if (sourceFence.get(fenceKey)) {
+          if (show()) error.value = '上一次书源操作结果尚未确认，请稍后刷新核对后再试'
+          return
+        }
+      }
       const sameSource = existingMappings.filter(mapping => mapping.source_id === book.source_id)
       const sameUrlAlreadyBound = sameSource.length === 1 && sameSource[0]!.book_url?.trim() === cleanUrl
       if (sameSource.length > 0 && !sameUrlAlreadyBound) {
-        error.value = '该书已绑定同一书源的其他书址，为避免同源多址冲突未重复添加；请前往阅读器核对现有书源绑定'
+        if (show()) error.value = sameSourceConflictMessage
         return
       }
       if (!sameUrlAlreadyBound) {
+        if (!stillSelected()) return
         const body: Model<'MappingCreate'> = { source_id: book.source_id, book_url: book.book_url }
         if (book.toc_url && book.toc_url !== book.book_url) body.toc_url = book.toc_url
+        let creating: ReturnType<typeof sourceFence.begin> | undefined = sourceFence.begin(fenceKey, { kind: 'mapping', source: book.source_id, url: cleanUrl })
         try {
-          await api.addMapping(needsSourceBook.id, body)
+          await withDeadline(signal => api.addMapping(needsSourceBook.id, body, signal))
+          sourceFence.complete(fenceKey, creating); creating = undefined
         } catch (e) {
-          if (!(e instanceof ApiError && e.status === 409)) throw e
+          if (creating && definiteMutationRejection(e)) {
+            sourceFence.complete(fenceKey, creating); creating = undefined
+          }
+          if (e instanceof ApiError && e.status === 409) {
+            const verified = await withDeadline(signal => api.mappings(needsSourceBook.id, signal))
+            if (!current() || disposed || pageHidden) return
+            const verifiedSame = verified.filter(mapping => mapping.source_id === book.source_id)
+            const confirmedUnique = verifiedSame.length === 1 && verifiedSame[0]!.book_url?.trim() === cleanUrl
+            if (!confirmedUnique) {
+              if (show()) error.value = sameSourceConflictMessage
+              return
+            }
+          } else if (creating) {
+            if (show()) error.value = '书源绑定结果尚未确认，请稍后重新点击核对，避免重复提交'
+            return
+          } else {
+            throw e
+          }
         }
       }
-      if (!show()) return
+      if (!stillSelected()) return
       readForReselect(needsSourceBook, book)
       return
     }
     const added=await api.addBook(book)
     if(!current()||disposed||pageHidden)return
     if (bookNeedsSource(added)) {
-      if (show()) {
-        if (canonicalBookKey(added.name)) {
-          reselectBooks.value = { ...reselectBooks.value, [canonicalBookIdentity(added.name, added.author)]: added }
-        }
+      if (show() && searchResultGeneration === startedSearchGen && canonicalBookKey(added.name)) {
+        reselectBooks.value = { ...reselectBooks.value, [canonicalBookIdentity(added.name, added.author)]: added }
+      }
+      if (stillSelected()) {
         readForReselect(added, book)
         return
       }
@@ -859,11 +918,11 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
           <div class="search-copy">
             <div class="search-title-row">
               <h3>{{ result.current.book.name }}</h3>
-              <ElButton class="discovery-add" :loading="adding === result.current.key" :disabled="!!adding || (!needsSourceShelfBook(result.current.book) && isBookInShelf(result.current.book))" @click="add(result.current.book)">{{ needsSourceShelfBook(result.current.book) ? '重新选源' : isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
+              <ElButton class="discovery-add" :loading="adding === result.current.key" :disabled="!!adding || (!needsSourceShelfBook(result.current.book) && isBookInShelf(result.current.book))" @click="add(result.current.book, result.key)">{{ needsSourceShelfBook(result.current.book) ? '重新选源' : isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
             </div>
             <p class="muted search-sub">{{ result.current.book.author || '佚名' }} · {{ result.current.book.latest_chapter || '暂无更新信息' }}</p>
             <p v-if="result.current.book.intro" class="intro">{{ result.current.book.intro }}</p>
-            <select v-if="result.variants.length > 1" class="variant-picker" :value="result.current.key" :aria-label="result.current.book.name + ' 的书源'" @change="selectedVariants[result.key] = ($event.target as HTMLSelectElement).value">
+            <select v-if="result.variants.length > 1" class="variant-picker" :value="result.current.key" :aria-label="result.current.book.name + ' 的书源'" @change="selectVariant(result.key, ($event.target as HTMLSelectElement).value)">
               <option v-for="variant in result.variants" :key="variant.key" :value="variant.key">{{ variant.source }} · {{ result.variants.length }} 个匹配</option>
             </select>
             <small v-else class="muted">{{ result.current.source }}</small>

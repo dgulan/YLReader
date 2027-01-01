@@ -59,6 +59,18 @@ it('normalizes author prefixes, parenthesized 著 suffixes, and zero-width chara
 it('aligns canonical keys with Go textnorm and cleans outgoing search keywords without mangling readable titles', () => {
   expect(canonicalBookKey('《从金刚功\u2060开始 肉身成圣》')).toBe('从金刚功开始肉身成圣')
   expect(canonicalBookKey('从金刚功开始肉身成圣')).toBe('从金刚功开始肉身成圣')
+  // Shared Go textnorm parity vectors (see backend/internal/pkg/textnorm/parity_vectors_test.go).
+  expect(canonicalBookKey('A\u2028B')).toBe('a\u2028b')
+  expect(canonicalBookKey('A\u2029B')).toBe('a\u2029b')
+  expect(canonicalBookKey('e \u0301')).toBe('e\u0301')
+  expect(canonicalBookKey('ΟΣ')).toBe('οσ')
+  expect(canonicalBookKey('\u0130')).toBe('i')
+  expect(canonicalAuthorKey('A\u2028B')).toBe('ab')
+  expect(canonicalAuthorKey('A\u2029B')).toBe('ab')
+  expect(canonicalAuthorKey('e \u0301')).toBe('\u00e9')
+  expect(canonicalAuthorKey('ΟΣ')).toBe('οσ')
+  expect(canonicalAuthorKey('\u0130')).toBe('i')
+  expect(canonicalAuthorKey('作者：不偷\u200b半日闲（著）')).toBe('不偷半日闲')
   expect(cleanSearchBookTitle('《从金刚功开始肉身成圣》')).toBe('从金刚功开始肉身成圣')
   expect(cleanSearchBookTitle('《从金刚功\u200b开始\u2060肉身成圣》')).toBe('从金刚功开始肉身成圣')
   expect(cleanSearchBookTitle('  Harry   Potter  ')).toBe('Harry Potter')

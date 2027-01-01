@@ -199,4 +199,133 @@ describe('Discovery reselect -> ReaderView -> SourceSwitcher end-to-end recovery
     expect(host.querySelector('dialog.switch-dialog')?.hasAttribute('open')).toBe(false)
     await nextTick()
   })
+
+  it('NEW-11 blocks automatic and manual source reselect while an unsynced dirty local draft exists, until explicitly discarded', async () => {
+    prepareDOM()
+    setSession({
+      access_token: 'fixture-token',
+      user: { id: owner, username: owner, role: 'user', created_at: '' },
+    })
+
+    const draftKey = `${owner}:${bookId}`
+    await db.positions.put({
+      key: draftKey,
+      owner,
+      base: {
+        book_id: bookId,
+        chapter_index: 537,
+        char_offset: 0,
+        chapter_title: '第538章 动手',
+        normalized_title: 'n:538:动手',
+        chapter_ratio: 0,
+        progress_percent: 0,
+        version: 502,
+        updated_at: '2026-12-30T00:00:00Z',
+      } as Model<'Progress'>,
+      index: 538,
+      offset: 25,
+      dirty: true,
+      writer: 'prior-tab',
+      chapter: {
+        sourceId: 'old-deleted-source',
+        url: 'https://old.fixture.invalid/539',
+        title: '第539章 未同步草稿',
+        normalizedTitle: 'n:539:未同步草稿',
+      },
+    })
+
+    const orphanBook = {
+      id: bookId,
+      name: '从金刚功开始肉身成圣',
+      author: '作者：不偷半日闲',
+      book_type: 'online',
+      status: 'unknown',
+      active_source_id: null,
+      active_book_url: null,
+      needs_source: true,
+      total_chapters: 650,
+      version: 3,
+    } as Model<'Book'>
+
+    vi.spyOn(api, 'replaceRules').mockResolvedValue([])
+    vi.spyOn(api, 'book').mockResolvedValue(orphanBook)
+    vi.spyOn(api, 'mappings').mockResolvedValue([{
+      id: 'm-sudugu',
+      book_id: bookId,
+      source_id: sourceSudugu,
+      source_name: '速读谷',
+      source_host: 'www.sudugu520.com',
+      book_url: bookUrl,
+      sync_status: 'pending',
+    } as Model<'BookSourceMapping'>])
+    vi.spyOn(api, 'progress').mockResolvedValue({
+      book_id: bookId,
+      chapter_index: 537,
+      char_offset: 0,
+      chapter_title: '第538章 动手',
+      normalized_title: 'n:538:动手',
+      chapter_ratio: 0,
+      progress_percent: 0,
+      version: 502,
+      updated_at: '2026-12-30T00:00:00Z',
+    } as Model<'Progress'>)
+    const chaptersSpy = vi.spyOn(api, 'chapters').mockResolvedValue({
+      book_id: bookId,
+      source_id: sourceSudugu,
+      total: 1,
+      items: [],
+    } as Model<'ChapterList'>)
+    const switchSpy = vi.spyOn(api, 'switchSource').mockResolvedValue({
+      book_id: bookId,
+      source_id: sourceSudugu,
+      chapter_index: 0,
+      confidence: 1,
+      strategy: 'exact',
+      dry_run: true,
+    } as Model<'SwitchSourceResult'>)
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/bookshelf', component: { render: () => h('div') } },
+        { path: '/reader/:bookId', component: ReaderView },
+      ],
+    })
+    await router.push({
+      path: `/reader/${bookId}`,
+      query: { switch_source: sourceSudugu },
+      state: { reselectBookUrl: bookUrl },
+    })
+
+    host = document.createElement('div')
+    document.body.append(host)
+    app = createApp({ render: () => h(RouterView) }).use(createPinia()).use(router)
+    app.mount(host)
+
+    await vi.waitFor(() => expect(host?.textContent).toContain('未同步的离线阅读草稿'))
+    expect(host.textContent).toContain('第 539 章')
+    expect(host.textContent).toContain('偏移 25')
+    expect(host.querySelector('dialog.switch-dialog')?.hasAttribute('open')).toBe(false)
+    expect(switchSpy).not.toHaveBeenCalled()
+    expect(chaptersSpy).not.toHaveBeenCalled()
+
+    // Draft in IndexedDB remains preserved while blocked; manual "选择书源" button stays disabled.
+    const keptDraft = await db.positions.get(draftKey)
+    expect(keptDraft?.dirty).toBe(true)
+    expect(keptDraft?.offset).toBe(25)
+    const selectBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '选择书源')!
+    expect(selectBtn.disabled).toBe(true)
+
+    // Explicit user action discards the local draft and opens preselected preview (still no auto commit).
+    const discardBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('放弃本机草稿并继续选源'))!
+    discardBtn.click()
+    await vi.waitFor(() => expect(host?.textContent).toContain('确认切换并清除单章覆盖'))
+    expect(await db.positions.get(draftKey)).toBeUndefined()
+    expect(switchSpy).toHaveBeenCalledTimes(1)
+    expect(switchSpy.mock.calls[0]?.[1]).toEqual({
+      source_id: sourceSudugu,
+      book_url: bookUrl,
+      dry_run: true,
+    })
+  })
 })

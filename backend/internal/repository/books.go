@@ -418,6 +418,19 @@ func (r *MappingRepository) ListByBook(ctx context.Context, q Querier, userID, b
 	return out, nil
 }
 
+// CountBySource reports how many mappings exist for (bookID, sourceID) and
+// whether any of them matches bookURL. Caller holds the book row lock.
+func (r *MappingRepository) CountBySource(ctx context.Context, q Querier, userID, bookID, sourceID uuid.UUID, bookURL string) (count int, matched bool, err error) {
+	err = q.QueryRow(ctx, `
+		SELECT count(*), COALESCE(bool_or(m.book_url = $4), false)
+		FROM book_source_mappings m
+		JOIN books b ON b.id = m.book_id
+		WHERE b.user_id = $1 AND m.book_id = $2 AND m.source_id = $3`,
+		userID, bookID, sourceID, bookURL,
+	).Scan(&count, &matched)
+	return count, matched, err
+}
+
 // UpdateTOCMeta 更新书籍目录元数据（总数 / 最新章节）。
 // latestAt is the caller's resolved date (nil clears the prior date).
 func (r *BookRepository) UpdateTOCMeta(ctx context.Context, q Querier, userID, bookID uuid.UUID, totalChapters int, latestTitle string, latestAt *time.Time) error {
