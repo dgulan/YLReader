@@ -22,6 +22,7 @@ import { canReadOffline } from './offline'
 import { singleFlight, watchPageCheckpoint } from './checkpoint'
 import { anySignal, throwIfAborted, withDeadline, RequestDeadlineError } from '@/api/deadline'
 import { detectHorizontalSwipe, detectTapZoneAction, type TouchPoint } from './touchNavigation'
+import { beginSheetDrag, isInteractiveSheetTarget, shouldDismissSheet, updateSheetDrag, type SheetDragSession } from './sheetGesture'
 import { rememberCacheJob } from '@/views/admin/cacheTask'
 import { cacheRange, chapterPercent, clampLineHeight, loadLineHeight, saveLineHeight } from './lineHeight'
 import { readerWidths, loadReaderWidth, saveReaderWidth, loadDayTheme, saveDayTheme, type ReaderWidth, type DayTheme, tapZones, loadTapZone, saveTapZone, type TapZone, paragraphGaps, loadParagraphGap, saveParagraphGap, type ParagraphGap, loadParagraphIndent, saveParagraphIndent } from './readerControls'
@@ -43,6 +44,51 @@ const lineHeight = ref(loadLineHeight()), cacheNotice = ref(''), settingsOpen = 
 const booting = ref(false)
 const readerHeader = ref<HTMLElement>()
 const readerFooter = ref<HTMLElement>(), settingsToggle = ref<HTMLButtonElement>(), settingsClose = ref<HTMLButtonElement>()
+const settingsSheet = ref<HTMLElement>(), settingsScroll = ref<HTMLElement>()
+const sheetDragOffset = ref(0), sheetDragging = ref(false)
+let sheetDrag: SheetDragSession | null = null
+function resetSheetDrag() {
+  sheetDrag = null
+  sheetDragging.value = false
+  sheetDragOffset.value = 0
+}
+function onSheetPointerDown(event: PointerEvent) {
+  if (event.isPrimary === false || (event.pointerType === 'mouse' && event.button !== 0)) return
+  if (isInteractiveSheetTarget(event.target)) return
+  const fromHeader = event.target instanceof Element && Boolean(event.target.closest('.reader-settings-head, .reader-settings-handle'))
+  const scrollTop = settingsScroll.value?.scrollTop ?? 0
+  sheetDrag = beginSheetDrag(event.pointerId, { x: event.clientX, y: event.clientY, time: event.timeStamp || Date.now() }, { fromHeader, scrollTop })
+}
+function onSheetPointerMove(event: PointerEvent) {
+  if (!sheetDrag) return
+  const res = updateSheetDrag(sheetDrag, event.pointerId, { x: event.clientX, y: event.clientY, time: event.timeStamp || Date.now() }, settingsScroll.value?.scrollTop ?? 0)
+  if (res.action === 'ignore') return
+  if (res.action === 'cancel') { resetSheetDrag(); return }
+  if (!sheetDrag.locked && typeof settingsSheet.value?.setPointerCapture === 'function') {
+    try { settingsSheet.value.setPointerCapture(event.pointerId) } catch { /* Capture may be unavailable in synthetic events. */ }
+  }
+  sheetDrag = res.session
+  sheetDragging.value = true
+  sheetDragOffset.value = res.session.offset
+  if (event.cancelable) event.preventDefault()
+}
+function onSheetPointerUp(event: PointerEvent) {
+  if (!sheetDrag || sheetDrag.pointerId !== event.pointerId) return
+  if (typeof settingsSheet.value?.releasePointerCapture === 'function') {
+    try { settingsSheet.value.releasePointerCapture(event.pointerId) } catch { /* Ignore uncaptured pointer. */ }
+  }
+  const height = settingsSheet.value?.getBoundingClientRect().height ?? 0
+  const dismiss = shouldDismissSheet(sheetDrag, { x: event.clientX, y: event.clientY, time: event.timeStamp || Date.now() }, height)
+  resetSheetDrag()
+  if (dismiss) void toggleSettings(false)
+}
+function onSheetPointerCancel(event: PointerEvent) {
+  if (!sheetDrag || sheetDrag.pointerId !== event.pointerId) return
+  if (typeof settingsSheet.value?.releasePointerCapture === 'function') {
+    try { settingsSheet.value.releasePointerCapture(event.pointerId) } catch { /* Ignore uncaptured pointer. */ }
+  }
+  resetSheetDrag()
+}
 const footerHeight = ref<number>()
 let footerObserver: ResizeObserver | undefined
 onMounted(() => {
@@ -54,8 +100,9 @@ onMounted(() => {
   })
   footerObserver.observe(footer)
 })
-onBeforeUnmount(() => footerObserver?.disconnect())
+onBeforeUnmount(() => { footerObserver?.disconnect(); resetSheetDrag() })
 async function toggleSettings(open = !settingsOpen.value) {
+  resetSheetDrag()
   settingsOpen.value = open
   await nextTick()
   if (settingsOpen.value !== open) return
@@ -165,6 +212,7 @@ const index = ref(0), offset = ref(0), dirty = ref(false), loading = ref(true), 
 const viewport = ref<HTMLElement>(), body = ref<HTMLElement>(), drawer = ref<HTMLDialogElement>()
 const restoring = ref(false)
 const immersive = ref(false)
+watch(immersive, active => { if (active) resetSheetDrag() })
 let keyboardChapterPending = false
 function onReaderKey(event: KeyboardEvent) {
   const target = event.target instanceof Element ? event.target : document.activeElement
@@ -1623,9 +1671,22 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       <span class="reader-chapter-mark-title">{{ title }}</span>
       <span v-if="chapterProgressVisible" class="reader-chapter-mark-percent">· {{ scrollPercent }}%</span>
     </p>
-    <section v-if="settingsOpen && !immersive" id="reader-settings" class="reader-settings" aria-label="阅读设置">
+    <section
+      v-if="settingsOpen && !immersive"
+      id="reader-settings"
+      ref="settingsSheet"
+      class="reader-settings"
+      :class="{ dragging: sheetDragging }"
+      :style="sheetDragOffset > 0 ? { transform: 'translateY(' + sheetDragOffset + 'px)' } : undefined"
+      aria-label="阅读设置"
+      @pointerdown="onSheetPointerDown"
+      @pointermove="onSheetPointerMove"
+      @pointerup="onSheetPointerUp"
+      @pointercancel="onSheetPointerCancel"
+    >
+      <div class="reader-settings-handle" aria-hidden="true"><span /></div>
       <div class="reader-settings-head"><h2>阅读设置</h2><button ref="settingsClose" type="button" @click="toggleSettings(false)">完成</button></div>
-      <div class="reader-settings-scroll"><div class="reader-settings-grid">
+      <div ref="settingsScroll" class="reader-settings-scroll"><div class="reader-settings-grid">
         <section class="reader-setting-card reader-quick-card" aria-label="书签与进度"><h3>书签与进度</h3>
         <div v-if="book?.book_type === 'online'" class="reader-setting-group">
           <div class="reader-setting-actions">
@@ -2070,9 +2131,27 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   max-block-size: min(60dvh, calc(100dvh - var(--reader-footer-height, 90px) - max(12px, env(safe-area-inset-top))));
   overflow: hidden;
   border: 1px solid var(--reader-line);
-  border-radius: 12px 12px 0 0;
+  border-radius: 16px 16px 0 0;
   box-shadow: 0 -8px 24px #121c1914;
   font-size: 13px;
+}
+.reader-settings.dragging {
+  transition: none !important;
+  user-select: none;
+}
+.reader-settings-handle {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  padding: 8px 0 2px;
+  touch-action: none;
+  cursor: grab;
+}
+.reader-settings-handle > span {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--reader-ink) 26%, transparent);
 }
 .reader-settings-head {
   display: flex;
@@ -2080,8 +2159,9 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left));
+  padding: 4px max(14px, env(safe-area-inset-right)) 6px max(14px, env(safe-area-inset-left));
   border-bottom: 1px solid var(--reader-line);
+  touch-action: none;
 }
 .reader-settings-head h2 {
   margin: 0;
