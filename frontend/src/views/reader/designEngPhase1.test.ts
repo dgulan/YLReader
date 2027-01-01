@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest'
+import readerViewRaw from './ReaderView.vue?raw'
+import sourceSwitcherRaw from './SourceSwitcher.vue?raw'
+import bookmarksPanelRaw from './BookmarksPanel.vue?raw'
+import chapterOverrideRaw from './ChapterOverrideDialog.vue?raw'
+import bookshelfViewRaw from '@/views/bookshelf/BookshelfView.vue?raw'
+import bookCoverRaw from '@/views/bookshelf/BookCover.vue?raw'
+
+describe('ylreader-design-eng Phase 1 (UI-01 ~ UI-10)', () => {
+  it('uses GPU-composited scaleX progress bar, @starting-style chrome transitions, and tactile press feedback in ReaderView (UI-01, UI-02, UI-04, UI-06)', () => {
+    expect(readerViewRaw).toContain("transform: 'scaleX(' + (scrollPercent / 100) + ')'")
+    expect(readerViewRaw).not.toContain('transition: width')
+    expect(readerViewRaw).toContain('var(--ease-out-ui')
+    expect(readerViewRaw).toContain('.reader-header, .reader-footer {')
+    expect(readerViewRaw).toContain('display var(--dur-ui, 160ms) allow-discrete')
+    expect(readerViewRaw).toContain('.reader-settings { transform: translateY(16px); opacity: 0; }')
+    expect(readerViewRaw).toContain('.reader button:active:not(:disabled) { transform: scale(0.97); }')
+  })
+
+  it('unifies all 4 native reader dialogs with 16px radius, @starting-style scale(0.96), and reduced-motion guard (UI-03, UI-10)', () => {
+    for (const [name, content] of [
+      ['ReaderView.vue', readerViewRaw],
+      ['SourceSwitcher.vue', sourceSwitcherRaw],
+      ['BookmarksPanel.vue', bookmarksPanelRaw],
+      ['ChapterOverrideDialog.vue', chapterOverrideRaw],
+    ] as const) {
+      expect(content, name).toContain('border-radius: 16px')
+      expect(content, name).toContain('@starting-style')
+      expect(content, name).toContain('scale(0.96)')
+      expect(content, name).not.toContain('scale(0)')
+      expect(content, name).not.toContain('transition: all')
+    }
+  })
+
+  it('uses interruptible @starting-style toast, origin-aware card menu, cover fade, and reduced-motion tabs in Bookshelf (UI-05, UI-07, UI-08, UI-09, UI-10)', () => {
+    expect(bookshelfViewRaw).not.toContain('shelf-toast-lifetime')
+    expect(bookshelfViewRaw).toContain('transform: translate(-50%, 8px) scale(0.98)')
+    expect(bookshelfViewRaw).toContain('transform-origin: top right')
+    expect(bookshelfViewRaw).toContain('transform-origin: top left')
+    expect(bookshelfViewRaw).toContain('book-menu-in 150ms var(--ease-out-ui')
+    expect(bookshelfViewRaw).not.toMatch(/\.el-tabs__item\)\s*\{[^}]*transition:[^}]*140ms ease/)
+    expect(bookCoverRaw).toContain('transition: opacity var(--dur-ui')
+  })
+})

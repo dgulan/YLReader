@@ -108,9 +108,35 @@ defineExpose({ open })
   </dialog>
 </template>
 <style scoped>
-.bookmarks-dialog { width: min(580px,95vw); max-height: 90dvh; overflow: auto; background: var(--reader-bg); color: var(--reader-ink); border: 1px solid #8885; border-radius: 10px; padding: 20px; }.bookmarks-dialog::backdrop { background: #10282077; }header,.list-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }h2 { font-size: 18px; }h3 { font-size: 14px; }p,label,blockquote { font-size: 12px; line-height: 1.8; }blockquote { margin: 10px 0; padding-left: 12px; border-left: 2px solid #8885; white-space: pre-wrap; overflow-wrap: anywhere; }.note { white-space: pre-wrap; overflow-wrap: anywhere; }textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; margin: 8px 0; padding: 8px; font: inherit; color: inherit; background: transparent; border: 1px solid #8885; border-radius: 5px; }button { border: 1px solid #8885; border-radius: 5px; padding: 8px 10px; margin-right: 6px; cursor: pointer; background: transparent; color: inherit; }button:disabled { opacity: .4; cursor: default; }[role=alert] { color: var(--reader-ink); }.bookmark-detail { border-top: 1px solid #8884; margin-top: 16px; }
+.bookmarks-dialog { width: min(580px,95vw); max-height: 90dvh; overflow: auto; background: var(--reader-bg); color: var(--reader-ink); border: 1px solid #8885; border-radius: 16px; padding: 20px; }.bookmarks-dialog::backdrop { background: #10282077; }header,.list-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }h2 { font-size: 18px; }h3 { font-size: 14px; }p,label,blockquote { font-size: 12px; line-height: 1.8; }blockquote { margin: 10px 0; padding-left: 12px; border-left: 2px solid #8885; white-space: pre-wrap; overflow-wrap: anywhere; }.note { white-space: pre-wrap; overflow-wrap: anywhere; }textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; margin: 8px 0; padding: 8px; font: inherit; color: inherit; background: transparent; border: 1px solid #8885; border-radius: 8px; }button { border: 1px solid #8885; border-radius: 8px; padding: 8px 10px; margin-right: 6px; cursor: pointer; background: transparent; color: inherit; }button:disabled { opacity: .4; cursor: default; }[role=alert] { color: var(--reader-ink); }.bookmark-detail { border-top: 1px solid #8884; margin-top: 16px; }
 .bookmark-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 8px; }
 .bookmark-search label { flex-basis: 100%; }
-.bookmark-search input { flex: 1 1 10rem; min-width: 0; max-width: 100%; min-height: 44px; box-sizing: border-box; padding: 8px; font: inherit; color: inherit; background: transparent; border: 1px solid #8885; border-radius: 5px; }
+.bookmark-search input { flex: 1 1 10rem; min-width: 0; max-width: 100%; min-height: 44px; box-sizing: border-box; padding: 8px; font: inherit; color: inherit; background: transparent; border: 1px solid #8885; border-radius: 8px; }
 .bookmark-search button { min-height: 44px; box-sizing: border-box; margin-right: 0; }
+@media (max-width: 650px), (pointer: coarse) {
+  .bookmarks-dialog { padding: 14px; }
+  button { min-height: 44px; }
+  textarea, .bookmark-search input { font-size: 16px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bookmarks-dialog {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+    transition: opacity 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), transform 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), overlay 180ms allow-discrete, display 180ms allow-discrete;
+  }
+  .bookmarks-dialog[open] { opacity: 1; transform: none; }
+  .bookmarks-dialog::backdrop {
+    opacity: 0;
+    transition: opacity 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), overlay 180ms allow-discrete, display 180ms allow-discrete;
+  }
+  .bookmarks-dialog[open]::backdrop { opacity: 1; }
+  @starting-style {
+    .bookmarks-dialog[open] { opacity: 0; transform: scale(0.96) translateY(6px); }
+    .bookmarks-dialog[open]::backdrop { opacity: 0; }
+  }
+  button {
+    transition: transform var(--dur-press, 120ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), background-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), border-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1));
+  }
+  button:active:not(:disabled) { transform: scale(0.97); }
+}
 </style>

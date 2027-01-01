@@ -162,4 +162,7 @@ watch(() => [visible.value, props.bookId, props.sourceId, props.url, owner.value
 
 <style scoped>
 .book-cover-img.pending { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .book-cover-img { transition: opacity var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)); }
+}
 </style>
