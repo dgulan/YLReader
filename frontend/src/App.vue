@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUser } from '@/stores/user'
 import { useReaderConfig } from '@/stores/readerConfig'
-import { restoreSession } from '@/api/client'
+import { restoreSession, sessionEvents, sessionRecoverySnapshot } from '@/api/client'
 import { resolveThemeColor, syncDocumentThemeColor } from '@/utils/themeColor'
 const route = useRoute(), router = useRouter(), user = useUser()
 const readerConfig = useReaderConfig()
@@ -79,6 +79,10 @@ async function ensureLoginRoute() {
 watch(() => [user.state, route.fullPath] as const, () => {
   if (loginRequired() && !isLoginRoute.value) void ensureLoginRoute()
 }, { immediate: true })
+const recovery = ref(sessionRecoverySnapshot())
+function syncRecovery() { recovery.value = sessionRecoverySnapshot() }
+sessionEvents.addEventListener('recovery', syncRecovery)
+onBeforeUnmount(() => sessionEvents.removeEventListener('recovery', syncRecovery))
 function retryConfirmation() { void restoreSession().catch(() => {}) }
 async function logout() { try { await user.logout() } catch { /* Login view surfaces unconfirmed receipt. */ } finally { await ensureLoginRoute() } }
 </script>
@@ -90,12 +94,15 @@ async function logout() { try { await user.logout() } catch { /* Login view surf
   </div>
   <RouterView v-if="renderView" :key="route.name === 'reader' ? 'reader:' + user.generation : undefined" />
   <main v-else-if="user.state === 'unknown'" class="session-recovery" role="status">
-    <p>正在确认登录状态…</p><button type="button" @click="retryConfirmation">重试确认</button>
+    <p>{{ recovery.error ? '登录状态确认失败' : '正在确认登录状态…' }}</p>
+    <p v-if="recovery.error" class="session-recovery-error" role="alert">{{ recovery.error }}</p>
+    <button type="button" :disabled="recovery.checking" @click="retryConfirmation">{{ recovery.checking ? '确认中…' : '重试确认' }}</button>
   </main>
 </template>
 
 <style scoped>
 .session-recovery { padding: 24px; text-align: center; }
+.session-recovery-error { margin: 8px auto 14px; max-width: 360px; color: #9c3d2d; font-size: 14px; line-height: 1.5; }
 .logout-retention {
   display: flex;
   align-items: center;

@@ -1,7 +1,17 @@
-import type { Model } from '@/api/client'
+import { ApiError, type Model } from '@/api/client'
+import { RequestDeadlineError } from '@/api/deadline'
 import { contentRulesVersion, readingCacheValidity } from '@/db/chapters'
 import type { CachedBook, LocalPosition } from '@/db/chapters'
 import { canReadOffline, isOnlineSourceDomainError } from './offline'
+
+function offlineBootstrapError(cause: unknown): Error {
+  if (cause instanceof RequestDeadlineError) return new Error('网络连接超时；尚无离线记录，请联网打开这本书')
+  if (cause instanceof TypeError) return new Error('网络连接中断；尚无离线记录，请联网打开这本书')
+  if (cause instanceof ApiError && [502, 503, 504].includes(cause.status)) {
+    return new Error(`服务暂不可用（${cause.status}）；尚无离线记录，请联网打开这本书`)
+  }
+  return new Error('尚无离线记录，请联网打开这本书')
+}
 
 export interface BootstrapIO {
   fetchBook: (bookId: string, signal: AbortSignal) => Promise<Model<'Book'>>
@@ -71,7 +81,7 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
     check()
     if (!cached || !local) {
       if (isOnlineSourceDomainError(bookError)) throw bookError
-      throw new Error('尚无离线记录，请联网打开这本书')
+      throw offlineBootstrapError(bookError)
     }
     return {
       book: cached.book,
@@ -101,7 +111,7 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
   } else {
     if (!local) {
       if (isOnlineSourceDomainError(progressResult.reason)) throw progressResult.reason
-      throw new Error('尚无离线记录，请联网打开这本书')
+      throw offlineBootstrapError(progressResult.reason)
     }
     progress = local.base
     offline = true
@@ -176,7 +186,7 @@ export async function loadBookBootstrap(request: BootstrapRequest, io: Bootstrap
     } else if (isOnlineSourceDomainError(tocResult.reason) || local) {
       throw tocResult.reason
     } else {
-      throw new Error('尚无离线记录，请联网打开这本书')
+      throw offlineBootstrapError(tocResult.reason)
     }
   }
 

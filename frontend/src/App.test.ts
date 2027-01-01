@@ -277,3 +277,89 @@ it('syncs document theme-color and root/body background across day, scroll, nigh
   expect(document.body.style.backgroundColor).toBe('')
   expect(document.documentElement.style.colorScheme).toBe('')
 })
+
+it('surfaces safe recovery failure reasons, in-flight button feedback, and transient resume retry', async () => {
+  login('owner-a')
+  await mount('/read')
+  const account = { id: 'owner-a', username: 'owner-a', role: 'user', created_at: '' }
+  let resolveRetry!: (response: Response) => void
+  const f = vi.fn<typeof fetch>()
+    .mockRejectedValueOnce(new TypeError('Load failed'))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json(account)) // missing X-YLReader-Session -> 502 invalid_session_receipt
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { resolveRetry = resolve }))
+  vi.stubGlobal('fetch', f)
+  try {
+    // Trigger unknown state via pagehide, then manually retry through failure modes
+    window.dispatchEvent(new Event('pagehide'))
+    await tick(0)
+    expect(sessionSnapshot().state).toBe('unknown')
+    expect(host?.textContent).toContain('正在确认登录状态')
+
+    const retryButton = () => host?.querySelector<HTMLButtonElement>('.session-recovery button')
+
+    // 1. Network TypeError -> safe diagnostic alert without leaking raw error text
+    retryButton()?.click()
+    await tick(10)
+    expect(host?.textContent).toContain('登录状态确认失败')
+    expect(host?.querySelector('.session-recovery-error')?.textContent).toContain('无法连接服务器')
+    expect(host?.textContent).not.toContain('Load failed')
+    expect(retryButton()?.disabled).toBe(false)
+
+    // 2. HTTP 503 -> service unavailable status
+    retryButton()?.click()
+    await tick(10)
+    expect(host?.querySelector('.session-recovery-error')?.textContent).toContain('服务暂不可用（503）')
+
+    // 3. Missing X-YLReader-Session header -> 502 invalid_session_receipt
+    retryButton()?.click()
+    await tick(10)
+    expect(host?.querySelector('.session-recovery-error')?.textContent).toContain('会话响应头异常（502）')
+
+    // 4. In-flight click disables button and shows 确认中…; recovery clears alert & mounts route
+    retryButton()?.click()
+    await vi.waitFor(() => {
+      expect(retryButton()?.disabled).toBe(true)
+      expect(retryButton()?.textContent).toBe('确认中…')
+      expect(typeof resolveRetry).toBe('function')
+    })
+    resolveRetry(Response.json(account, { headers: { 'X-YLReader-Session': '11111111-1111-4111-8111-111111111111' } }))
+    await tick(10)
+    expect(sessionSnapshot().state).toBe('signed-in')
+    expect(host?.querySelector('.session-recovery')).toBeNull()
+    expect(host?.textContent).toContain('synthetic page')
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('auto-retries once after a transient transport error on visibility resume', async () => {
+  vi.useFakeTimers()
+  const account = { id: 'owner-a', username: 'owner-a', role: 'user', created_at: '' }
+  const recovered = () => Response.json(account, { headers: { 'X-YLReader-Session': '11111111-1111-4111-8111-111111111111' } })
+  const f = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(recovered())
+    .mockRejectedValueOnce(new TypeError('Load failed'))
+    .mockResolvedValueOnce(recovered())
+  vi.stubGlobal('fetch', f)
+  try {
+    login('owner-a')
+    await mount('/read')
+    await startSessionLifecycle()
+    window.dispatchEvent(new Event('pagehide'))
+    await nextTick()
+    expect(sessionSnapshot().state).toBe('unknown')
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(sessionSnapshot().state).toBe('unknown')
+
+    await vi.advanceTimersByTimeAsync(650)
+    expect(sessionSnapshot().state).toBe('signed-in')
+    expect(host?.textContent).toContain('synthetic page')
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
