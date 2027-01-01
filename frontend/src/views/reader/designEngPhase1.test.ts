@@ -10,11 +10,19 @@ describe('ylreader-design-eng Phase 1 (UI-01 ~ UI-10)', () => {
   it('uses GPU-composited scaleX progress bar, @starting-style chrome transitions, and tactile press feedback in ReaderView (UI-01, UI-02, UI-04, UI-06)', () => {
     expect(readerViewRaw).toContain("transform: 'scaleX(' + (scrollPercent / 100) + ')'")
     expect(readerViewRaw).not.toContain('transition: width')
+    expect(readerViewRaw).toContain('.reader-chapter-track > span { transition: transform var(--dur-press, 120ms)')
     expect(readerViewRaw).toContain('var(--ease-out-ui')
     expect(readerViewRaw).toContain('.reader-header, .reader-footer {')
     expect(readerViewRaw).toContain('display var(--dur-ui, 160ms) allow-discrete')
     expect(readerViewRaw).toContain('.reader-settings { transform: translateY(16px); opacity: 0; }')
     expect(readerViewRaw).toContain('.reader button:active:not(:disabled) { transform: scale(0.97); }')
+  })
+
+  it('keeps touch targets at 44px on narrow screens and landscape touch devices', () => {
+    const touch = '@media (max-width: 650px), (pointer: coarse) {'
+    expect(readerViewRaw).toContain(touch + '\n  .reader :is(button, select):not(.reader-settings *) { min-height: 44px; }')
+    expect(sourceSwitcherRaw).toContain(touch + '\n  button, .switch-sorts button { min-height: 44px; }')
+    expect(bookshelfViewRaw.split(touch)[1]).toMatch(/\.book-menu summary::after \{[^}]*width: 44px; height: 44px; clip-path: none;/)
   })
 
   it('unifies all 4 native reader dialogs with 16px radius, @starting-style scale(0.96), and reduced-motion guard (UI-03, UI-10)', () => {

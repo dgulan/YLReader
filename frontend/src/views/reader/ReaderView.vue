@@ -2046,7 +2046,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   background: var(--reader-muted);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .reader-chapter-track > span { transition: transform var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)); }
+  .reader-chapter-track > span { transition: transform var(--dur-press, 120ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)); }
   .reader button {
     transition: transform var(--dur-press, 120ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), background-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), border-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1));
   }
@@ -2351,9 +2351,11 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
     padding-inline: max(42px, env(safe-area-inset-left)) max(42px, env(safe-area-inset-right));
   }
 }
+@media (max-width: 650px), (pointer: coarse) {
+  .reader :is(button, select):not(.reader-settings *) { min-height: 44px; }
+}
 @media (max-width: 650px) {
   .reader-settings { max-block-size: min(44dvh, calc(100dvh - var(--reader-footer-height, 84px) - 72px - env(safe-area-inset-top))); }
-  .reader :is(button, select):not(.reader-settings *) { min-height: 44px; }
   .reader select, .reader input { font-size: 16px; }
   .reader-header { gap: 10px; padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
   .reader-book-title { padding-left: 10px; font-size: 13px; }

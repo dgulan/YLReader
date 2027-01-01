@@ -1329,9 +1329,13 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
   .discovery-search-row :deep(.el-input) { flex: 1 1 0%; min-width: 0; max-width: 100%; }
   .search-result { gap: 10px; padding: 10px 0; }
   .search-title-row h3 { font-size: 14px; }
-  .discovery-add { position: relative; min-height: 34px; padding: 5px 10px; font-size: 12px; }
-  .discovery-add::after { content: ''; position: absolute; inset: -5px -4px; }
+  .discovery-add { padding: 5px 10px; font-size: 12px; }
   .variant-picker { min-height: 34px; }
+}
+@media (max-width: 650px), (pointer: coarse) {
+  /* Grow inwards so the hit area stays on this cover and clear of the open menu. */
+  .book-menu summary::after { inset: auto -1px -1px auto; width: 44px; height: 44px; clip-path: none; }
+  .book-menu-items button, .add-recovery .el-button, .discovery-add { min-height: 44px; }
 }
 @media (max-width: 374px) {
   .book-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 10px; }

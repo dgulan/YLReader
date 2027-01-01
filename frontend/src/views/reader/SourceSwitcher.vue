@@ -740,6 +740,8 @@ button:disabled { opacity: .55; cursor: default; }
 .switch-preview { border-top: 1px solid #8884; margin-top: 12px; }
 @media (max-width: 650px) {
   .switch-dialog { width: calc(100% - 16px); padding: 14px; }
+}
+@media (max-width: 650px), (pointer: coarse) {
   button, .switch-sorts button { min-height: 44px; }
 }
 </style>
