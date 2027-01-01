@@ -6,21 +6,46 @@ type BookGroup = { key: string; variants: Variant[] }
 // Mirrors backend/internal/pkg/textnorm.isZeroWidth.
 const ZERO_WIDTH_RE = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/gu
 const ZERO_WIDTH_OR_CONTROL_RE = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060\uFEFF\p{Cc}]/gu
-// Mirrors backend/internal/pkg/textnorm.normalizeRe (whitespace, ASCII punct, CJK punct).
-const BOOK_KEY_STRIP_RE = /[\s!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~，。、；：？！“”‘’（）《》【】〈〉「」『』…—～·\u3000]+/gu
+const ZERO_WIDTH_OR_CONTROL_CHAR_RE = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060\uFEFF\p{Cc}]/u
+// Mirrors Go unicode.IsSpace.
+const GO_UNICODE_SPACE_CHAR_RE = /[\t\n\v\f\r \u0085\u00A0\p{Z}]/u
+// Mirrors backend/internal/pkg/textnorm.normalizeRe: RE2 ASCII [:space:], ASCII [:punct:], and explicit CJK punctuation.
+const GO_BOOK_STRIP_RE = /[\t\n\v\f\r !"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~，。、；：？！“”‘’（）《》【】〈〉「」『』…—～·\u3000]+/gu
 // Mirrors backend/internal/pkg/textnorm.isSeparator.
-const AUTHOR_SEPARATOR_RE = /[\s\p{P}$+<=>^`|~～]+/gu
+const GO_AUTHOR_SEPARATOR_CHAR_RE = /[\t\n\v\f\r \u0085\u00A0\p{Z}\p{P}$+<=>^`|~～]/u
+
+// Mirrors Go strings.ToLower / unicode.ToLower: unconditional per-rune simple lowercase
+// (avoids JS context-sensitive Greek final sigma 'ΟΣ' -> 'ος' and multi-rune '\u0130' -> 'i\u0307').
+function goRuneToLower(ch: string): string {
+  if (ch === '\u0130') return 'i'
+  return ch.toLowerCase()
+}
+
+function goToLower(value: string): string {
+  let out = ''
+  for (const ch of value) out += goRuneToLower(ch)
+  return out
+}
 
 export function normalized(value: string | null | undefined) {
   return (value ?? '').normalize('NFKC').replace(ZERO_WIDTH_RE, '').trim().toLowerCase().replace(/\s+/gu, ' ')
 }
 
+// Mirrors backend/internal/pkg/textnorm.prepareLabel: NFKC -> space runes become ASCII space,
+// zero-width and control runes are removed, then leading/trailing spaces are trimmed.
 function prepareLabel(value: string | null | undefined): string {
-  return (value ?? '')
-    .normalize('NFKC')
-    .replace(/\s+/gu, ' ')
-    .replace(ZERO_WIDTH_OR_CONTROL_RE, '')
-    .trim()
+  const nfkc = (value ?? '').normalize('NFKC')
+  let out = ''
+  for (const ch of nfkc) {
+    if (GO_UNICODE_SPACE_CHAR_RE.test(ch)) {
+      out += ' '
+    } else if (ZERO_WIDTH_OR_CONTROL_CHAR_RE.test(ch)) {
+      continue
+    } else {
+      out += ch
+    }
+  }
+  return out.trim()
 }
 
 // Cleans a book title before sending it as an upstream search keyword:
@@ -70,26 +95,29 @@ export function normalizedBookAuthor(value: string | null | undefined): string {
     .trim() || original
 }
 
-// Mirrors backend/internal/pkg/textnorm.NormalizeBook for backend book identity parity.
+// Mirrors backend/internal/pkg/textnorm.NormalizeBook for backend book identity parity:
+// NFKC -> stripZeroWidth -> per-rune ToLower -> strip normalizeRe (no trailing NFC).
 export function canonicalBookKey(value: string | null | undefined): string {
-  return (value ?? '')
-    .normalize('NFKC')
-    .replace(ZERO_WIDTH_RE, '')
-    .toLowerCase()
-    .replace(BOOK_KEY_STRIP_RE, '')
-    .normalize('NFC')
+  return goToLower((value ?? '').normalize('NFKC').replace(ZERO_WIDTH_RE, ''))
+    .replace(GO_BOOK_STRIP_RE, '')
 }
 
-// Mirrors backend/internal/pkg/textnorm.NormalizeAuthor for backend author identity parity.
+// Mirrors backend/internal/pkg/textnorm.NormalizeAuthor for backend author identity parity:
+// prepareLabel -> strip authorPrefixRe / authorSuffixRe -> labelKey (strip isSeparator, per-rune ToLower, NFC).
 export function canonicalAuthorKey(value: string | null | undefined): string {
   let author = prepareLabel(value)
   if (author.startsWith('作者') || author.startsWith('著')) {
-    author = author.replace(/^(?:作者|著)\s*[:：]?/u, '')
+    author = author.replace(/^(?:作者|著)[\t\n\v\f\r ]*[:：]?/u, '')
   }
   if (author.includes('著')) {
-    author = author.replace(/\s*(?:[（(]\s*著\s*[)）]|著)\s*$/u, '')
+    author = author.replace(/[\t\n\v\f\r ]*(?:[（(][\t\n\v\f\r ]*著[\t\n\v\f\r ]*[)）]|著)[\t\n\v\f\r ]*$/u, '')
   }
-  return author.replace(AUTHOR_SEPARATOR_RE, '').toLowerCase().normalize('NFC')
+  let out = ''
+  for (const ch of author) {
+    if (GO_AUTHOR_SEPARATOR_CHAR_RE.test(ch)) continue
+    out += goRuneToLower(ch)
+  }
+  return out.normalize('NFC')
 }
 
 export function canonicalBookIdentity(name: string | null | undefined, author: string | null | undefined): string {

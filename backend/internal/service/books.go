@@ -286,6 +286,40 @@ func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in Cr
 		if existing.BookType != repository.BookTypeOnline {
 			return nil, 0, fmt.Errorf("%w: local book with same title and author already exists", repository.ErrDuplicate)
 		}
+		// Lock source before book (matching MappingService.Switch) so concurrent
+		// source deletion, mapping adds, and needs_source merges serialize cleanly.
+		src, srcErr := s.sources.GetForShare(ctx, tx, userID, in.SourceID)
+		if srcErr != nil {
+			if errors.Is(srcErr, repository.ErrNotFound) {
+				return nil, 0, fmt.Errorf("%w: source not found", repository.ErrInvalidArgument)
+			}
+			return nil, 0, srcErr
+		}
+		if !src.Enabled {
+			return nil, 0, fmt.Errorf("%w: source disabled", repository.ErrInvalidArgument)
+		}
+		if src.BookSourceType == 3 {
+			return nil, 0, fmt.Errorf("%w: local source cannot be used for online books", repository.ErrInvalidArgument)
+		}
+		if err := s.books.Lock(ctx, tx, userID, existing.ID); err != nil {
+			return nil, 0, err
+		}
+		existing, err = s.books.Get(ctx, tx, userID, existing.ID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if existing.BookType != repository.BookTypeOnline {
+			return nil, 0, fmt.Errorf("%w: local book with same title and author already exists", repository.ErrDuplicate)
+		}
+		if existing.ActiveSourceID == nil {
+			count, matched, cerr := s.mappings.CountBySource(ctx, tx, userID, existing.ID, in.SourceID, in.BookURL)
+			if cerr != nil {
+				return nil, 0, cerr
+			}
+			if count > 1 || (count == 1 && !matched) {
+				return nil, 0, fmt.Errorf("%w: target source already has a different bound book URL", repository.ErrDuplicate)
+			}
+		}
 		if existingCoverOnly && existing.CoverURL == nil {
 			return nil, 0, errAddNeedsCoverLookup
 		}

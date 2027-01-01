@@ -350,9 +350,12 @@ async function overrideUpdated(targetIndex: number) {
   } catch { if(!disposed&&saveEpoch===epoch&&sameSession(ownerSession))saveError.value='本机目录缓存不可用，请保持联网' }
 
 }
+const unsyncedDraftBeforeReselect = ref<LocalPosition>()
+let pendingReselectTarget: { sourceId: string; bookUrl?: string } | undefined
+
 async function openSwitcher() {
   if (!canSwitchSource.value) return
-  if (recovery.value || conflict.value || uncertain.value || needsLiveDirectoryVerify.value || chapterIdentityUnverified.value) {
+  if (unsyncedDraftBeforeReselect.value || recovery.value || conflict.value || uncertain.value || needsLiveDirectoryVerify.value || chapterIdentityUnverified.value) {
     saveError.value = '请先同步阅读进度或解决冲突，再切换书源'
     return
   }
@@ -362,6 +365,28 @@ async function openSwitcher() {
     return
   }
   await switcher.value?.open()
+}
+
+async function discardUnsyncedDraftAndReselect() {
+  const draft = unsyncedDraftBeforeReselect.value
+  if (!draft || !sameSession(ownerSession) || disposed) return
+  const requestedBook = bookId.value, epoch = saveEpoch
+  try {
+    await db.positions.delete(bookKey(owner, requestedBook))
+  } catch {
+    if (!disposed && epoch === saveEpoch) saveError.value = '本机草稿清理失败，请重试'
+    return
+  }
+  if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || !sameSession(ownerSession)) return
+  const target = pendingReselectTarget
+  pendingReselectTarget = undefined
+  unsyncedDraftBeforeReselect.value = undefined
+  dirty.value = false
+  saveError.value = ''
+  error.value = ''
+  await nextTick()
+  if (disposed || epoch !== saveEpoch || !sameSession(ownerSession)) return
+  await switcher.value?.open(target)
 }
 // The settings trigger remains mounted so native dialogs can restore focus
 // there after the drawer's own trigger has been removed.
@@ -1042,6 +1067,8 @@ async function boot(refresh = false) {
   book.value = undefined; toc.value = undefined; baseProgress.value = undefined; failedChapter = undefined; rulesVersion.value = ''; rulesState.value = 'confirmed'; chapterIdentityUnverified.value = false
   recovery.value = undefined; liveDirectory.value = false; bootstrapOffline.value = false
   recoveryDraft.value = undefined; recoveryTrusted.value = false; draftIdentityAmbiguous.value = false; needsLiveDirectoryVerify.value = false
+  unsyncedDraftBeforeReselect.value = undefined; pendingReselectTarget = undefined
+  let loadedLocalDraft: LocalPosition | undefined
   try {
     check()
     // Cloud settings retain their own synchronization lifecycle, without blocking a cached book.
@@ -1051,6 +1078,7 @@ async function boot(refresh = false) {
       db.positions.get(key).catch(() => { throw new Error('本机缓存不可用') }),
       db.books.get(key).catch(() => undefined),
     ])
+    loadedLocalDraft = local
     check()
     checkpointSnapshot=local; checkpointRevision=revision
     const deadline = local && cachedBook ? 2_500 : 15_000
@@ -1083,6 +1111,13 @@ async function boot(refresh = false) {
           book.value = prefetchedBook
           loading.value = false
           booting.value = false
+          if (local?.dirty) {
+            dirty.value = true
+            unsyncedDraftBeforeReselect.value = local
+            pendingReselectTarget = { sourceId: requestedReselectSource, bookUrl: requestedReselectBookUrl }
+            saveError.value = '本机存在未同步的离线阅读草稿，切换书源前请先核对或处理草稿'
+            return
+          }
           await nextTick()
           check()
           void switcher.value?.open({ sourceId: requestedReselectSource, bookUrl: requestedReselectBookUrl })
@@ -1193,7 +1228,16 @@ async function boot(refresh = false) {
     baseProgress.value = confirmedBase; dirty.value = restored.dirty; conflict.value = restored.conflict
     try { await persistLocal() } catch(e) { if (!signal.aborted) saveError.value = e instanceof NewerReadingCheckpoint ? '另一标签页已更新本机阅读记录，旧草稿未同步，请重新打开核对。' : '本机缓存不可用'; if(e instanceof NewerReadingCheckpoint) return }
     if (!signal.aborted && dirty.value && !conflict.value) void flush()
-  } catch (e) { if (!signal.aborted && sameSession(ownerSession)) { error.value = errorText(e); loading.value = false; restoring.value = false } }
+  } catch (e) {
+    if (!signal.aborted && sameSession(ownerSession)) {
+      if (loadedLocalDraft?.dirty && book.value?.book_type === 'online' && (book.value.needs_source === true || book.value.active_source_id === null)) {
+        dirty.value = true
+        unsyncedDraftBeforeReselect.value = loadedLocalDraft
+        saveError.value = '本机存在未同步的离线阅读草稿，切换书源前请先核对或处理草稿'
+      }
+      error.value = errorText(e); loading.value = false; restoring.value = false
+    }
+  }
   finally { if (!signal.aborted) booting.value = false }
 }
 const chapterSyncGrace = 600
@@ -1515,16 +1559,20 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       <div v-if="loading" class="reader-state" role="status">正在翻开这一页…</div>
       <div v-else-if="error" class="reader-state" role="alert">
         <p>{{ error }}</p>
+        <p v-if="unsyncedDraftBeforeReselect">本机未同步草稿：第 {{ unsyncedDraftBeforeReselect.index + 1 }} 章<template v-if="unsyncedDraftBeforeReselect.chapter?.title"> · {{ unsyncedDraftBeforeReselect.chapter.title }}</template>（偏移 {{ unsyncedDraftBeforeReselect.offset }}）</p>
         <div class="reader-error-actions">
           <button type="button" @click="reloadChapter">重新加载</button>
-          <button v-if="canSwitchSource" type="button" class="reader-error-switch" :disabled="saving" @click="openSwitcher">换源</button>
+          <button v-if="unsyncedDraftBeforeReselect && canSwitchSource" type="button" class="reader-error-switch" :disabled="saving" @click="discardUnsyncedDraftAndReselect">放弃本机草稿并继续选源</button>
+          <button v-else-if="canSwitchSource" type="button" class="reader-error-switch" :disabled="saving" @click="openSwitcher">换源</button>
         </div>
         <RouterLink to="/bookshelf">返回书架</RouterLink>
       </div>
       <div v-else-if="needsSourceState" class="reader-state" role="status">
-        <p>当前书籍尚无可用书源，请选择新书源后继续阅读。</p>
+        <p>{{ unsyncedDraftBeforeReselect ? '本机存在未同步的离线阅读草稿，需先处理草稿后才能切换书源。' : '当前书籍尚无可用书源，请选择新书源后继续阅读。' }}</p>
+        <p v-if="unsyncedDraftBeforeReselect">本机草稿：第 {{ unsyncedDraftBeforeReselect.index + 1 }} 章<template v-if="unsyncedDraftBeforeReselect.chapter?.title"> · {{ unsyncedDraftBeforeReselect.chapter.title }}</template>（偏移 {{ unsyncedDraftBeforeReselect.offset }}）</p>
         <div class="reader-error-actions">
-          <button type="button" class="reader-error-switch" :disabled="saving" @click="openSwitcher">选择书源</button>
+          <button v-if="unsyncedDraftBeforeReselect" type="button" class="reader-error-switch" :disabled="saving" @click="discardUnsyncedDraftAndReselect">放弃本机草稿并继续选源</button>
+          <button type="button" class="reader-error-switch" :disabled="saving || Boolean(unsyncedDraftBeforeReselect)" @click="openSwitcher">选择书源</button>
         </div>
         <RouterLink to="/bookshelf">返回书架</RouterLink>
       </div>
