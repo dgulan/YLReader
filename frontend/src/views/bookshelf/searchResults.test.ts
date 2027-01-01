@@ -82,3 +82,22 @@ it('aligns canonical keys with Go textnorm and cleans outgoing search keywords w
   expect(cleanSearchBookTitle('  Harry   Potter  ')).toBe('Harry Potter')
   expect(cleanSearchBookTitle('《前传》《后传》')).toBe('《前传》《后传》')
 })
+
+it('NEW-28 matches Go NormalizeBook and NormalizeAuthor at stream-safe boundaries', () => {
+  const acute = '\u0301', join = '\u034f'
+  const vectors = [
+    // The dot below must not reorder before the first 30 accents.
+    ['a' + acute.repeat(30) + '\u0323', 'á' + acute.repeat(29) + join + '\u0323'],
+    // U+0344 decomposes into two marks. Neither may be left before CGJ.
+    ['a' + acute.repeat(29) + '\u0344', 'á' + acute.repeat(28) + join + '\u0308\u0301'],
+    ['á' + acute.repeat(30), 'á' + acute.repeat(29) + join + acute],
+    ['각' + acute.repeat(29), '각' + acute.repeat(28) + join + acute],
+    ['\u1100' + '\u1161'.repeat(31), '가' + '\u1161'.repeat(29) + join + '\u1161'],
+    ['\u314f'.repeat(31), '\u1161'.repeat(30) + join + '\u1161'],
+    ...['\u1161', '\u1175', '\u11a8', '\u11c2', '\u09be'].map(ch => [ch.repeat(31), ch.repeat(30) + join + ch]),
+  ]
+  for (const [input, expected] of vectors) {
+    expect(canonicalBookKey(input)).toBe(expected)
+    expect(canonicalAuthorKey(input)).toBe(expected)
+  }
+})

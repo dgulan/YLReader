@@ -27,13 +27,17 @@ function goToLower(value: string): string {
   return out
 }
 
-const COMBINING_MARK_RE = /\p{M}/u
+// x/text counts decomposed ccc=0 characters that can combine backwards too.
+// Unicode 17: NFKD-stable scalars with CCC()==0 and !BoundaryBefore().
+const BACKWARD_RE = /[\u09be\u09d7\u0b3e\u0b56\u0b57\u0bbe\u0bd7\u0cc2\u0cd5\u0cd6\u0d3e\u0d57\u0dcf\u0ddf\u102e\u1161-\u1175\u11a8-\u11c2\u1b35\u{11127}\u{1133e}\u{11357}\u{113b8}\u{113bb}\u{113c2}\u{113c9}\u{114b0}\u{114ba}\u{114bd}\u{115af}\u{11930}\u{1611e}-\u{16120}\u{16129}\u{16d67}]/u
 const nonStarterCache = new Map<string, boolean>()
 
 // Exact canonical-combining-class > 0 check for an already-decomposed scalar value:
 // in NFD, starters (ccc=0) never reorder against U+0334 (ccc=1) or U+0300 (ccc=230),
 // whereas ccc=1 swaps before U+0300 and ccc>1 swaps after U+0334.
 function isNonStarter(ch: string): boolean {
+  if (BACKWARD_RE.test(ch)) return true
+  if (!/\p{M}/u.test(ch)) return false
   let cached = nonStarterCache.get(ch)
   if (cached !== undefined) return cached
   cached = ch === '\u0334'
@@ -43,28 +47,31 @@ function isNonStarter(ch: string): boolean {
   return cached
 }
 
-// Mirrors golang.org/x/text/unicode/norm's UAX #15 stream-safe 30-non-starter limit,
-// which inserts U+034F (CGJ) before the 31st consecutive non-starter before recomposition.
+// Count compatibility decompositions even for NFC, as in x/text. Insert CGJ
+// before the original scalar that would overflow, before canonical reordering
+// can move a lower-class mark across that boundary.
 function goNorm(value: string, form: 'NFKC' | 'NFC'): string {
-  if (!COMBINING_MARK_RE.test(value)) return value.normalize(form)
-  const decomposed = value.normalize(form === 'NFKC' ? 'NFKD' : 'NFD')
-  let out = ''
-  let nonStarters = 0
-  let inserted = false
-  for (const ch of decomposed) {
-    if (isNonStarter(ch)) {
-      if (nonStarters === 30) {
-        out += '\u034F'
-        nonStarters = 0
-        inserted = true
-      }
-      nonStarters++
-    } else {
-      nonStarters = 0
-    }
-    out += ch
+  // At most three trailing non-starters per scalar. For longer text, skip the
+  // scalar walk unless marks or backwards-combining characters are present.
+  if (value.length <= 10 || !/[\p{M}\u1161-\u1175\u11a8-\u11c2\u3131-\u3163\uff9e-\uffdc\u{16d67}\u{16d68}]/u.test(value)) {
+    return value.normalize(form)
   }
-  return inserted ? out.normalize('NFC') : value.normalize(form)
+  let run = 0, out = ''
+  for (const scalar of value) {
+    let trailing = 0, hasStarter = false
+    for (const ch of scalar.normalize('NFKD')) {
+      if (isNonStarter(ch)) trailing++
+      else { hasStarter = true; trailing = 0 }
+    }
+    if (hasStarter) run = 0
+    if (run + trailing > 30) {
+      out += '\u034f'
+      run = 0
+    }
+    run += trailing
+    out += scalar
+  }
+  return out.normalize(form)
 }
 
 export function normalized(value: string | null | undefined) {
