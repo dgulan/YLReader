@@ -328,4 +328,246 @@ describe('Discovery reselect -> ReaderView -> SourceSwitcher end-to-end recovery
       dry_run: true,
     })
   })
+
+  it('NEW-11-R1 refuses to delete a newer cross-tab dirty draft, displays the latest draft, and only deletes after re-confirming the newer draft', async () => {
+    prepareDOM()
+    setSession({
+      access_token: 'fixture-token',
+      user: { id: owner, username: owner, role: 'user', created_at: '' },
+    })
+
+    const draftKey = `${owner}:${bookId}`
+    const baseProgress = {
+      book_id: bookId,
+      chapter_index: 537,
+      char_offset: 0,
+      chapter_title: '第538章 动手',
+      normalized_title: 'n:538:动手',
+      chapter_ratio: 0,
+      progress_percent: 0,
+      version: 502,
+      updated_at: '2026-12-30T00:00:00Z',
+    } as Model<'Progress'>
+    await db.positions.put({
+      key: draftKey,
+      owner,
+      base: baseProgress,
+      index: 538,
+      offset: 25,
+      dirty: true,
+      writer: 'prior-tab',
+      chapter: {
+        sourceId: 'old-deleted-source',
+        url: 'https://old.fixture.invalid/539',
+        title: '第539章 旧草稿',
+        normalizedTitle: 'n:539:旧草稿',
+      },
+    })
+
+    const orphanBook = {
+      id: bookId,
+      name: '从金刚功开始肉身成圣',
+      author: '作者：不偷半日闲',
+      book_type: 'online',
+      status: 'unknown',
+      active_source_id: null,
+      active_book_url: null,
+      needs_source: true,
+      total_chapters: 650,
+      version: 3,
+    } as Model<'Book'>
+
+    vi.spyOn(api, 'replaceRules').mockResolvedValue([])
+    vi.spyOn(api, 'book').mockResolvedValue(orphanBook)
+    vi.spyOn(api, 'mappings').mockResolvedValue([{
+      id: 'm-sudugu',
+      book_id: bookId,
+      source_id: sourceSudugu,
+      source_name: '速读谷',
+      source_host: 'www.sudugu520.com',
+      book_url: bookUrl,
+      sync_status: 'pending',
+    } as Model<'BookSourceMapping'>])
+    vi.spyOn(api, 'progress').mockResolvedValue(baseProgress)
+    vi.spyOn(api, 'chapters').mockResolvedValue({
+      book_id: bookId,
+      source_id: sourceSudugu,
+      total: 1,
+      items: [],
+    } as Model<'ChapterList'>)
+    const switchSpy = vi.spyOn(api, 'switchSource').mockResolvedValue({
+      book_id: bookId,
+      source_id: sourceSudugu,
+      chapter_index: 0,
+      confidence: 1,
+      strategy: 'exact',
+      dry_run: true,
+    } as Model<'SwitchSourceResult'>)
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/bookshelf', component: { render: () => h('div') } },
+        { path: '/reader/:bookId', component: ReaderView },
+      ],
+    })
+    await router.push({
+      path: `/reader/${bookId}`,
+      query: { switch_source: sourceSudugu },
+      state: { reselectBookUrl: bookUrl },
+    })
+
+    host = document.createElement('div')
+    document.body.append(host)
+    app = createApp({ render: () => h(RouterView) }).use(createPinia()).use(router)
+    app.mount(host)
+
+    await vi.waitFor(() => expect(host?.textContent).toContain('偏移 25'))
+
+    // Simulate another tab writing a newer dirty draft before Tab A clicks discard.
+    await db.positions.put({
+      key: draftKey,
+      owner,
+      base: baseProgress,
+      index: 538,
+      offset: 99,
+      dirty: true,
+      writer: 'newer-tab',
+      chapter: {
+        sourceId: 'old-deleted-source',
+        url: 'https://old.fixture.invalid/539',
+        title: '第539章 新草稿',
+        normalizedTitle: 'n:539:新草稿',
+      },
+    })
+
+    const discardBtn = () => [...host!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('放弃本机草稿并继续选源'))!
+    discardBtn().click()
+
+    // Newer draft MUST remain intact in IndexedDB, UI refreshes to show offset 99, switcher stays closed.
+    await vi.waitFor(() => expect(host?.textContent).toContain('另一标签页已更新本机离线草稿'))
+    expect(host.textContent).toContain('偏移 99')
+    expect(host.querySelector('dialog.switch-dialog')?.hasAttribute('open')).toBe(false)
+    expect(switchSpy).not.toHaveBeenCalled()
+    const preserved = await db.positions.get(draftKey)
+    expect(preserved?.writer).toBe('newer-tab')
+    expect(preserved?.offset).toBe(99)
+    expect(preserved?.dirty).toBe(true)
+
+    // After reviewing the updated offset 99 draft, confirming a second time deletes exact match and opens preview.
+    discardBtn().click()
+    await vi.waitFor(() => expect(host?.textContent).toContain('确认切换并清除单章覆盖'))
+    expect(await db.positions.get(draftKey)).toBeUndefined()
+    expect(switchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('NEW-11-R1 preserves an already-synced non-dirty cross-tab position record without deleting it', async () => {
+    prepareDOM()
+    setSession({
+      access_token: 'fixture-token',
+      user: { id: owner, username: owner, role: 'user', created_at: '' },
+    })
+
+    const draftKey = `${owner}:${bookId}`
+    const baseProgress = {
+      book_id: bookId,
+      chapter_index: 537,
+      char_offset: 0,
+      chapter_title: '第538章 动手',
+      normalized_title: 'n:538:动手',
+      chapter_ratio: 0,
+      progress_percent: 0,
+      version: 502,
+      updated_at: '2026-12-30T00:00:00Z',
+    } as Model<'Progress'>
+    await db.positions.put({
+      key: draftKey,
+      owner,
+      base: baseProgress,
+      index: 538,
+      offset: 25,
+      dirty: true,
+      writer: 'prior-tab',
+    })
+
+    const orphanBook = {
+      id: bookId,
+      name: '从金刚功开始肉身成圣',
+      author: '作者：不偷半日闲',
+      book_type: 'online',
+      status: 'unknown',
+      active_source_id: null,
+      active_book_url: null,
+      needs_source: true,
+      total_chapters: 650,
+      version: 3,
+    } as Model<'Book'>
+
+    vi.spyOn(api, 'replaceRules').mockResolvedValue([])
+    vi.spyOn(api, 'book').mockResolvedValue(orphanBook)
+    vi.spyOn(api, 'mappings').mockResolvedValue([{
+      id: 'm-sudugu',
+      book_id: bookId,
+      source_id: sourceSudugu,
+      source_name: '速读谷',
+      source_host: 'www.sudugu520.com',
+      book_url: bookUrl,
+      sync_status: 'pending',
+    } as Model<'BookSourceMapping'>])
+    vi.spyOn(api, 'progress').mockResolvedValue({ ...baseProgress, version: 503 } as Model<'Progress'>)
+    vi.spyOn(api, 'chapters').mockResolvedValue({
+      book_id: bookId,
+      source_id: sourceSudugu,
+      total: 1,
+      items: [],
+    } as Model<'ChapterList'>)
+    vi.spyOn(api, 'switchSource').mockResolvedValue({
+      book_id: bookId,
+      source_id: sourceSudugu,
+      chapter_index: 0,
+      confidence: 1,
+      strategy: 'exact',
+      dry_run: true,
+    } as Model<'SwitchSourceResult'>)
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/bookshelf', component: { render: () => h('div') } },
+        { path: '/reader/:bookId', component: ReaderView },
+      ],
+    })
+    await router.push({
+      path: `/reader/${bookId}`,
+      query: { switch_source: sourceSudugu },
+      state: { reselectBookUrl: bookUrl },
+    })
+
+    host = document.createElement('div')
+    document.body.append(host)
+    app = createApp({ render: () => h(RouterView) }).use(createPinia()).use(router)
+    app.mount(host)
+
+    await vi.waitFor(() => expect(host?.textContent).toContain('偏移 25'))
+
+    // Another tab synced the position cleanly (dirty: false).
+    await db.positions.put({
+      key: draftKey,
+      owner,
+      base: { ...baseProgress, version: 503 },
+      index: 538,
+      offset: 40,
+      dirty: false,
+      writer: 'synced-tab',
+    })
+
+    const discardBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('放弃本机草稿并继续选源'))!
+    discardBtn.click()
+
+    await vi.waitFor(() => expect(host?.textContent).toContain('确认切换并清除单章覆盖'))
+    const keptClean = await db.positions.get(draftKey)
+    expect(keptClean?.dirty).toBe(false)
+    expect(keptClean?.writer).toBe('synced-tab')
+    expect(keptClean?.offset).toBe(40)
+  })
 })

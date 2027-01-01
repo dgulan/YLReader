@@ -298,6 +298,13 @@ function samePosition(a?: LocalPosition, b?: LocalPosition) {
   return a.writer === b.writer && a.owner === b.owner && a.base.version === b.base.version &&
     a.index === b.index && a.offset === b.offset && a.dirty === b.dirty
 }
+function sameDraftChapter(a?: DraftChapterIdentity, b?: DraftChapterIdentity) {
+  if (!a || !b) return a === b
+  return a.sourceId === b.sourceId && a.url === b.url && a.title === b.title && a.normalizedTitle === b.normalizedTitle
+}
+function sameUnsyncedDraft(a?: LocalPosition, b?: LocalPosition) {
+  return samePosition(a, b) && sameDraftChapter(a?.chapter, b?.chapter)
+}
 const switcher = ref<InstanceType<typeof SourceSwitcher>>()
 const bookmarks = ref<InstanceType<typeof BookmarksPanel>>()
 const overrideDialog = ref<InstanceType<typeof ChapterOverrideDialog>>()
@@ -351,6 +358,7 @@ async function overrideUpdated(targetIndex: number) {
 
 }
 const unsyncedDraftBeforeReselect = ref<LocalPosition>()
+const discardingDraft = ref(false)
 let pendingReselectTarget: { sourceId: string; bookUrl?: string } | undefined
 
 async function openSwitcher() {
@@ -369,15 +377,41 @@ async function openSwitcher() {
 
 async function discardUnsyncedDraftAndReselect() {
   const draft = unsyncedDraftBeforeReselect.value
-  if (!draft || !sameSession(ownerSession) || disposed) return
+  if (!draft || discardingDraft.value || !sameSession(ownerSession) || disposed) return
   const requestedBook = bookId.value, epoch = saveEpoch
+  const key = bookKey(owner, requestedBook)
+  const isCurrent = () => !disposed && epoch === saveEpoch && requestedBook === bookId.value && sameSession(ownerSession)
+  discardingDraft.value = true
+  let outcome:
+    | { status: 'aborted' }
+    | { status: 'deleted' }
+    | { status: 'cleared'; latest?: LocalPosition }
+    | { status: 'changed'; latest: LocalPosition }
   try {
-    await db.positions.delete(bookKey(owner, requestedBook))
+    outcome = await db.transaction('rw', db.positions, async () => {
+      const stored = await db.positions.get(key)
+      if (!isCurrent()) return { status: 'aborted' as const }
+      if (!stored) return { status: 'cleared' as const, latest: undefined }
+      if (!stored.dirty) return { status: 'cleared' as const, latest: stored }
+      if (!sameUnsyncedDraft(stored, draft)) return { status: 'changed' as const, latest: stored }
+      await db.positions.delete(key)
+      return { status: 'deleted' as const }
+    })
   } catch {
-    if (!disposed && epoch === saveEpoch) saveError.value = '本机草稿清理失败，请重试'
+    if (isCurrent()) saveError.value = '本机草稿清理失败，请重试'
+    return
+  } finally {
+    if (isCurrent()) discardingDraft.value = false
+  }
+  if (!isCurrent() || outcome.status === 'aborted') return
+  if (outcome.status === 'changed') {
+    checkpointSnapshot = outcome.latest
+    unsyncedDraftBeforeReselect.value = outcome.latest
+    dirty.value = true
+    saveError.value = '另一标签页已更新本机离线草稿，未删除新草稿；请核对最新草稿后再确认'
     return
   }
-  if (disposed || epoch !== saveEpoch || requestedBook !== bookId.value || !sameSession(ownerSession)) return
+  checkpointSnapshot = outcome.status === 'cleared' ? outcome.latest : undefined
   const target = pendingReselectTarget
   pendingReselectTarget = undefined
   unsyncedDraftBeforeReselect.value = undefined
@@ -385,7 +419,7 @@ async function discardUnsyncedDraftAndReselect() {
   saveError.value = ''
   error.value = ''
   await nextTick()
-  if (disposed || epoch !== saveEpoch || !sameSession(ownerSession)) return
+  if (!isCurrent()) return
   await switcher.value?.open(target)
 }
 // The settings trigger remains mounted so native dialogs can restore focus
@@ -1067,7 +1101,7 @@ async function boot(refresh = false) {
   book.value = undefined; toc.value = undefined; baseProgress.value = undefined; failedChapter = undefined; rulesVersion.value = ''; rulesState.value = 'confirmed'; chapterIdentityUnverified.value = false
   recovery.value = undefined; liveDirectory.value = false; bootstrapOffline.value = false
   recoveryDraft.value = undefined; recoveryTrusted.value = false; draftIdentityAmbiguous.value = false; needsLiveDirectoryVerify.value = false
-  unsyncedDraftBeforeReselect.value = undefined; pendingReselectTarget = undefined
+  unsyncedDraftBeforeReselect.value = undefined; discardingDraft.value = false; pendingReselectTarget = undefined
   let loadedLocalDraft: LocalPosition | undefined
   try {
     check()
@@ -1562,7 +1596,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
         <p v-if="unsyncedDraftBeforeReselect">本机未同步草稿：第 {{ unsyncedDraftBeforeReselect.index + 1 }} 章<template v-if="unsyncedDraftBeforeReselect.chapter?.title"> · {{ unsyncedDraftBeforeReselect.chapter.title }}</template>（偏移 {{ unsyncedDraftBeforeReselect.offset }}）</p>
         <div class="reader-error-actions">
           <button type="button" @click="reloadChapter">重新加载</button>
-          <button v-if="unsyncedDraftBeforeReselect && canSwitchSource" type="button" class="reader-error-switch" :disabled="saving" @click="discardUnsyncedDraftAndReselect">放弃本机草稿并继续选源</button>
+          <button v-if="unsyncedDraftBeforeReselect && canSwitchSource" type="button" class="reader-error-switch" :disabled="saving || discardingDraft" @click="discardUnsyncedDraftAndReselect">放弃本机草稿并继续选源</button>
           <button v-else-if="canSwitchSource" type="button" class="reader-error-switch" :disabled="saving" @click="openSwitcher">换源</button>
         </div>
         <RouterLink to="/bookshelf">返回书架</RouterLink>
@@ -1571,7 +1605,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
         <p>{{ unsyncedDraftBeforeReselect ? '本机存在未同步的离线阅读草稿，需先处理草稿后才能切换书源。' : '当前书籍尚无可用书源，请选择新书源后继续阅读。' }}</p>
         <p v-if="unsyncedDraftBeforeReselect">本机草稿：第 {{ unsyncedDraftBeforeReselect.index + 1 }} 章<template v-if="unsyncedDraftBeforeReselect.chapter?.title"> · {{ unsyncedDraftBeforeReselect.chapter.title }}</template>（偏移 {{ unsyncedDraftBeforeReselect.offset }}）</p>
         <div class="reader-error-actions">
-          <button v-if="unsyncedDraftBeforeReselect" type="button" class="reader-error-switch" :disabled="saving" @click="discardUnsyncedDraftAndReselect">放弃本机草稿并继续选源</button>
+          <button v-if="unsyncedDraftBeforeReselect" type="button" class="reader-error-switch" :disabled="saving || discardingDraft" @click="discardUnsyncedDraftAndReselect">放弃本机草稿并继续选源</button>
           <button type="button" class="reader-error-switch" :disabled="saving || Boolean(unsyncedDraftBeforeReselect)" @click="openSwitcher">选择书源</button>
         </div>
         <RouterLink to="/bookshelf">返回书架</RouterLink>
