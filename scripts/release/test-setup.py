@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import hashlib
+import re
 import shutil
 from types import SimpleNamespace
 import ipaddress
@@ -1130,6 +1131,30 @@ class PayloadLockTest(unittest.TestCase):
                 self.assertEqual(git_row.split()[0], "100" + mode[1:])
                 # Git records only the executable bit; packaging restores exact 0644/0755.
                 self.assertEqual(bool(source.stat().st_mode & 0o111), mode == "0755")
+
+    def test_image_identities_canonical_digests(self):
+        repo = ROOT.parents[3]
+        identities = json.loads((repo / "release/v2/install/locks/image-identities.json").read_text(encoding="utf-8"))
+        sha_re = re.compile(r"sha256:[0-9a-f]{64}")
+        self.assertRegex(identities["app_remote_digest"], r"^sha256:[0-9a-f]{64}$")
+        for key in ("product_source_commit", "product_source_tree", "public_engineering_commit", "public_engineering_tree"):
+            self.assertRegex(identities[key], r"^[0-9a-f]{40}$", msg=key)
+        self.assertEqual(set(identities["images"]), {"pg", "valkey", "app", "worker"})
+        for role, entry in identities["images"].items():
+            with self.subTest(role=role):
+                ref_repo, sep, ref_digest = entry["ref"].partition("@")
+                self.assertEqual(sep, "@")
+                self.assertTrue(ref_repo)
+                self.assertIsNotNone(sha_re.fullmatch(ref_digest), msg=f"{role}.ref")
+                for field in ("platform_manifest", "config_digest", "archive_sha256", "registry_tag_digest", "local_platform_manifest"):
+                    if field in entry:
+                        self.assertIsNotNone(sha_re.fullmatch(entry[field]), msg=f"{role}.{field}")
+                diff_ids = entry["diff_ids"]
+                self.assertIsInstance(diff_ids, list)
+                self.assertGreater(len(diff_ids), 0)
+                for idx, digest in enumerate(diff_ids):
+                    self.assertIsNotNone(sha_re.fullmatch(digest), msg=f"{role}.diff_ids[{idx}]")
+                self.assertEqual(len(set(diff_ids)), len(diff_ids), msg=f"{role}.diff_ids duplicate")
 
     def test_aud08_synology_init_script_ipv4_and_port_validation(self):
         repo = ROOT.parents[3]
