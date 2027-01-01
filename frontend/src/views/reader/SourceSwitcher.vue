@@ -648,6 +648,31 @@ defineExpose({ open })
 <style scoped>
 .switch-dialog { width: min(620px, calc(100% - 24px)); max-height: 90dvh; overflow: auto; background: var(--reader-bg); color: var(--reader-ink); border: 1px solid #8885; border-radius: 16px; padding: clamp(12px, 4vw, 22px); }
 .switch-dialog::backdrop { background: #10282077; }
+@media (prefers-reduced-motion: no-preference) {
+  .switch-dialog {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+    transition: opacity 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), transform 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), overlay 180ms allow-discrete, display 180ms allow-discrete;
+  }
+  .switch-dialog[open] { opacity: 1; transform: none; }
+  .switch-dialog::backdrop {
+    opacity: 0;
+    transition: opacity 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), overlay 180ms allow-discrete, display 180ms allow-discrete;
+  }
+  .switch-dialog[open]::backdrop { opacity: 1; }
+  @starting-style {
+    .switch-dialog[open] { opacity: 0; transform: scale(0.96) translateY(6px); }
+    .switch-dialog[open]::backdrop { opacity: 0; }
+  }
+  button {
+    transition: transform var(--dur-press, 120ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), background-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), border-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1));
+  }
+  button:active:not(:disabled) { transform: scale(0.97); }
+  .source-list :deep(button[data-row]) {
+    transition: transform var(--dur-press, 120ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), background-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), border-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1));
+  }
+  .source-list :deep(button[data-row]:active:not(:disabled)) { transform: scale(0.985); }
+}
 header, .switch-summary { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; }
 .header-actions, .switch-sorts { display: flex; flex-wrap: wrap; gap: 6px; }
 h2 { margin: 0; font-size: 18px; }

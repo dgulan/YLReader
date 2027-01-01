@@ -234,7 +234,7 @@ defineExpose({ open })
   background: var(--reader-bg);
   color: var(--reader-ink);
   border: 1px solid #8885;
-  border-radius: 10px;
+  border-radius: 16px;
   padding: 20px;
 }
 .override-dialog::backdrop { background: #10282077; }
@@ -246,7 +246,7 @@ h2 { font-size: 18px; margin: 0; }
 label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
 input, select, button {
   border: 1px solid #8885;
-  border-radius: 5px;
+  border-radius: 8px;
   padding: 9px 12px;
   background: transparent;
   color: inherit;
@@ -268,5 +268,31 @@ button:disabled { opacity: .4; cursor: default; }
   padding: 10px;
   border-radius: 6px;
   background: #8881;
+}
+@media (max-width: 650px), (pointer: coarse) {
+  .override-dialog { padding: 14px; }
+  button { min-height: 44px; }
+  input, select { min-height: 44px; font-size: 16px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .override-dialog {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+    transition: opacity 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), transform 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), overlay 180ms allow-discrete, display 180ms allow-discrete;
+  }
+  .override-dialog[open] { opacity: 1; transform: none; }
+  .override-dialog::backdrop {
+    opacity: 0;
+    transition: opacity 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), overlay 180ms allow-discrete, display 180ms allow-discrete;
+  }
+  .override-dialog[open]::backdrop { opacity: 1; }
+  @starting-style {
+    .override-dialog[open] { opacity: 0; transform: scale(0.96) translateY(6px); }
+    .override-dialog[open]::backdrop { opacity: 0; }
+  }
+  button {
+    transition: transform var(--dur-press, 120ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), background-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), border-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1));
+  }
+  button:active:not(:disabled) { transform: scale(0.97); }
 }
 </style>

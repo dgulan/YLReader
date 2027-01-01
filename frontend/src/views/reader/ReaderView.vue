@@ -1701,7 +1701,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       </div></div>
     </section>
     <footer ref="readerFooter" v-show="!immersive || atChapterBottom" class="reader-footer">
-      <div v-if="chapterProgressVisible" class="reader-chapter-track" role="progressbar" aria-label="本章阅读进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="scrollPercent"><span :style="{ width: scrollPercent + '%' }" /></div>
+      <div v-if="chapterProgressVisible" class="reader-chapter-track" role="progressbar" aria-label="本章阅读进度" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="scrollPercent"><span :style="{ transform: 'scaleX(' + (scrollPercent / 100) + ')' }" /></div>
       <div class="reader-nav">
         <button class="reader-nav-button" :disabled="booting || loading || restoring || Boolean(conflict) || !content || content.prev_chapter_index == null" @click="changeChapter(content!.prev_chapter_index!)">
           <svg class="reader-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 6l-6 6 6 6" /></svg><span>上一章</span>
@@ -1979,11 +1979,30 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 }
 .reader-chapter-track > span {
   display: block;
+  width: 100%;
   height: 100%;
+  transform-origin: left center;
   background: var(--reader-muted);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .reader-chapter-track > span { transition: width .15s linear; }
+  .reader-chapter-track > span { transition: transform var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)); }
+  .reader button {
+    transition: transform var(--dur-press, 120ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), background-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), border-color var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1));
+  }
+  .reader button:active:not(:disabled) { transform: scale(0.97); }
+  .reader-header, .reader-footer {
+    transition: transform var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), opacity var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), display var(--dur-ui, 160ms) allow-discrete;
+  }
+  .reader-header[style*="display: none"] { transform: translateY(-100%); opacity: 0; }
+  .reader-footer[style*="display: none"] { transform: translateY(100%); opacity: 0; }
+  .reader-settings {
+    transition: transform var(--dur-sheet, 220ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), opacity var(--dur-ui, 160ms) var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1));
+  }
+  @starting-style {
+    .reader-header { transform: translateY(-100%); opacity: 0; }
+    .reader-footer { transform: translateY(100%); opacity: 0; }
+    .reader-settings { transform: translateY(16px); opacity: 0; }
+  }
 }
 .reader-nav {
   display: flex;
@@ -2159,6 +2178,23 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 }
 .toc-dialog::backdrop {
   background: #10282077;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .toc-dialog {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+    transition: opacity 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), transform 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), overlay 180ms allow-discrete, display 180ms allow-discrete;
+  }
+  .toc-dialog[open] { opacity: 1; transform: none; }
+  .toc-dialog::backdrop {
+    opacity: 0;
+    transition: opacity 180ms var(--ease-out-ui, cubic-bezier(0.23, 1, 0.32, 1)), overlay 180ms allow-discrete, display 180ms allow-discrete;
+  }
+  .toc-dialog[open]::backdrop { opacity: 1; }
+  @starting-style {
+    .toc-dialog[open] { opacity: 0; transform: scale(0.96) translateY(6px); }
+    .toc-dialog[open]::backdrop { opacity: 0; }
+  }
 }
 .toc-heading {
   display: flex;
