@@ -140,8 +140,8 @@ HEADER_KEY="$("$OPENSSL_BIN" rand -base64 32)"
 SEED_PASS="$(gen_seed_password)"
 
 cat >"$TARGET_DIR/.env" <<EOF
-YLREADER_APP_IMAGE=ghcr.io/dgulan/ylreader:v2.0.8
-YLREADER_WORKER_IMAGE=ghcr.io/dgulan/ylreader-worker:v2.0.8
+YLREADER_APP_IMAGE=ghcr.io/dgulan/ylreader:v2.0.9
+YLREADER_WORKER_IMAGE=ghcr.io/dgulan/ylreader-worker:v2.0.9
 YLREADER_PG_IMAGE=docker.io/library/postgres:16.16
 YLREADER_VALKEY_IMAGE=docker.io/valkey/valkey:8.1.13
 YLREADER_V2_LAN_BIND_IP=${LAN_IP}
