@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"yreader/backend/internal/api"
+	"yreader/backend/internal/engine/fetcher"
+	"yreader/backend/internal/engine/sandbox"
 )
 
 func TestNEW10NeedsSourceRejectsSameSourceDifferentURL(t *testing.T) {
@@ -326,4 +328,91 @@ func TestNEW17ConcurrentRenameDoesNotAttachMappingToRenamedBook(t *testing.T) {
 	if got := dbInt(t, pool, `SELECT count(*) FROM book_source_mappings WHERE book_id=$1 AND source_id=$2`, original.Id, srcB); got != 0 {
 		t.Fatalf("renamed book wrongly received srcB mapping count=%d", got)
 	}
+}
+
+// Cover lookup releases both locks. Recovery must survive the gap even though
+// the second transaction only ever sees an active book.
+func TestNEW24RecoverySurvivesCoverLookup(t *testing.T) {
+	const url1 = "https://new24-b.fixture.invalid/book/1"
+	const url2 = "https://new24-b.fixture.invalid/book/2"
+	const urlC = "https://new24-c.fixture.invalid/book/1"
+	started, resume := make(chan struct{}, 1), make(chan struct{})
+	ft := mockFetcher{fn: func(ctx context.Context, target string, _ http.Header) (*fetcher.Response, error) {
+		if target == url2 {
+			started <- struct{}{}
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return &fetcher.Response{StatusCode: 200, FinalURL: target, Body: []byte("<p>No cover</p>")}, nil
+	}}
+	ts, pool := newTestServerOpt(t, ft, func(d *api.Deps) {
+		d.Books.WithFetcher(ft, sandbox.New(sandbox.Config{}, nil))
+	})
+	base := ts.URL + "/api/v1"
+	uid, user, password := seedUser(t, pool)
+	token := login(t, base, user, password)
+	a := seedSource(t, pool, uid, "https://new24-a.fixture.invalid", "{}")
+	b := seedSource(t, pool, uid, "https://new24-b.fixture.invalid", "{}")
+	c := seedSource(t, pool, uid, "https://new24-c.fixture.invalid", "{}")
+	payload := func(src uuid.UUID, url string) []byte {
+		return mustJSON(t, map[string]any{"name": "封面补全期间换源", "author": "甲", "source_id": src, "book_url": url})
+	}
+	code, raw := doJSON(t, http.MethodPost, base+"/books", token, payload(a, "https://new24-a.fixture.invalid/book"))
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, raw)
+	}
+	id := decodeWave14[api.Book](t, raw).Id
+	path := base + "/books/" + id.String()
+	if st, body := doJSON(t, http.MethodDelete, base+"/sources/"+a.String(), token, nil); st != http.StatusNoContent {
+		t.Fatalf("detach: %d %s", st, body)
+	}
+
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	delayed := make(chan int, 1)
+	request := payload(b, url2)
+	go func() {
+		st, _ := doJSON(t, http.MethodPost, base+"/books", token, request)
+		delayed <- st
+	}()
+	select {
+	case <-started:
+	case st := <-delayed:
+		t.Fatalf("unexpected early add: %d", st)
+	case <-time.After(5 * time.Second):
+		t.Fatal("cover fetch did not start")
+	}
+	post := func(endpoint string, src uuid.UUID, url string, want int) {
+		t.Helper()
+		body := mustJSON(t, map[string]any{"source_id": src, "book_url": url})
+		if st, raw := doJSON(t, http.MethodPost, path+endpoint, token, body); st != want {
+			t.Fatalf("%s: %d %s", endpoint, st, raw)
+		}
+	}
+	for _, pair := range []struct {
+		src uuid.UUID
+		url string
+	}{{b, url1}, {c, urlC}} {
+		post("/mappings", pair.src, pair.url, http.StatusCreated)
+		execWave14(t, pool, `INSERT INTO chapters(book_id,source_id,sort_order,chapter_index,title,normalized_title,url,url_hash) VALUES($1,$2,0,0,'第一章','n:1:第一章',$3,md5($3))`, id, pair.src, pair.url+"/1")
+		execWave14(t, pool, `UPDATE book_source_mappings SET last_synced_at=now(),total_chapters=1 WHERE book_id=$1 AND source_id=$2`, id, pair.src)
+	}
+	post("/switch-source", b, url1, http.StatusOK)
+	release()
+	select {
+	case st := <-delayed:
+		if st != http.StatusConflict {
+			t.Errorf("late add: %d, want 409", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("late add did not return")
+	}
+	if got := dbInt(t, pool, `SELECT count(*) FROM book_source_mappings WHERE book_id=$1 AND source_id=$2`, id, b); got != 1 {
+		t.Errorf("B has %d mappings, want 1", got)
+	}
+	post("/switch-source", c, urlC, http.StatusOK)
+	post("/switch-source", b, url1, http.StatusOK)
 }
