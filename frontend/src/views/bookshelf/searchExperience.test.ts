@@ -93,7 +93,7 @@ it('adds selected book, shows exactly one result button and an external quick-re
   variant.selectedIndex=1;variant.dispatchEvent(new Event('change',{bubbles:true}));await nextTick()
   row.querySelector('button')!.click()
   await vi.waitFor(()=>expect(find('.added-read')?.textContent).toBe('立即阅读'))
-  expect(add).toHaveBeenCalledExactlyOnceWith(b.items[0])
+  expect(add).toHaveBeenCalledExactlyOnceWith(b.items[0], expect.any(AbortSignal))
   expect(row.querySelectorAll('button')).toHaveLength(1);expect(row.querySelector('button')?.textContent).toBe('已放入书架')
   expect(find('.added-read').closest('.search-result')).toBeNull()
   find<HTMLButtonElement>('.added-read').click();await vi.waitFor(()=>expect(router.currentRoute.value.path).toBe('/reader/fixture-added'))
@@ -106,7 +106,7 @@ it('clears quick read on notice close, clear search and owner change, ignores la
   find<HTMLButtonElement>('.fixture-close-notice').click();await nextTick();expect(host.querySelector('.added-read')).toBeNull()
   const clear=()=>[...host.querySelectorAll<HTMLButtonElement>('.discovery-search-row button')].find(x=>x.textContent==='清空')!.click()
   clear();await nextTick();expect(names()).toEqual([]);submit('关键词');await vi.waitFor(()=>expect(names()).toHaveLength(3))
-  find<HTMLButtonElement>('.search-result button').click();expect(add).toHaveBeenCalledTimes(2)
+  find<HTMLButtonElement>('.search-result button').click();await nextTick();expect(add).toHaveBeenCalledTimes(2)
   clear();held.resolve(shelfBook);await nextTick();await nextTick();expect(host.querySelector('.added-read')).toBeNull()
   owner('beta');await nextTick();expect(names()).toEqual([]);submit('关键词');await vi.waitFor(()=>expect(names()).toHaveLength(3));find<HTMLButtonElement>('.search-result button').click()
   await vi.waitFor(()=>expect(find('.added-read')).not.toBeNull());owner('gamma');await nextTick();expect(host.querySelector('.added-read')).toBeNull()
@@ -604,7 +604,8 @@ it('NEW-19 protects addBook unknown ACK with mutationFence and reconciles via au
   } as Model<'Book'>
   vi.spyOn(api, 'books')
     .mockResolvedValueOnce({ items: [], total: 25, page: 1, page_size: 20 })
-    .mockResolvedValueOnce({ items: [], total: 25, page: 1, page_size: 20 })
+    .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20 })
+    .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20 })
     .mockResolvedValueOnce({ items: [hiddenOrphan], total: 1, page: 1, page_size: 20 })
   vi.spyOn(api, 'mappings').mockResolvedValueOnce([{
     id: 'm-sudugu',
@@ -642,7 +643,8 @@ it('NEW-19 protects addBook unknown ACK with mutationFence and reconciles via au
 
   // 2nd click: authoritative books lookup still misses -> refuses blind POST retry.
   find<HTMLButtonElement>('.search-result button').click()
-  await vi.waitFor(() => expect(api.books).toHaveBeenCalledTimes(2))
+  await vi.waitFor(() => expect(find('.add-recovery button')).not.toBeNull())
+  expect(api.books).toHaveBeenCalledTimes(3)
   expect(addBookSpy).toHaveBeenCalledTimes(1)
   expect(router.currentRoute.value.path).toBe('/')
 
@@ -696,4 +698,142 @@ it('NEW-20 shares in-memory mutationFence across components when sessionStorage 
   const switcherFence = createMutationFence()
   const intent = switcherFence.get(switcherFence.key('alpha', 'book-orphan', 'source'))
   expect(intent).toMatchObject({ kind: 'mapping', source: 'src-sudugu', url: 'https://www.sudugu520.com/426/' })
+})
+
+const clickAdd = () => find<HTMLButtonElement>('.discovery-add').click()
+const unlockButton = () => find<HTMLButtonElement>('.add-recovery button')
+const target = b.items[0]!
+const activeElsewhere = { ...shelfBook, active_source_id: 'a', active_book_url: a.items[1]!.book_url }
+const targetMapping = { source_id: target.source_id, book_url: target.book_url } as Model<'BookSourceMapping'>
+
+async function startUnknownAdd() {
+  vi.spyOn(api, 'search').mockResolvedValue(response([group('b', ['关键词'])]))
+  const add = vi.spyOn(api, 'addBook').mockRejectedValueOnce(new ApiError(503, 'service_unavailable', null))
+    .mockResolvedValue(shelfBook)
+  await mount()
+  submit('关键词')
+  await vi.waitFor(() => expect(names()).toEqual(['关键词']))
+  clickAdd()
+  await vi.waitFor(() => expect(host.textContent).toContain('尚未确认'))
+  expect(unlockButton()).toBeNull()
+  return add
+}
+
+it('NEW-25 checks a namesake on a different active source before acknowledging a backup mapping', async () => {
+  const add = await startUnknownAdd()
+  vi.mocked(api.books).mockResolvedValue({ items: [activeElsewhere], total: 1, page: 1, page_size: 20 })
+  const mappings = vi.spyOn(api, 'mappings')
+    .mockResolvedValueOnce([{ ...targetMapping, book_url: target.book_url + '/other' }])
+    .mockResolvedValueOnce([{ ...targetMapping, book_url: ' ' + target.book_url + ' ' }])
+  clickAdd()
+  await vi.waitFor(() => expect(unlockButton()).not.toBeNull())
+  expect(mappings).toHaveBeenCalledWith(shelfBook.id, expect.any(AbortSignal))
+  expect(find('.added-read')).toBeNull()
+  expect(host.textContent).not.toContain('已加入书架')
+  clickAdd()
+  await vi.waitFor(() => expect(find('.added-read')).not.toBeNull())
+  expect(mappings).toHaveBeenCalledTimes(2)
+  expect(add).toHaveBeenCalledTimes(1)
+})
+
+it.each(['关键词', ''])('NEW-26 verifies page two with query "%s" and skips mapping lookup for an exact active address', async query => {
+  const add = await startUnknownAdd()
+  const mappings = vi.spyOn(api, 'mappings')
+  const exact = { ...shelfBook, name: query || '《关 键词》', active_source_id: 'b', active_book_url: target.book_url + ' ' }
+  vi.mocked(api.books).mockImplementation(async (page, q) => q === query
+    ? { items: page === 2 ? [exact] : [{ ...shelfBook, name: '关键词续集' }], page: page!, page_size: 20, total: 21 }
+    : { items: [], total: 0, page: 1, page_size: 20 })
+  clickAdd()
+  await vi.waitFor(() => expect(find('.added-read')).not.toBeNull())
+  expect(api.books).toHaveBeenCalledWith(2, query, expect.any(AbortSignal))
+  expect(mappings).not.toHaveBeenCalled()
+  expect(add).toHaveBeenCalledTimes(1)
+})
+
+it('NEW-26 bounds both scans, warns on a partial search and waits for a new click after manual unlock', async () => {
+  const add = await startUnknownAdd()
+  vi.mocked(api.books).mockClear().mockResolvedValue({ items: [], total: 10000, page_size: 20, page: 1 })
+  clickAdd()
+  await vi.waitFor(() => expect(unlockButton()).not.toBeNull())
+  expect(host.textContent).toContain('仅核对了部分书架')
+  expect(api.books).toHaveBeenCalledTimes(10)
+  unlockButton().click()
+  await nextTick()
+  expect(add).toHaveBeenCalledTimes(1)
+  expect(unlockButton()).toBeNull()
+  clickAdd()
+  await vi.waitFor(() => expect(add).toHaveBeenCalledTimes(2))
+})
+
+it.each(['mapping', 'switch'] as const)('NEW-26 checks an uncertain %s on a needs_source book before explicit unlock', async kind => {
+  const book = { ...shelfBook, active_source_id: null, needs_source: true }
+  vi.mocked(api.books).mockResolvedValue({ items: [book], total: 1, page: 1, page_size: 20 })
+  vi.spyOn(api, 'search').mockResolvedValue(response([group('b', ['关键词'])]))
+  vi.spyOn(api, 'book').mockResolvedValue(book)
+  vi.spyOn(api, 'mappings').mockResolvedValue([])
+  const addMapping = vi.spyOn(api, 'addMapping').mockResolvedValue(targetMapping)
+  const fence = createMutationFence()
+  const key = fence.key('alpha', book.id, 'source')
+  const intent = { kind, source: 'b', url: target.book_url }
+  fence.begin(key, intent)
+  await mount()
+  submit('关键词')
+  await vi.waitFor(() => expect(names()).toEqual(['关键词']))
+  clickAdd()
+  await vi.waitFor(() => expect(unlockButton()).not.toBeNull())
+  if (kind === 'switch') expect(api.book).toHaveBeenCalledWith(book.id, expect.any(AbortSignal))
+  const newer = fence.begin(key, intent)
+  unlockButton().click()
+  expect(fence.get(key)).toEqual(newer)
+  clickAdd()
+  await vi.waitFor(() => expect(api.mappings).toHaveBeenCalledTimes(2))
+  await vi.waitFor(() => expect(unlockButton()).not.toBeNull())
+  unlockButton().click()
+  await nextTick()
+  expect(fence.get(key)).toBeUndefined()
+  expect(addMapping).not.toHaveBeenCalled()
+  clickAdd()
+  await vi.waitFor(() => expect(addMapping).toHaveBeenCalledTimes(1))
+})
+
+it('NEW-27 aborts a timed-out add and keeps the fence through a failed read', async () => {
+  vi.spyOn(api, 'search').mockResolvedValue(response([group('b', ['关键词'])]))
+  const add = vi.spyOn(api, 'addBook').mockImplementation((_book, signal) => new Promise((_, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+  }))
+  await mount()
+  submit('关键词')
+  await vi.waitFor(() => expect(names()).toEqual(['关键词']))
+  vi.useFakeTimers()
+  try {
+    clickAdd()
+    await vi.advanceTimersByTimeAsync(15001)
+    expect(add.mock.calls[0]?.[1]?.aborted).toBe(true)
+    expect(host.textContent).toContain('尚未确认')
+  } finally { vi.useRealTimers() }
+  vi.mocked(api.books).mockRejectedValueOnce(new Error('read unavailable'))
+  clickAdd()
+  await vi.waitFor(() => expect(api.books).toHaveBeenCalledTimes(2))
+  expect(unlockButton()).toBeNull()
+  clickAdd()
+  await vi.waitFor(() => expect(unlockButton()).not.toBeNull())
+  expect(add).toHaveBeenCalledTimes(1)
+})
+
+it('NEW-26 keeps a restored add available for verification when the shelf now shows a namesake', async () => {
+  const add = await startUnknownAdd()
+  app!.unmount()
+  vi.mocked(api.books).mockResolvedValue({ items: [activeElsewhere], total: 1, page: 1, page_size: 20 })
+  vi.spyOn(api, 'mappings').mockResolvedValue([])
+  await mount()
+  submit('关键词')
+  await vi.waitFor(() => expect(names()).toEqual(['关键词']))
+  clickAdd()
+  await vi.waitFor(() => expect(unlockButton()).not.toBeNull())
+  expect(api.mappings).toHaveBeenCalledOnce()
+  unlockButton().click()
+  await nextTick()
+  expect(add).toHaveBeenCalledOnce()
+  clickAdd()
+  await vi.waitFor(() => expect(add).toHaveBeenCalledTimes(2))
 })

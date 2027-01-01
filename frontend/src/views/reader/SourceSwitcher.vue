@@ -5,8 +5,9 @@ import { anySignal, RequestDeadlineError, withDeadline } from '@/api/deadline'
 import { ApiError, errorText, getSession, sessionEvents, type Model } from '@/api/client'
 import VirtualList from '@/components/VirtualList.vue'
 import { canonicalAuthorKey, canonicalBookKey, cleanSearchBookTitle } from '@/views/bookshelf/searchResults'
-import { createMutationFence, definiteMutationRejection } from './mutationFence'
+import { createMutationFence, definiteMutationRejection, type PendingMutation } from './mutationFence'
 const fence=createMutationFence(), blocked=ref(false)
+const unlockOffer = ref<PendingMutation>()
 const unresolved='操作结果未确认，请关闭后重新核对'
 
 const props = defineProps<{
@@ -255,6 +256,7 @@ function stopScan() {
   if (wasRefreshing && scanState.value === 'scanning') scanState.value = 'stopped'
 }
 function reset() {
+  unlockOffer.value = undefined
   stopScan()
   controller.abort()
   controller = new AbortController()
@@ -293,6 +295,18 @@ function snapshot() {
   }
 }
 
+function releaseUnconfirmed() {
+  const at = snapshot()
+  const pending = unlockOffer.value
+  if (!pending || busy.value || !at.valid() || fence.get(at.key)?.token !== pending.token) return
+  fence.complete(at.key, pending)
+  unlockOffer.value = undefined
+  if (fence.get(at.key)) return
+  blocked.value = false
+  error.value = ''
+  notice.value = '已解除锁定，请重新选择书源并预览。'
+}
+
 export interface SwitchPreselect {
   sourceId?: string
   bookUrl?: string
@@ -305,7 +319,8 @@ async function open(preselect?: SwitchPreselect) {
   const at = snapshot()
   if (!at.valid()) { dialog.value?.close(); return }
   if (!dialog.value?.open) dialog.value?.showModal()
-  blocked.value=Boolean(fence.get(at.key)); busy.value = true; initialLoading.value=true
+  const uncertain = fence.get(at.key)
+  blocked.value=Boolean(uncertain); busy.value = true; initialLoading.value=true
   try {
     const readController=new AbortController(), readSignal=anySignal([at.signal,readController.signal])
     const pending=Promise.all([api.mappings(at.book,readSignal),api.progress(at.book,readSignal)])
@@ -313,7 +328,11 @@ async function open(preselect?: SwitchPreselect) {
     if (!at.valid()) return
     mappings.value = list
     version.value = progress.version
-    const uncertain = fence.get(at.key)
+    if (fence.get(at.key)?.token !== uncertain?.token) {
+      blocked.value = true
+      error.value = unresolved
+      return
+    }
     if (uncertain) {
       blocked.value = true
       if (uncertain.kind === 'mapping' && list.some(m=>m.source_id===uncertain.source && m.book_url?.trim()===uncertain.url)) {
@@ -321,11 +340,18 @@ async function open(preselect?: SwitchPreselect) {
       } else if (uncertain.kind === 'switch') {
         const actual=await withDeadline(signal=>api.book(at.book,anySignal([at.signal,signal])))
         if (!at.valid()) return
+        if (fence.get(at.key)?.token !== uncertain.token) {
+          error.value = unresolved
+          return
+        }
         if (actual.active_source_id===uncertain.source && actual.active_book_url?.trim()===uncertain.url) {
           fence.complete(at.key,uncertain);close();emit('switched');return
         }
       }
-      if (blocked.value) error.value=unresolved
+      if (blocked.value) {
+        error.value = unresolved
+        if (uncertain.kind === 'mapping' || uncertain.kind === 'switch') unlockOffer.value = uncertain
+      }
     }
     const sourceId = props.activeSource
     if (sourceId && !activeMapping.value?.source_name) {
@@ -606,6 +632,10 @@ defineExpose({ open })
     </div>
     <p v-if="hasAmbiguousSameSource" class="multi-url-note" role="status">同源多址受限：同一书源存在多个书址候选；现行目录接口仅按书源编号预热，暂不支持同源异址预览与切换。</p>
     <p v-if="error" role="alert">{{ error }}</p>
+    <div v-if="unlockOffer" class="switch-unlock">
+      <p>核对后仍未确认上次操作。原请求仍可能成功，解除锁定后需要重新选择并预览。</p>
+      <button type="button" :disabled="busy" @click="releaseUnconfirmed">解除锁定</button>
+    </div>
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="busy" role="status">正在处理…</p>
     <p v-if="scanState === 'done' && !error" class="scan-complete" role="status">搜索已完成</p>
@@ -710,6 +740,8 @@ button:disabled { opacity: .55; cursor: default; }
 .switch-preview { border-top: 1px solid #8884; margin-top: 12px; }
 @media (max-width: 650px) {
   .switch-dialog { width: calc(100% - 16px); padding: 14px; }
+}
+@media (max-width: 650px), (pointer: coarse) {
   button, .switch-sorts button { min-height: 44px; }
 }
 </style>

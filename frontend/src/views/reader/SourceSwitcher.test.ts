@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '@/api/reader'
 import { setSession, type Model } from '@/api/client'
 import SourceSwitcher from './SourceSwitcher.vue'
+import { createMutationFence } from './mutationFence'
 let app: App, host: HTMLDivElement
 const book = ref('first'), child = ref<InstanceType<typeof SourceSwitcher>>()
 if (!HTMLDialogElement.prototype.showModal) Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, writable: true, value() {} })
@@ -514,4 +515,28 @@ it('NEW-21 reconciles 409 from addMapping by reloading authoritative mappings an
   expect(mappingsSpy).toHaveBeenCalledTimes(2)
   expect(chaptersSpy).toHaveBeenCalledTimes(1)
   expect(switchSpy).toHaveBeenCalledTimes(1)
+})
+
+it.each(['mapping', 'switch'] as const)('NEW-26 unlocks a missing %s only after a successful recheck and user action', async kind => {
+  const fence = createMutationFence()
+  const key = fence.key('a', book.value, 'source')
+  const pending = fence.begin(key, { kind, source: 'want', url: 'https://fixture.invalid/1' })
+  vi.spyOn(api, 'mappings').mockRejectedValueOnce(new Error('offline')).mockResolvedValue([])
+  vi.spyOn(api, 'progress').mockResolvedValue({ version: 1 } as Model<'Progress'>)
+  vi.spyOn(api, 'book').mockResolvedValue({ active_source_id: 'old' } as Model<'Book'>)
+  const add = vi.spyOn(api, 'addMapping')
+  const change = vi.spyOn(api, 'switchSource')
+  const unlock = () => host.querySelector<HTMLButtonElement>('.switch-unlock button')
+  await child.value!.open()
+  await nextTick()
+  expect(unlock()).toBeNull()
+  await child.value!.open()
+  await nextTick()
+  expect(fence.get(key)).toEqual(pending)
+  unlock()!.click()
+  await nextTick()
+  expect(unlock()).toBeNull()
+  expect(fence.get(key)).toBeUndefined()
+  expect(add).not.toHaveBeenCalled()
+  expect(change).not.toHaveBeenCalled()
 })
