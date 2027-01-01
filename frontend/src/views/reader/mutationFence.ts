@@ -6,7 +6,7 @@ export type MutationIntent = {
   url?: string
   mappingId?: string
 }
-type PendingMutation = MutationIntent & { token: string }
+export type PendingMutation = MutationIntent & { token: string }
 
 // Share in-memory fallback state across components in this tab so cross-page
 // fences (e.g. BookshelfView <-> SourceSwitcher) still agree when sessionStorage

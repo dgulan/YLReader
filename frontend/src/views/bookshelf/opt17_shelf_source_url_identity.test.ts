@@ -60,7 +60,7 @@ describe('TestOPT17ShelfSourceURLIdentity', () => {
     addAt(0).click()
     await vi.waitFor(() => expect(addAt(0).textContent).toBe('已放入书架'))
     expect(addAt(1).textContent, 'OPT17_SHELF_IDENTITY: a confirmed add must not relabel another work').toBe('加入书架')
-    expect(submit).toHaveBeenCalledExactlyOnceWith(first)
+    expect(submit).toHaveBeenCalledExactlyOnceWith(first, expect.any(AbortSignal))
   })
   it('still_recognizes_a_shelf_match_by_title_and_author', async () => {
     await open([item('different', shelfBook.name, 'https://outside.fixture.invalid/work', shelfBook.author)])

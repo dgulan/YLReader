@@ -13,11 +13,12 @@ import { invalidateBookCover } from './coverCache'
 import { bookKey, clearBookCache, db, type CachedJob } from '@/db/chapters'
 import { isCacheJobId } from '@/views/admin/cacheTask'
 import { bookGroupIdentity, canonicalBookIdentity, canonicalBookKey, uniqueSourceCount, filterMultiSource, groupSearchResults, pickPreferredVariant, pickResultCover, searchBookIdentity, searchCoverCandidateKey, sortSearchResults, type SearchCoverCandidate, type SearchResultSort } from './searchResults'
+import { addBookIdentity, reconcileAdd } from './addBookRecovery'
 import { createSearchHistory } from './searchHistory'
 import { buildSearchScopeOptions, resolveSearchScope, SEARCH_SOURCE_LIMIT } from './searchScope'
 import { createShelfOrganization, orderShelf, observeChapters, acknowledgeBook, chapterDelta, shelfUpdateTargets, checkShelfUpdates, type ShelfSort, type ShelfOrganization, type ShelfUpdateProgress } from './shelfOrganization'
 import { detectTabSwipe, type TouchPoint } from '@/views/reader/touchNavigation'
-import { createMutationFence, definiteMutationRejection } from '@/views/reader/mutationFence'
+import { createMutationFence, definiteMutationRejection, type PendingMutation } from '@/views/reader/mutationFence'
 const sourceFence = createMutationFence()
 const router = useRouter(), books = ref<Model<'BookPage'>>(), search = ref<Model<'SearchResponse'>>()
 const page = ref(1), query = ref(''), keyword = ref(''), tab = ref('shelf'), busy = ref(false), searching = ref(false), importing = ref(false), adding = ref(''), error = ref(''), notice = ref('')
@@ -121,7 +122,11 @@ function repeatSearch(term: string) {
 }
 const addedBook = ref<Model<'Book'>>(), addNotice = ref('')
 let addNoticeSerial = 0, addToken=0
+const unlockOffer = ref<{ identity: string; message: string; release: () => void }>()
+const unlockedAdd = ref('')
 function resetAddedBook() {
+  unlockOffer.value = undefined
+  unlockedAdd.value = ''
   ++addNoticeSerial; addedBook.value = undefined; addNotice.value = ''
 }
 watch(notice, value => {
@@ -177,6 +182,7 @@ watch(results, next => {
       cardVariantTracker.set(card.key, { key: card.current.key, epoch: ++cardVariantEpochCounter })
     }
   }
+  if (unlockOffer.value && !next.some(card => card.current.key === unlockOffer.value?.identity)) unlockOffer.value = undefined
   for (const key of [...cardVariantTracker.keys()]) {
     if (!activeKeys.has(key)) cardVariantTracker.delete(key)
   }
@@ -322,9 +328,16 @@ function needsSourceShelfBook(item: Model<'SearchBook'>): Model<'Book'> | undefi
   const existing = matchedShelfBook(item)
   return bookNeedsSource(existing) ? existing : undefined
 }
+function addFenceKey(owner: string, book: Model<'SearchBook'>) {
+  return sourceFence.key(owner, addBookIdentity(book), 'add-book:' + book.source_id)
+}
 function isBookInShelf(item: Model<'SearchBook'>): boolean {
   if (addedUrls.value[searchBookIdentity(item.source_id, item.book_url)]) return true
-  return Boolean(matchedShelfBook(item))
+  if (!matchedShelfBook(item)) return false
+  // A shelf refresh can expose a namesake while its requested mapping is still unconfirmed.
+  if (unlockedAdd.value === searchBookIdentity(item.source_id, item.book_url)) return false
+  const owner = getSession()?.user.id
+  return !owner || !sourceFence.get(addFenceKey(owner, item))
 }
 let listOwner = getSession()?.user.id
 const organization = createShelfOrganization(), shelfOrg = ref(organization.read(listOwner))
@@ -576,6 +589,7 @@ let variantSelectionSerial = 0
 const searchOwner = ref<string | undefined>(undefined)
 const searchGeneration = ref<number | undefined>(undefined)
 function selectVariant(groupKey: string, variantKey: string) {
+  unlockOffer.value = undefined
   variantSelectionSerial++
   selectedVariants.value[groupKey] = variantKey
 }
@@ -673,20 +687,61 @@ async function add(book: Model<'SearchBook'>, resultKey?: string) {
     return Boolean(card && card.current.key === identity)
   }
   const sameSourceConflictMessage = '该书已绑定同一书源的其他书址，为避免同源多址冲突未重复添加；请前往阅读器核对现有书源绑定'
+  const cleanUrl = book.book_url.trim()
+  const addBookFenceKey = addFenceKey(owner, book)
+  const uncertainAdd = sourceFence.get(addBookFenceKey)
+  function offerUnlock(key: string, pending: PendingMutation, message: string) {
+    if (!stillSelected() || sourceFence.get(key)?.token !== pending.token) return
+    unlockOffer.value = {
+      identity, message,
+      release() {
+        if (adding.value || !stillSelected() || sourceFence.get(key)?.token !== pending.token) return
+        sourceFence.complete(key, pending)
+        unlockOffer.value = undefined
+        if (sourceFence.get(key)) {
+          error.value = '无法解除锁定，请稍后重新核对'
+          return
+        }
+        if (pending.kind === 'add-book') unlockedAdd.value = identity
+        showNotice('已解除锁定。如需重新提交，请再次点击操作按钮。', true)
+      },
+    }
+  }
   adding.value=identity;error.value=''
   try{
-    if (needsSourceBook) {
-      const cleanUrl = book.book_url.trim()
+    let added: Model<'Book'>
+    if (uncertainAdd) {
+      const result = await withDeadline(signal => reconcileAdd(book, uncertainAdd, signal))
+      if (!current() || disposed || pageHidden || sourceFence.get(addBookFenceKey)?.token !== uncertainAdd.token) return
+      if (result.conflict) {
+        if (show()) error.value = sameSourceConflictMessage
+        return
+      }
+      if (!result.confirmed) {
+        offerUnlock(addBookFenceKey, uncertainAdd, result.truncated
+          ? '仅核对了部分书架，尚未确认上次加书结果。'
+          : '尚未查到上次提交的书源和书址。')
+        return
+      }
+      sourceFence.complete(addBookFenceKey, uncertainAdd)
+      if (uncertainAdd.url !== cleanUrl) {
+        if (show()) showNotice('已核对上次提交的其他书址，请重新选择要添加的书籍。', true)
+        await load()
+        return
+      }
+      added = result.confirmed
+    } else if (needsSourceBook) {
       const fenceKey = sourceFence.key(owner, needsSourceBook.id, 'source')
+      const uncertain = sourceFence.get(fenceKey)
       const existingMappings = await withDeadline(signal => api.mappings(needsSourceBook.id, signal))
       if (!current() || disposed || pageHidden) return
-      const uncertain = sourceFence.get(fenceKey)
+      if (sourceFence.get(fenceKey)?.token !== uncertain?.token) return
       if (uncertain) {
         if (uncertain.kind === 'mapping' && existingMappings.some(m => m.source_id === uncertain.source && m.book_url?.trim() === uncertain.url)) {
           sourceFence.complete(fenceKey, uncertain)
         } else if (uncertain.kind === 'switch') {
           const actual = await withDeadline(signal => api.book(needsSourceBook.id, signal))
-          if (!current() || disposed || pageHidden) return
+          if (!current() || disposed || pageHidden || sourceFence.get(fenceKey)?.token !== uncertain.token) return
           if (actual.active_source_id === uncertain.source && actual.active_book_url?.trim() === uncertain.url) {
             sourceFence.complete(fenceKey, uncertain)
             await load()
@@ -694,7 +749,10 @@ async function add(book: Model<'SearchBook'>, resultKey?: string) {
           }
         }
         if (sourceFence.get(fenceKey)) {
-          if (show()) error.value = '上一次书源操作结果尚未确认，请稍后刷新核对后再试'
+          if (uncertain.kind === 'mapping' || uncertain.kind === 'switch') {
+            offerUnlock(fenceKey, uncertain, uncertain.kind === 'mapping'
+              ? '尚未确认上次提交的书源绑定。' : '尚未确认上次换源结果。')
+          } else if (show()) error.value = '上一次书源操作结果尚未确认，请稍后刷新核对后再试'
           return
         }
       }
@@ -736,67 +794,19 @@ async function add(book: Model<'SearchBook'>, resultKey?: string) {
       if (!stillSelected()) return
       readForReselect(needsSourceBook, book)
       return
-    }
-    const cleanUrl = book.book_url.trim()
-    const canonicalIdentity = canonicalBookKey(book.name) ? canonicalBookIdentity(book.name, book.author) : identity
-    const addBookFenceKey = sourceFence.key(owner, canonicalIdentity, 'add-book:' + book.source_id)
-    const uncertainAdd = sourceFence.get(addBookFenceKey)
-    if (uncertainAdd) {
-      const pageRes = await withDeadline(signal => api.books(1, book.name.trim(), signal))
-      if (!current() || disposed || pageHidden) return
-      const found = pageRes.items.find(b =>
-        (b.active_source_id === uncertainAdd.source && b.active_book_url?.trim() === uncertainAdd.url)
-        || (Boolean(canonicalBookKey(book.name)) && canonicalBookIdentity(b.name, b.author) === canonicalIdentity),
-      )
-      if (!found) {
-        if (show()) error.value = '上一次加入书架结果尚未确认，请稍后刷新核对后再试'
-        return
-      }
-      if (bookNeedsSource(found)) {
-        const verifiedMappings = await withDeadline(signal => api.mappings(found.id, signal))
-        if (!current() || disposed || pageHidden) return
-        const bound = verifiedMappings.some(m => m.source_id === uncertainAdd.source && m.book_url?.trim() === uncertainAdd.url)
-        if (!bound) {
-          if (show()) error.value = '上一次加入书架或绑定书源结果尚未确认，请稍后刷新核对后再试'
-          return
+    } else {
+      const pending = sourceFence.begin(addBookFenceKey, { kind: 'add-book', source: book.source_id, url: cleanUrl })
+      try {
+        added = await withDeadline(signal => api.addBook(book, signal))
+        sourceFence.complete(addBookFenceKey, pending)
+      } catch (e) {
+        if (definiteMutationRejection(e)) {
+          sourceFence.complete(addBookFenceKey, pending)
+          throw e
         }
-        sourceFence.complete(addBookFenceKey, uncertainAdd)
-        if (show() && searchResultGeneration === startedSearchGen && canonicalBookKey(found.name)) {
-          reselectBooks.value = { ...reselectBooks.value, [canonicalBookIdentity(found.name, found.author)]: found }
-        }
-        if (stillSelected()) {
-          readForReselect(found, book)
-          return
-        }
-        await load()
-        return
-      }
-      sourceFence.complete(addBookFenceKey, uncertainAdd)
-      addedUrls.value[identity] = found.id
-      if (show()) {
-        showNotice(`《${found.name}》已加入书架`, true)
-        importedBook.value = undefined; importNotice.value = ''
-        addedBook.value = found; addNotice.value = notice.value
-      }
-      await load()
-      return
-    }
-    let addingBookFence: ReturnType<typeof sourceFence.begin> | undefined = sourceFence.begin(addBookFenceKey, { kind: 'add-book', source: book.source_id, url: cleanUrl })
-    let added: Model<'Book'>
-    try {
-      const addRequest = api.addBook(book)
-      added = await withDeadline(() => addRequest)
-      sourceFence.complete(addBookFenceKey, addingBookFence); addingBookFence = undefined
-    } catch (e) {
-      if (addingBookFence && definiteMutationRejection(e)) {
-        sourceFence.complete(addBookFenceKey, addingBookFence); addingBookFence = undefined
-        throw e
-      }
-      if (addingBookFence) {
         if (show()) error.value = '加入书架结果尚未确认，请稍后重新点击核对，避免重复提交'
         return
       }
-      throw e
     }
     if(!current()||disposed||pageHidden)return
     if (bookNeedsSource(added)) {
@@ -998,6 +1008,10 @@ onBeforeUnmount(() => { window.removeEventListener('storage',shelfStorageChanged
             <div class="search-title-row">
               <h3>{{ result.current.book.name }}</h3>
               <ElButton class="discovery-add" :loading="adding === result.current.key" :disabled="!!adding || (!needsSourceShelfBook(result.current.book) && isBookInShelf(result.current.book))" @click="add(result.current.book, result.key)">{{ needsSourceShelfBook(result.current.book) ? '重新选源' : isBookInShelf(result.current.book) ? '已放入书架' : '加入书架' }}</ElButton>
+            </div>
+            <div v-if="unlockOffer?.identity === result.current.key" class="add-recovery" role="alert">
+              <p>{{ unlockOffer.message }}原请求仍可能成功，请先核对书架。解除锁定后需手动重新提交。</p>
+              <ElButton native-type="button" :disabled="!!adding" @click="unlockOffer.release()">解除锁定</ElButton>
             </div>
             <p class="muted search-sub">{{ result.current.book.author || '佚名' }} · {{ result.current.book.latest_chapter || '暂无更新信息' }}</p>
             <p v-if="result.current.book.intro" class="intro">{{ result.current.book.intro }}</p>
@@ -1203,6 +1217,8 @@ progress.shelf-progress::-moz-progress-bar { background: var(--accent, #315d4d);
 .book-menu-items button:last-child { color: #a33434; }
 .book-menu-items button:is(:hover, :focus-visible) { background: #edf1ec; }
 
+.add-recovery { margin-block: 8px; font-size: 14px; }
+.add-recovery p { margin: 0 0 8px; }
 .search-result { display: flex; align-items: flex-start; gap: 12px; padding: 11px 0; border-bottom: 1px solid #e2e4dc; }
 .search-cover { width: 50px; height: 70px; flex: 0 0 50px; padding: 0; justify-content: center; border-radius: 5px; }
 .search-cover :deep(span) { font-size: 12px; text-align: center; }
