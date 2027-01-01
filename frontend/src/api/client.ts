@@ -19,13 +19,59 @@ interface LegacyTokensFixture {
 }
 export type Model<K extends keyof components['schemas'] | 'TokensResponse'> = K extends keyof components['schemas'] ? components['schemas'][K] : LegacyTokensFixture
 export const sessionEvents = new EventTarget()
+export interface SessionRecoveryStatus {
+  readonly checking: boolean
+  readonly error: string
+}
 const changeKey = 'ylreader-v2-session-change'
 function browserStorage(): Storage | undefined { try { return typeof window==='undefined' ? undefined : window.sessionStorage } catch { return undefined } }
 function announce() { try { localStorage.setItem(changeKey, String(Date.now())+':'+Math.random()) } catch { /* Server owner and session fences still enforce writes. */ } }
-const browser = new BrowserSessionV2((...args)=>fetch(...args),()=>sessionEvents.dispatchEvent(new Event('change')),import.meta.env.MODE!=='test',announce,browserStorage())
+let recoveryChecking = false
+let recoveryError = ''
+let recoveryAttempt = 0
+let resumeRetryTimer: ReturnType<typeof setTimeout> | undefined
+function clearResumeRetry() {
+  if (resumeRetryTimer !== undefined) {
+    clearTimeout(resumeRetryTimer)
+    resumeRetryTimer = undefined
+  }
+}
+function emitRecovery() {
+  sessionEvents.dispatchEvent(new Event('recovery'))
+}
+function setRecoveryState(checking: boolean, error: string) {
+  if (recoveryChecking === checking && recoveryError === error) return
+  recoveryChecking = checking
+  recoveryError = error
+  emitRecovery()
+}
+function formatRecoveryError(error: unknown): string {
+  if (error instanceof RequestDeadlineError) return '网络连接超时，请检查信号或网络配置后重试'
+  if (error instanceof ApiError) {
+    if (error.code === 'stale_session_projection' || error.code === 'logout_unconfirmed') return ''
+    if (error.code === 'invalid_session_receipt') return '会话响应头异常（502），请检查代理或服务端配置后重试'
+    if (error.code === 'invalid_account_response') return '服务器返回的账号信息格式异常，请稍后重试'
+    if (error.code === 'account_recovery_unavailable') {
+      return error.status >= 500
+        ? `服务暂不可用（${error.status}），请稍后重试`
+        : `登录状态确认失败（${error.status}），请重试`
+    }
+    return errorText(error)
+  }
+  if (error instanceof TypeError) return '无法连接服务器（网络中断或证书不受信任），请检查网络后重试'
+  return '登录状态确认失败，请检查网络后重试'
+}
+const browser = new BrowserSessionV2((...args)=>fetch(...args),()=>{
+  clearResumeRetry()
+  if (browser.snapshot().state !== 'unknown' || !recoveryChecking) setRecoveryState(false, '')
+  sessionEvents.dispatchEvent(new Event('change'))
+},import.meta.env.MODE!=='test',announce,browserStorage())
 export function getSessionGeneration() { return browser.snapshot().generation }
 export function getSession() { const {user}=browser.snapshot(); return user ? {user} : null }
 export function sessionSnapshot() { return browser.snapshot() }
+export function sessionRecoverySnapshot(): SessionRecoveryStatus {
+  return { checking: recoveryChecking, error: recoveryError }
+}
 export function setSession(value: {user: BrowserAccountV2 & {token_version?: number}; access_token?: string; refresh_token?: string; token_type?: string; expires_in?: number} | null) {
   // Component fixtures that only specify a user still represent a complete login.
   const fixtureDevice = import.meta.env.MODE === 'test' && value ? '00000000-0000-4000-8000-000000000001' : null
@@ -42,7 +88,22 @@ export const changePasswordSession = (current:string,next:string)=>browserOp(()=
 export const updateCredentialsSession = (current:string,changes:{username?:string;password?:string})=>browserOp(()=>browser.updateCredentials(current,changes))
 export const renameSession = (current:string,next:string)=>browserOp(()=>browser.rename(current,next))
 export const currentProfile = (signal?:AbortSignal)=>browserOp(()=>browser.profile(signal))
-export const restoreSession = ()=>browserOp(()=>browser.restore())
+export async function restoreSession() {
+  clearResumeRetry()
+  const attempt = ++recoveryAttempt
+  if (browser.snapshot().state === 'unknown') setRecoveryState(true, '')
+  try {
+    const account = await browserOp(() => browser.restore())
+    if (attempt === recoveryAttempt) setRecoveryState(false, '')
+    return account
+  } catch (error) {
+    if (attempt === recoveryAttempt) {
+      const stillUnknown = browser.snapshot().state === 'unknown'
+      setRecoveryState(false, stillUnknown ? formatRecoveryError(error) : '')
+    }
+    throw error
+  }
+}
 export const logoutSession = ()=>browserOp(()=>browser.logout())
 export const listDevices = (after?:string)=>browserOp(()=>browser.devices(after))
 export const revokeDevice = (id?:string)=>browserOp(()=>browser.revokeDevice(id))
@@ -55,19 +116,35 @@ export function onBeforeSessionInvalidate(callback: (event: Event) => void) {
 }
 export function startSessionLifecycle() {
   try { clearLegacyBrowserCredentialKeys(sessionStorage); clearLegacyBrowserCredentialKeys(localStorage) } catch { /* No legacy credentials are ever read. */ }
-  const resync=()=>{ if(sessionSnapshot().state!=='logout-unconfirmed') void restoreSession().catch(()=>{}) }
-  window.addEventListener('storage',e=>{if(e.key!==changeKey)return; browser.invalidate();resync()})
+  const resync = (retryTransient = false) => {
+    if (sessionSnapshot().state === 'logout-unconfirmed') return
+    clearResumeRetry()
+    const generation = getSessionGeneration()
+    return restoreSession().catch(error => {
+      if (!retryTransient || !(error instanceof TypeError)) return
+      if (sessionSnapshot().state !== 'unknown' || getSessionGeneration() !== generation) return
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      resumeRetryTimer = setTimeout(() => {
+        resumeRetryTimer = undefined
+        if (sessionSnapshot().state !== 'unknown' || getSessionGeneration() !== generation) return
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+        void restoreSession().catch(() => {})
+      }, 600)
+    })
+  }
+  window.addEventListener('storage',e=>{if(e.key!==changeKey)return; browser.invalidate();void resync(false)})
   window.addEventListener('pagehide',event=>{
+    clearResumeRetry()
     if(sessionSnapshot().state!=='signed-in')return
     for(const checkpoint of [...beforeSessionInvalidate]) {
       try { checkpoint(event) } catch { /* Checkpoint failure cannot delay hiding the protected UI. */ }
     }
     browser.invalidate()
   })
-  window.addEventListener('pageshow',e=>{if(e.persisted)resync()})
-  window.addEventListener('online',resync)
-  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')resync()})
-  return resync()
+  window.addEventListener('pageshow',e=>{if(e.persisted)void resync(true)})
+  window.addEventListener('online',()=>{void resync(true)})
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void resync(true)})
+  return resync(false)
 }
 function assertSessionGeneration(generation: number) {
   if (generation !== getSessionGeneration()) throw new ApiError(409, 'stale_session_projection', null)

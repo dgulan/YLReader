@@ -226,11 +226,22 @@ describe('CF-0305 real online 502/504 domain errors vs offline cache fallback', 
     })
     await expect(loadBookBootstrap({ owner: userId, bookId, local: undefined, signal: new AbortController().signal }, io3)).rejects.toBe(ctxErr)
 
-    // Controls: true offline TypeError on empty cache still reports offline message
+    // Controls: true offline TypeError / timeout / 503 on empty cache include safe failure category + offline guidance
     const io4 = baseIo()
-    io4.fetchChapters.mockRejectedValue(new TypeError('offline'))
+    io4.fetchChapters.mockRejectedValue(new TypeError('Load failed https://secret.internal'))
     await expect(loadBookBootstrap({ owner: userId, bookId, local: undefined, signal: new AbortController().signal }, io4))
-      .rejects.toThrow('尚无离线记录，请联网打开这本书')
+      .rejects.toThrow('网络连接中断；尚无离线记录，请联网打开这本书')
+
+    const { RequestDeadlineError } = await import('@/api/deadline')
+    const ioTimeout = baseIo()
+    ioTimeout.fetchBook.mockRejectedValue(new RequestDeadlineError())
+    await expect(loadBookBootstrap({ owner: userId, bookId, local: undefined, signal: new AbortController().signal }, ioTimeout))
+      .rejects.toThrow('网络连接超时；尚无离线记录，请联网打开这本书')
+
+    const io503 = baseIo()
+    io503.fetchProgress.mockRejectedValue(new ApiError(503, 'service_unavailable', null))
+    await expect(loadBookBootstrap({ owner: userId, bookId, local: undefined, signal: new AbortController().signal }, io503))
+      .rejects.toThrow('服务暂不可用（503）；尚无离线记录，请联网打开这本书')
 
     // Controls: cache hit on 502 still falls back to cached TOC
     const io5 = baseIo()

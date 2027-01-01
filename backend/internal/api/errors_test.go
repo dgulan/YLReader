@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"yreader/backend/internal/engine/fetcher"
@@ -71,4 +73,76 @@ func TestMessageForCodeIsSafe(t *testing.T) {
 			t.Fatalf("messageForCode(%q) leaks raw code as message", code)
 		}
 	}
+}
+
+func TestWriteErrorClientCanceledVsInternalCanceled(t *testing.T) {
+	t.Run("client canceled request records request_canceled for raw and url.Error", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"raw", context.Canceled},
+			{"url-error", &url.Error{Op: "Get", URL: "https://example.invalid/ch1", Err: context.Canceled}},
+			{"wrapped", fmt.Errorf("fetch: %w", context.Canceled)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cause := &errorCauseHolder{}
+				ctx = context.WithValue(ctx, ctxErrorCause, cause)
+				cancel()
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/books/test/content", nil).WithContext(ctx)
+				rec := httptest.NewRecorder()
+				writeError(rec, req, tc.err)
+				if rec.Code != http.StatusInternalServerError {
+					t.Fatalf("status = %d, want 500", rec.Code)
+				}
+				if cause.cause != "request_canceled" {
+					t.Fatalf("error_cause = %q, want request_canceled", cause.cause)
+				}
+			})
+		}
+	})
+
+	t.Run("commit unknown error after cancel preserves wrapErrors cause", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cause := &errorCauseHolder{}
+		ctx = context.WithValue(ctx, ctxErrorCause, cause)
+		cancel()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/books/import", nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		writeError(rec, req, fmt.Errorf("%w: %w", service.ErrCommitFailed, context.Canceled))
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+		if cause.cause == "request_canceled" {
+			t.Fatalf("commit unknown error must not be masked as request_canceled")
+		}
+	})
+
+	t.Run("internal canceled sub-context on live request preserves non-request cause", func(t *testing.T) {
+		cause := &errorCauseHolder{}
+		ctx := context.WithValue(context.Background(), ctxErrorCause, cause)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/books/import", nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		writeError(rec, req, context.Canceled)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+		if cause.cause != "*errors.errorString" {
+			t.Fatalf("error_cause = %q, want *errors.errorString", cause.cause)
+		}
+	})
+
+	t.Run("client canceled request with unrelated error preserves mapped status", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cause := &errorCauseHolder{}
+		ctx = context.WithValue(ctx, ctxErrorCause, cause)
+		cancel()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/books/missing", nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		writeError(rec, req, repository.ErrNotFound)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", rec.Code)
+		}
+	})
 }

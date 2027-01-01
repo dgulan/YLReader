@@ -172,11 +172,16 @@ func safeInternalErrorCause(err error) string {
 	return fmt.Sprintf("%T", err)
 }
 
-// writeError 用统一映射写出错误响应；对未映射的 500 internal_error 仅记录脱敏原因类别供访问日志关联。
+// writeError 用统一映射写出错误响应；对未映射的 500 internal_error 记录脱敏原因类别供访问日志关联
+// （客户端主动取消请求统一归类为 request_canceled，避免将翻页取消预加载记作 *url.Error / *errors.errorString）。
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	status, code := mapErrorToCode(err)
 	if status == http.StatusInternalServerError && code == "internal_error" && err != nil && r != nil {
-		recordErrorCause(r.Context(), safeInternalErrorCause(err))
+		cause := safeInternalErrorCause(err)
+		if errors.Is(r.Context().Err(), context.Canceled) && errors.Is(err, context.Canceled) && !errors.Is(err, service.ErrCommitFailed) {
+			cause = "request_canceled"
+		}
+		recordErrorCause(r.Context(), cause)
 	}
 	writeErrorCode(w, r, status, code)
 }
