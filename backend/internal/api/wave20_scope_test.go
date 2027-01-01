@@ -220,9 +220,10 @@ func TestWave20CF0051EPUBTOC(t *testing.T) {
 				"OEBPS/Text/ch.xhtml":    `<html><body><p>Contents one</p></body></html>`,
 				"OEBPS/Text/other.xhtml": `<html><body><p>Contents two</p></body></html>`,
 			})
-			want := []wave20Chapter{{"Novel title", "0", "Contents one"}, {"Root title", "1", "Contents two"}}
-			if variant != "epub3_nav" {
-				want = append([]wave20Chapter{{"Volume title", "volume", ""}}, want...)
+			want := []wave20Chapter{
+				{"Volume title", "volume", ""},
+				{"Novel title", "0", "Contents one"},
+				{"Root title", "1", "Contents two"},
 			}
 			wave20ReadImported(t, pool, base, token, variant+".epub", uid, data, want)
 		})

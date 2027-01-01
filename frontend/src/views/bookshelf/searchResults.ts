@@ -27,6 +27,46 @@ function goToLower(value: string): string {
   return out
 }
 
+const COMBINING_MARK_RE = /\p{M}/u
+const nonStarterCache = new Map<string, boolean>()
+
+// Exact canonical-combining-class > 0 check for an already-decomposed scalar value:
+// in NFD, starters (ccc=0) never reorder against U+0334 (ccc=1) or U+0300 (ccc=230),
+// whereas ccc=1 swaps before U+0300 and ccc>1 swaps after U+0334.
+function isNonStarter(ch: string): boolean {
+  let cached = nonStarterCache.get(ch)
+  if (cached !== undefined) return cached
+  cached = ch === '\u0334'
+    || (`\u0300${ch}`).normalize('NFD') !== `\u0300${ch}`
+    || (`${ch}\u0334`).normalize('NFD') !== `${ch}\u0334`
+  nonStarterCache.set(ch, cached)
+  return cached
+}
+
+// Mirrors golang.org/x/text/unicode/norm's UAX #15 stream-safe 30-non-starter limit,
+// which inserts U+034F (CGJ) before the 31st consecutive non-starter before recomposition.
+function goNorm(value: string, form: 'NFKC' | 'NFC'): string {
+  if (!COMBINING_MARK_RE.test(value)) return value.normalize(form)
+  const decomposed = value.normalize(form === 'NFKC' ? 'NFKD' : 'NFD')
+  let out = ''
+  let nonStarters = 0
+  let inserted = false
+  for (const ch of decomposed) {
+    if (isNonStarter(ch)) {
+      if (nonStarters === 30) {
+        out += '\u034F'
+        nonStarters = 0
+        inserted = true
+      }
+      nonStarters++
+    } else {
+      nonStarters = 0
+    }
+    out += ch
+  }
+  return inserted ? out.normalize('NFC') : value.normalize(form)
+}
+
 export function normalized(value: string | null | undefined) {
   return (value ?? '').normalize('NFKC').replace(ZERO_WIDTH_RE, '').trim().toLowerCase().replace(/\s+/gu, ' ')
 }
@@ -34,7 +74,7 @@ export function normalized(value: string | null | undefined) {
 // Mirrors backend/internal/pkg/textnorm.prepareLabel: NFKC -> space runes become ASCII space,
 // zero-width and control runes are removed, then leading/trailing spaces are trimmed.
 function prepareLabel(value: string | null | undefined): string {
-  const nfkc = (value ?? '').normalize('NFKC')
+  const nfkc = goNorm(value ?? '', 'NFKC')
   let out = ''
   for (const ch of nfkc) {
     if (GO_UNICODE_SPACE_CHAR_RE.test(ch)) {
@@ -96,14 +136,14 @@ export function normalizedBookAuthor(value: string | null | undefined): string {
 }
 
 // Mirrors backend/internal/pkg/textnorm.NormalizeBook for backend book identity parity:
-// NFKC -> stripZeroWidth -> per-rune ToLower -> strip normalizeRe (no trailing NFC).
+// stream-safe NFKC -> stripZeroWidth -> per-rune ToLower -> strip normalizeRe (no trailing NFC).
 export function canonicalBookKey(value: string | null | undefined): string {
-  return goToLower((value ?? '').normalize('NFKC').replace(ZERO_WIDTH_RE, ''))
+  return goToLower(goNorm(value ?? '', 'NFKC').replace(ZERO_WIDTH_RE, ''))
     .replace(GO_BOOK_STRIP_RE, '')
 }
 
 // Mirrors backend/internal/pkg/textnorm.NormalizeAuthor for backend author identity parity:
-// prepareLabel -> strip authorPrefixRe / authorSuffixRe -> labelKey (strip isSeparator, per-rune ToLower, NFC).
+// prepareLabel -> strip authorPrefixRe / authorSuffixRe -> labelKey (strip isSeparator, per-rune ToLower, stream-safe NFC).
 export function canonicalAuthorKey(value: string | null | undefined): string {
   let author = prepareLabel(value)
   if (author.startsWith('作者') || author.startsWith('著')) {
@@ -117,7 +157,7 @@ export function canonicalAuthorKey(value: string | null | undefined): string {
     if (GO_AUTHOR_SEPARATOR_CHAR_RE.test(ch)) continue
     out += goRuneToLower(ch)
   }
-  return out.normalize('NFC')
+  return goNorm(out, 'NFC')
 }
 
 export function canonicalBookIdentity(name: string | null | undefined, author: string | null | undefined): string {

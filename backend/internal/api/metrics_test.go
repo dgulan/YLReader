@@ -16,7 +16,7 @@ import (
 func TestMetricsEndpointExposed(t *testing.T) {
 	ts, _ := newTestServer(t, nil)
 
-	pubResp, err := http.Get(ts.URL + "/metrics")
+	pubResp, err := ts.Client().Get(ts.URL + "/metrics")
 	if err != nil {
 		t.Fatalf("GET public /metrics: %v", err)
 	}
@@ -61,14 +61,20 @@ func TestPprofDisabledByDefault(t *testing.T) {
 	opsSrv := httptest.NewServer(api.NewServer(api.Deps{}).OpsHandler())
 	defer opsSrv.Close()
 
-	for _, u := range []string{ts.URL + "/debug/pprof/", opsSrv.URL + "/debug/pprof/"} {
-		resp, err := http.Get(u)
+	for _, tc := range []struct {
+		client *http.Client
+		url    string
+	}{
+		{ts.Client(), ts.URL + "/debug/pprof/"},
+		{opsSrv.Client(), opsSrv.URL + "/debug/pprof/"},
+	} {
+		resp, err := tc.client.Get(tc.url)
 		if err != nil {
-			t.Fatalf("GET %s: %v", u, err)
+			t.Fatalf("GET %s: %v", tc.url, err)
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusNotFound {
-			t.Fatalf("GET %s status = %d, want 404 (pprof disabled by default)", u, resp.StatusCode)
+			t.Fatalf("GET %s status = %d, want 404 (pprof disabled by default)", tc.url, resp.StatusCode)
 		}
 	}
 }
@@ -78,7 +84,7 @@ func TestPprofEnabledWhenConfigured(t *testing.T) {
 	t.Setenv("PPROF_ENABLED", "true")
 	ts, _ := newTestServer(t, nil)
 
-	pubResp, err := http.Get(ts.URL + "/debug/pprof/")
+	pubResp, err := ts.Client().Get(ts.URL + "/debug/pprof/")
 	if err != nil {
 		t.Fatalf("GET public /debug/pprof/: %v", err)
 	}

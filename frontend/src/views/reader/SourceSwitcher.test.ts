@@ -449,3 +449,69 @@ it('auto-previews a preselected source on open while still requiring explicit us
   })
   expect(host.textContent).toContain('确认切换并清除单章覆盖')
 })
+
+it('NEW-21 reconciles 409 from addMapping by reloading authoritative mappings and continuing preview when uniquely bound', async () => {
+  const { ApiError } = await import('@/api/client')
+  app.unmount()
+  app = createApp({
+    render: () => h(SourceSwitcher, {
+      bookId: book.value,
+      activeSource: null,
+      activeBookUrl: null,
+      bookName: '从金刚功开始肉身成圣',
+      bookAuthor: '作者：不偷半日闲',
+      ref: child,
+    }),
+  })
+  app.mount(host)
+
+  const mappingsSpy = vi.spyOn(api, 'mappings')
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{
+      id: 'm-sudugu',
+      book_id: book.value,
+      source_id: 'src-sudugu',
+      source_name: '速读谷',
+      book_url: 'https://www.sudugu520.com/426/',
+      sync_status: 'pending',
+    } as Model<'BookSourceMapping'>])
+  vi.spyOn(api, 'progress').mockResolvedValue({ version: 502 } as Model<'Progress'>)
+  vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 1,
+    failures: [],
+    groups: [{
+      source_id: 'src-sudugu',
+      source_name: '速读谷',
+      items: [{
+        source_id: 'src-sudugu',
+        book_url: 'https://www.sudugu520.com/426/',
+        name: '从金刚功开始肉身成圣',
+        author: '不偷半日闲',
+      }],
+    }],
+  } as Model<'SearchResponse'>)
+  const addMappingSpy = vi.spyOn(api, 'addMapping')
+    .mockRejectedValueOnce(new ApiError(409, 'conflict', { error: { code: 'conflict' } }))
+  const chaptersSpy = vi.spyOn(api, 'chapters').mockResolvedValue({ book_id: book.value, source_id: 'src-sudugu', total: 651, items: [] } as Model<'ChapterList'>)
+  const switchSpy = vi.spyOn(api, 'switchSource').mockResolvedValue({
+    book_id: book.value,
+    source_id: 'src-sudugu',
+    chapter_index: 537,
+    confidence: 1,
+    strategy: 'exact',
+    dry_run: true,
+  } as Model<'SwitchSourceResult'>)
+
+  await child.value!.open()
+  await nextTick()
+  ;[...host.querySelectorAll('button')].find(b => b.textContent?.includes('刷新书源'))!.click()
+  await vi.waitFor(() => expect(host.textContent).toContain('速读谷'))
+
+  host.querySelector<HTMLButtonElement>('button[data-row]')!.click()
+  await vi.waitFor(() => expect(host.textContent).toContain('预计第 538 章'))
+  expect(addMappingSpy).toHaveBeenCalledTimes(1)
+  expect(mappingsSpy).toHaveBeenCalledTimes(2)
+  expect(chaptersSpy).toHaveBeenCalledTimes(1)
+  expect(switchSpy).toHaveBeenCalledTimes(1)
+})

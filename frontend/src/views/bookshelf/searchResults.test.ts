@@ -71,6 +71,12 @@ it('aligns canonical keys with Go textnorm and cleans outgoing search keywords w
   expect(canonicalAuthorKey('ΟΣ')).toBe('οσ')
   expect(canonicalAuthorKey('\u0130')).toBe('i')
   expect(canonicalAuthorKey('作者：不偷\u200b半日闲（著）')).toBe('不偷半日闲')
+  // NEW-22 stream-safe combining runs (>30 consecutive non-starters insert U+034F matching Go x/text/unicode/norm).
+  expect(canonicalBookKey('A' + '\u0301'.repeat(30))).toBe('\u00e1' + '\u0301'.repeat(29))
+  expect(canonicalBookKey('A' + '\u0301'.repeat(32))).toBe('\u00e1' + '\u0301'.repeat(29) + '\u034f\u0301\u0301')
+  expect(canonicalBookKey('a' + '\u0300'.repeat(31) + 'Z')).toBe('\u00e0' + '\u0300'.repeat(29) + '\u034f\u0300z')
+  expect(canonicalAuthorKey('A' + '\u0301'.repeat(32))).toBe('\u00e1' + '\u0301'.repeat(29) + '\u034f\u0301\u0301')
+  expect(canonicalAuthorKey('a' + '\u0300'.repeat(31) + 'Z')).toBe('\u00e0' + '\u0300'.repeat(29) + '\u034f\u0300z')
   expect(cleanSearchBookTitle('《从金刚功开始肉身成圣》')).toBe('从金刚功开始肉身成圣')
   expect(cleanSearchBookTitle('《从金刚功\u200b开始\u2060肉身成圣》')).toBe('从金刚功开始肉身成圣')
   expect(cleanSearchBookTitle('  Harry   Potter  ')).toBe('Harry Potter')

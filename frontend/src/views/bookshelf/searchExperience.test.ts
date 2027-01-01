@@ -3,6 +3,7 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '@/api/reader'
 import { ApiError, setSession, type Model } from '@/api/client'
+import { clearMutationFenceMemory, createMutationFence } from '@/views/reader/mutationFence'
 import BookshelfView from './BookshelfView.vue'
 
 vi.mock('element-plus', async () => {
@@ -28,8 +29,8 @@ const group=(source_id:string,names:string[]):Model<'SearchGroup'>=>({source_id,
 const a=group('a',['无关','关键词','关键词续集']), b=group('b',['关键词','关键词续集']), c=group('c',['另一部'])
 const response=(groups:Model<'SearchGroup'>[]):Model<'SearchResponse'>=>({keyword:'关键词',groups,failures:[],total:groups.reduce((n,g)=>n+g.items.length,0)})
 const shelfBook={id:'fixture-added',name:'关键词',author:'作者',book_type:'online',status:'unknown',total_chapters:1} as Model<'Book'>
-beforeEach(()=>{ localStorage.clear(); sessionStorage.clear(); owner('alpha'); host=document.createElement('div'); document.body.append(host); vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20}) })
-afterEach(()=>{app?.unmount();app=undefined;host?.remove();owner();localStorage.clear();sessionStorage.clear();vi.restoreAllMocks()})
+beforeEach(()=>{ localStorage.clear(); sessionStorage.clear(); clearMutationFenceMemory(); owner('alpha'); host=document.createElement('div'); document.body.append(host); vi.spyOn(api,'books').mockResolvedValue({items:[],total:0,page:1,page_size:20}) })
+afterEach(()=>{app?.unmount();app=undefined;host?.remove();owner();localStorage.clear();sessionStorage.clear();clearMutationFenceMemory();vi.restoreAllMocks()})
 async function mount() {
   const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:BookshelfView},{path:'/reader/:bookId',component:{render:()=>h('div')}}]})
   await router.push('/');app=createApp({render:()=>h(RouterView)}).use(router);app.mount(host);await nextTick();return router
@@ -516,4 +517,183 @@ it('NEW-14 verifies 409 conflict via authoritative mappings read instead of blin
   find<HTMLButtonElement>('.search-result button').click()
   await vi.waitFor(() => expect(host.textContent).toContain('同源多址冲突'))
   expect(router.currentRoute.value.path).toBe('/')
+})
+
+it('NEW-18 cancels stale navigation after source filter round-trip (all -> B -> all) while reselect request is in flight', async () => {
+  const orphanBook = {
+    id: 'book-orphan',
+    name: '从金刚功开始肉身成圣',
+    author: '作者：不偷半日闲',
+    book_type: 'online',
+    status: 'unknown',
+    total_chapters: 650,
+    active_source_id: null,
+    active_book_url: null,
+    needs_source: true,
+  } as Model<'Book'>
+  vi.spyOn(api, 'books').mockResolvedValue({ items: [orphanBook], total: 1, page: 1, page_size: 20 })
+  vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 2,
+    failures: [],
+    groups: [
+      {
+        source_id: 'src-a',
+        source_name: '源A',
+        items: [{
+          source_id: 'src-a',
+          book_url: 'https://a.fixture.invalid/426/',
+          name: '从金刚功开始肉身成圣',
+          author: '不偷半日闲',
+        }],
+      },
+      {
+        source_id: 'src-b',
+        source_name: '源B',
+        items: [{
+          source_id: 'src-b',
+          book_url: 'https://b.fixture.invalid/426/',
+          name: '从金刚功开始肉身成圣',
+          author: '不偷半日闲',
+        }],
+      },
+    ],
+  } as Model<'SearchResponse'>)
+  vi.spyOn(api, 'mappings').mockResolvedValue([])
+  const pendingMapping = deferred<Model<'BookSourceMapping'>>()
+  vi.spyOn(api, 'addMapping').mockReturnValue(pendingMapping.promise)
+
+  const router = await mount()
+  await vi.waitFor(() => expect(host.textContent).toContain('需要重新选源'))
+  submit('从金刚功开始肉身成圣')
+  await vi.waitFor(() => expect(names()).toEqual(['从金刚功开始肉身成圣']))
+
+  // Start reselect on A, filter to B, then restore to all (effective variant round-trips A -> B -> A).
+  find<HTMLButtonElement>('.search-result button').click()
+  await vi.waitFor(() => expect(api.addMapping).toHaveBeenCalledTimes(1))
+
+  select('按来源筛选已返回结果', 'src-b')
+  await nextTick()
+  select('按来源筛选已返回结果', '')
+  await nextTick()
+
+  pendingMapping.resolve({
+    id: 'm-a',
+    book_id: 'book-orphan',
+    source_id: 'src-a',
+    book_url: 'https://a.fixture.invalid/426/',
+    sync_status: 'pending',
+  } as Model<'BookSourceMapping'>)
+  await nextTick()
+  await nextTick()
+
+  expect(router.currentRoute.value.path).toBe('/')
+})
+
+it('NEW-19 protects addBook unknown ACK with mutationFence and reconciles via authoritative books/mappings lookup', async () => {
+  const hiddenOrphan = {
+    id: 'book-page-2',
+    name: '从金刚功开始肉身成圣',
+    author: '作者：不偷半日闲',
+    book_type: 'online',
+    status: 'unknown',
+    total_chapters: 650,
+    active_source_id: null,
+    active_book_url: null,
+    needs_source: true,
+  } as Model<'Book'>
+  vi.spyOn(api, 'books')
+    .mockResolvedValueOnce({ items: [], total: 25, page: 1, page_size: 20 })
+    .mockResolvedValueOnce({ items: [], total: 25, page: 1, page_size: 20 })
+    .mockResolvedValueOnce({ items: [hiddenOrphan], total: 1, page: 1, page_size: 20 })
+  vi.spyOn(api, 'mappings').mockResolvedValueOnce([{
+    id: 'm-sudugu',
+    book_id: 'book-page-2',
+    source_id: 'src-sudugu',
+    book_url: 'https://www.sudugu520.com/426/',
+    sync_status: 'pending',
+  } as Model<'BookSourceMapping'>])
+  vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 1,
+    failures: [],
+    groups: [{
+      source_id: 'src-sudugu',
+      source_name: '速读谷',
+      items: [{
+        source_id: 'src-sudugu',
+        book_url: 'https://www.sudugu520.com/426/',
+        name: '从金刚功开始肉身成圣',
+        author: '不偷半日闲',
+      }],
+    }],
+  } as Model<'SearchResponse'>)
+  const addBookSpy = vi.spyOn(api, 'addBook')
+    .mockRejectedValueOnce(new ApiError(503, 'service_unavailable', { error: { code: 'service_unavailable' } }))
+
+  const router = await mount()
+  submit('从金刚功开始肉身成圣')
+  await vi.waitFor(() => expect(names()).toEqual(['从金刚功开始肉身成圣']))
+
+  // 1st click: 503 unknown ACK -> retained in fence.
+  find<HTMLButtonElement>('.search-result button').click()
+  await vi.waitFor(() => expect(host.textContent).toContain('尚未确认'))
+  expect(addBookSpy).toHaveBeenCalledTimes(1)
+
+  // 2nd click: authoritative books lookup still misses -> refuses blind POST retry.
+  find<HTMLButtonElement>('.search-result button').click()
+  await vi.waitFor(() => expect(api.books).toHaveBeenCalledTimes(2))
+  expect(addBookSpy).toHaveBeenCalledTimes(1)
+  expect(router.currentRoute.value.path).toBe('/')
+
+  // 3rd click: authoritative books + mappings lookup confirms commit -> clears fence and navigates without re-POSTing.
+  find<HTMLButtonElement>('.search-result button').click()
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/reader/book-page-2'))
+  expect(addBookSpy).toHaveBeenCalledTimes(1)
+})
+
+it('NEW-20 shares in-memory mutationFence across components when sessionStorage quota fails', async () => {
+  const orphanBook = {
+    id: 'book-orphan',
+    name: '从金刚功开始肉身成圣',
+    author: '作者：不偷半日闲',
+    book_type: 'online',
+    status: 'unknown',
+    total_chapters: 650,
+    active_source_id: null,
+    active_book_url: null,
+    needs_source: true,
+  } as Model<'Book'>
+  vi.spyOn(api, 'books').mockResolvedValue({ items: [orphanBook], total: 1, page: 1, page_size: 20 })
+  vi.spyOn(api, 'search').mockResolvedValue({
+    keyword: '从金刚功开始肉身成圣',
+    total: 1,
+    failures: [],
+    groups: [{
+      source_id: 'src-sudugu',
+      source_name: '速读谷',
+      items: [{
+        source_id: 'src-sudugu',
+        book_url: 'https://www.sudugu520.com/426/',
+        name: '从金刚功开始肉身成圣',
+        author: '不偷半日闲',
+      }],
+    }],
+  } as Model<'SearchResponse'>)
+  vi.spyOn(api, 'mappings').mockResolvedValue([])
+  vi.spyOn(api, 'addMapping').mockRejectedValueOnce(new ApiError(503, 'service_unavailable', { error: { code: 'service_unavailable' } }))
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('QuotaExceededError', 'QuotaExceededError') })
+
+  await mount()
+  await vi.waitFor(() => expect(host.textContent).toContain('需要重新选源'))
+  submit('从金刚功开始肉身成圣')
+  await vi.waitFor(() => expect(names()).toEqual(['从金刚功开始肉身成圣']))
+
+  find<HTMLButtonElement>('.search-result button').click()
+  await vi.waitFor(() => expect(host.textContent).toContain('尚未确认'))
+
+  // A separate fence instance (as created by SourceSwitcher.vue) MUST still observe the unconfirmed intent.
+  const switcherFence = createMutationFence()
+  const intent = switcherFence.get(switcherFence.key('alpha', 'book-orphan', 'source'))
+  expect(intent).toMatchObject({ kind: 'mapping', source: 'src-sudugu', url: 'https://www.sudugu520.com/426/' })
 })

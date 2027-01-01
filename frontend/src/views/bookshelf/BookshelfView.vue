@@ -166,6 +166,21 @@ const results = computed(() => sortSearchResults(filterMultiSource(allResults.va
     cover: pickResultCover(current, variants, failedSearchCovers.value),
   }]
 }))
+const cardVariantTracker = new Map<string, { key: string; epoch: number }>()
+let cardVariantEpochCounter = 0
+watch(results, next => {
+  const activeKeys = new Set<string>()
+  for (const card of next) {
+    activeKeys.add(card.key)
+    const prev = cardVariantTracker.get(card.key)
+    if (!prev || prev.key !== card.current.key) {
+      cardVariantTracker.set(card.key, { key: card.current.key, epoch: ++cardVariantEpochCounter })
+    }
+  }
+  for (const key of [...cardVariantTracker.keys()]) {
+    if (!activeKeys.has(key)) cardVariantTracker.delete(key)
+  }
+}, { flush: 'sync', immediate: true })
 const removing = ref(false)
 let removeSerial = 0
 function resetRemoval() { ++removeSerial; removing.value = false }
@@ -575,6 +590,7 @@ function stopSearch() {
 }
 function resetSearchResults() {
   searchResultGeneration++
+  cardVariantTracker.clear()
   cancelSearch()
   searchOwner.value = undefined; searchGeneration.value = undefined
   searchState.value = 'idle'; search.value = undefined; partialGroups.value = []
@@ -644,12 +660,15 @@ async function add(book: Model<'SearchBook'>, resultKey?: string) {
   const cardKey = resultKey ?? bookGroupIdentity(book.name, book.author)
   const startedSearchGen = searchResultGeneration
   const startedVariantSerial = variantSelectionSerial
+  const startedCardEpoch = cardVariantTracker.get(cardKey)?.epoch
   resetAddedBook()
   const noticeSerial=addNoticeSerial
   const current=()=>token===addToken&&session===getSessionGeneration()&&getSession()?.user.id===owner
   const show=()=>current()&&noticeSerial===addNoticeSerial&&!disposed&&!pageHidden
   const stillSelected = () => {
     if (!show() || searchResultGeneration !== startedSearchGen || variantSelectionSerial !== startedVariantSerial) return false
+    const tracked = cardVariantTracker.get(cardKey)
+    if (!tracked || tracked.epoch !== startedCardEpoch || tracked.key !== identity) return false
     const card = results.value.find(item => item.key === cardKey)
     return Boolean(card && card.current.key === identity)
   }
@@ -718,7 +737,67 @@ async function add(book: Model<'SearchBook'>, resultKey?: string) {
       readForReselect(needsSourceBook, book)
       return
     }
-    const added=await api.addBook(book)
+    const cleanUrl = book.book_url.trim()
+    const canonicalIdentity = canonicalBookKey(book.name) ? canonicalBookIdentity(book.name, book.author) : identity
+    const addBookFenceKey = sourceFence.key(owner, canonicalIdentity, 'add-book:' + book.source_id)
+    const uncertainAdd = sourceFence.get(addBookFenceKey)
+    if (uncertainAdd) {
+      const pageRes = await withDeadline(signal => api.books(1, book.name.trim(), signal))
+      if (!current() || disposed || pageHidden) return
+      const found = pageRes.items.find(b =>
+        (b.active_source_id === uncertainAdd.source && b.active_book_url?.trim() === uncertainAdd.url)
+        || (Boolean(canonicalBookKey(book.name)) && canonicalBookIdentity(b.name, b.author) === canonicalIdentity),
+      )
+      if (!found) {
+        if (show()) error.value = '上一次加入书架结果尚未确认，请稍后刷新核对后再试'
+        return
+      }
+      if (bookNeedsSource(found)) {
+        const verifiedMappings = await withDeadline(signal => api.mappings(found.id, signal))
+        if (!current() || disposed || pageHidden) return
+        const bound = verifiedMappings.some(m => m.source_id === uncertainAdd.source && m.book_url?.trim() === uncertainAdd.url)
+        if (!bound) {
+          if (show()) error.value = '上一次加入书架或绑定书源结果尚未确认，请稍后刷新核对后再试'
+          return
+        }
+        sourceFence.complete(addBookFenceKey, uncertainAdd)
+        if (show() && searchResultGeneration === startedSearchGen && canonicalBookKey(found.name)) {
+          reselectBooks.value = { ...reselectBooks.value, [canonicalBookIdentity(found.name, found.author)]: found }
+        }
+        if (stillSelected()) {
+          readForReselect(found, book)
+          return
+        }
+        await load()
+        return
+      }
+      sourceFence.complete(addBookFenceKey, uncertainAdd)
+      addedUrls.value[identity] = found.id
+      if (show()) {
+        showNotice(`《${found.name}》已加入书架`, true)
+        importedBook.value = undefined; importNotice.value = ''
+        addedBook.value = found; addNotice.value = notice.value
+      }
+      await load()
+      return
+    }
+    let addingBookFence: ReturnType<typeof sourceFence.begin> | undefined = sourceFence.begin(addBookFenceKey, { kind: 'add-book', source: book.source_id, url: cleanUrl })
+    let added: Model<'Book'>
+    try {
+      const addRequest = api.addBook(book)
+      added = await withDeadline(() => addRequest)
+      sourceFence.complete(addBookFenceKey, addingBookFence); addingBookFence = undefined
+    } catch (e) {
+      if (addingBookFence && definiteMutationRejection(e)) {
+        sourceFence.complete(addBookFenceKey, addingBookFence); addingBookFence = undefined
+        throw e
+      }
+      if (addingBookFence) {
+        if (show()) error.value = '加入书架结果尚未确认，请稍后重新点击核对，避免重复提交'
+        return
+      }
+      throw e
+    }
     if(!current()||disposed||pageHidden)return
     if (bookNeedsSource(added)) {
       if (show() && searchResultGeneration === startedSearchGen && canonicalBookKey(added.name)) {

@@ -1,27 +1,43 @@
 import { ApiError } from '@/api/client'
 
 export type MutationIntent = {
-  kind: 'mapping' | 'mapping-delete' | 'switch' | 'override' | 'clear'
+  kind: 'mapping' | 'mapping-delete' | 'switch' | 'override' | 'clear' | 'add-book'
   source?: string
   url?: string
   mappingId?: string
 }
 type PendingMutation = MutationIntent & { token: string }
 
+// Share in-memory fallback state across components in this tab so cross-page
+// fences (e.g. BookshelfView <-> SourceSwitcher) still agree when sessionStorage
+// is unavailable or hits quota limits.
+const sharedFallback = new Map<string, PendingMutation>()
+const sharedFailedWrites = new Set<string>()
+// Only durable editor operations use this cleanup journal. A failed local
+// removal of a known result must not be misreported as an unknown server write.
+const sharedKnownCleanup = new Map<string, PendingMutation>()
+
+export function clearMutationFenceMemory() {
+  sharedFallback.clear()
+  sharedFailedWrites.clear()
+  sharedKnownCleanup.clear()
+}
+
 // Keep uncertainty across dialog close/remount/reload in this tab.
 // No automatic retry: a fresh authoritative read must establish the requested state.
 export function createMutationFence() {
-  const fallback = new Map<string, PendingMutation>()
-  const failedWrites = new Set<string>()
-  // Only durable editor operations use this cleanup journal. A failed local
-  // removal of a known result must not be misreported as an unknown server write.
-  const knownCleanup = new Map<string, PendingMutation>()
+  const fallback = sharedFallback
+  const failedWrites = sharedFailedWrites
+  const knownCleanup = sharedKnownCleanup
   const key = (owner: string, book: string, scope: string) => 'ylreader:unconfirmed-reader:' + JSON.stringify([owner,book,scope])
   function get(k: string): PendingMutation | undefined {
     try {
       const raw = sessionStorage.getItem(k)
       if (raw) return JSON.parse(raw) as PendingMutation
-      if (!failedWrites.has(k)) return undefined
+      if (!failedWrites.has(k)) {
+        fallback.delete(k)
+        return undefined
+      }
     } catch { /* Memory fallback if unavailable. */ }
     return fallback.get(k)
   }

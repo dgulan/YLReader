@@ -61,7 +61,7 @@ export const api = {
     const path = '/search?keyword=' + id(keyword) + (onGroup && onProbe ? '&scan=true' : '') + (dedup.length ? '&source_ids=' + dedup.map(id).join(',') : '')
     return onGroup ? requestSearchStream(path, signal, onGroup, onProbe) : request<Model<'SearchResponse'>>(path, { signal })
   },
-  addBook: (book: Model<'SearchBook'>) => request<Model<'Book'>>('/books', { method: 'POST', ...jsonBody({ source_id: book.source_id, book_url: book.book_url, name: book.name, author: book.author ?? '', cover_url: book.cover_url ?? null }) }),
+  addBook: (book: Model<'SearchBook'>, signal?: AbortSignal) => request<Model<'Book'>>('/books', { method: 'POST', signal, ...jsonBody({ source_id: book.source_id, book_url: book.book_url, name: book.name, author: book.author ?? '', cover_url: book.cover_url ?? null }) }),
   chapters: (bookId: string, refresh = false, sourceId?: string, signal?: AbortSignal) => request<Model<'ChapterList'>>(`/books/${id(bookId)}/chapters?refresh=${refresh}${sourceId ? `&source_id=${id(sourceId)}` : ''}`, { signal }),
   content: (bookId: string, index: number, signal?: AbortSignal, refresh = false) =>
     request<Model<'ChapterContent'>>(`/books/${id(bookId)}/content?chapter_index=${index}${refresh ? '&refresh=true' : ''}`, { signal, cache: 'no-store' }),
