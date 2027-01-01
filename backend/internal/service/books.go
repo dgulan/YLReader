@@ -246,18 +246,19 @@ func (s *BookService) Create(ctx context.Context, userID uuid.UUID, in CreateBoo
 	in.Author = strings.TrimSpace(in.Author)
 	in.BookURL = bookURL
 
+	add := onlineBookAdd{CreateBookInput: in, recovering: make(map[uuid.UUID]bool)}
 	cover := normalizeCoverURL(derefString(in.CoverURL), bookURL)
 	if cover == nil && s.ft != nil {
 		// An already covered book can be merged atomically without fetching
 		// an image we cannot use. Never hold the transaction over a fetch.
-		book, status, err := s.addOnlineBookWithRetry(ctx, userID, in, nil, true)
+		book, status, err := s.addOnlineBookWithRetry(ctx, userID, add, nil, true)
 		if !errors.Is(err, errAddNeedsCoverLookup) {
 			return book, status, err
 		}
 		cover = s.fetchBookCover(ctx, src, bookURL)
 	}
 
-	return s.addOnlineBookWithRetry(ctx, userID, in, cover, false)
+	return s.addOnlineBookWithRetry(ctx, userID, add, cover, false)
 }
 
 var (
@@ -265,7 +266,21 @@ var (
 	errBookIdentityChanged = errors.New("book normalized identity changed while awaiting lock")
 )
 
-func (s *BookService) addOnlineBookWithRetry(ctx context.Context, userID uuid.UUID, in CreateBookInput, cover *string, existingCoverOnly bool) (*repository.Book, int, error) {
+// One Create may use multiple transactions for a cover lookup or retries.
+// Remember recovery by ID: the same normalized name can resolve to a different
+// book after a concurrent rename.
+type onlineBookAdd struct {
+	CreateBookInput
+	recovering map[uuid.UUID]bool
+}
+
+func (a onlineBookAdd) observe(book *repository.Book) {
+	if book.ActiveSourceID == nil {
+		a.recovering[book.ID] = true
+	}
+}
+
+func (s *BookService) addOnlineBookWithRetry(ctx context.Context, userID uuid.UUID, in onlineBookAdd, cover *string, existingCoverOnly bool) (*repository.Book, int, error) {
 	const maxAttempts = 3
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		book, status, err := s.addOnlineBook(ctx, userID, in, cover, existingCoverOnly)
@@ -287,7 +302,7 @@ func (s *BookService) addOnlineBookWithRetry(ctx context.Context, userID uuid.UU
 	return nil, 0, fmt.Errorf("%w: concurrent book identity change", repository.ErrVersionConflict)
 }
 
-func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in CreateBookInput, cover *string, existingCoverOnly bool) (*repository.Book, int, error) {
+func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in onlineBookAdd, cover *string, existingCoverOnly bool) (*repository.Book, int, error) {
 	normName := textnorm.NormalizeBook(in.Name)
 	normAuthor := textnorm.NormalizeAuthor(in.Author)
 
@@ -303,7 +318,7 @@ func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in Cr
 		if existing.BookType != repository.BookTypeOnline {
 			return nil, 0, fmt.Errorf("%w: local book with same title and author already exists", repository.ErrDuplicate)
 		}
-		wasNeedsSource := existing.ActiveSourceID == nil
+		in.observe(existing)
 		// Lock source before book (matching MappingService.Switch) so concurrent
 		// source deletion, mapping adds, and needs_source merges serialize cleanly.
 		src, srcErr := s.sources.GetForShare(ctx, tx, userID, in.SourceID)
@@ -326,13 +341,14 @@ func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in Cr
 		if err != nil {
 			return nil, 0, err
 		}
+		in.observe(existing)
 		if existing.NormalizedName != normName || existing.NormalizedAuthor != normAuthor {
 			return nil, 0, errBookIdentityChanged
 		}
 		if existing.BookType != repository.BookTypeOnline {
 			return nil, 0, fmt.Errorf("%w: local book with same title and author already exists", repository.ErrDuplicate)
 		}
-		if existing.ActiveSourceID == nil || wasNeedsSource {
+		if in.recovering[existing.ID] {
 			count, matched, cerr := s.mappings.CountBySource(ctx, tx, userID, existing.ID, in.SourceID, in.BookURL)
 			if cerr != nil {
 				return nil, 0, cerr
