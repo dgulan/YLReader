@@ -37,7 +37,7 @@ export async function loginToShelf(page: Page, record: RecordEvent): Promise<num
         const path = new URL(typeof input === 'string' ? input : input instanceof Request ? input.url : input.toString(), location.href).pathname
         const response = await fetchBefore.call(window, input, options)
         if (path === '/api/v1/auth/login') {
-          note('login-headers', { status: response.status })
+          note('login-headers', { status: response.status, hasSessionReceipt: Boolean(response.headers.get('X-YLReader-Session')) })
           const jsonBefore = response.json.bind(response)
           response.json = async () => {
             note('login-json-start')
@@ -46,11 +46,6 @@ export async function loginToShelf(page: Page, record: RecordEvent): Promise<num
           }
         }
         return response
-      }
-      const setBefore = Storage.prototype.setItem
-      Storage.prototype.setItem = function (key, value) {
-        setBefore.call(this, key, value)
-        if (this === sessionStorage && key === 'yreader-session') note('session-written', { present: !!value })
       }
     })
   }
@@ -85,13 +80,11 @@ export async function loginToShelf(page: Page, record: RecordEvent): Promise<num
     return response.status()
   } finally {
     const state = await page.evaluate(() => {
-      let session = false
-      try { const value = JSON.parse(sessionStorage.getItem('yreader-session') ?? 'null'); session = typeof value?.access_token === 'string' && typeof value?.user?.id === 'string' } catch { /* Only a boolean is recorded. */ }
       const resources = (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
         .filter(entry => new URL(entry.name).pathname.startsWith('/assets/')).slice(-60)
         .map(entry => ({ path: new URL(entry.name).pathname, start: Math.round(entry.startTime), end: Math.round(entry.responseEnd), duration: Math.round(entry.duration) }))
       const links = [...document.querySelectorAll<HTMLLinkElement>('link[href]')].map(link => ({ path: new URL(link.href).pathname, rel: link.rel, sheet: !!link.sheet }))
-      return { path: location.pathname, visibility: document.visibilityState, session, resources, links }
+      return { path: location.pathname, visibility: document.visibilityState, resources, links }
     }).catch(() => ({ unavailable: true }))
     log('login-final-state', state)
     if (!completed && diagnostic) {

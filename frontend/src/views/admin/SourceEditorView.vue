@@ -9,7 +9,7 @@ import { jsonObject, sourcePatch, sourceObjectText } from './sourceDraft'
 const route = useRoute(), router = useRouter(), source = ref<Model<'Source'>>()
 const name = ref(''), group = ref(''), enabled = ref(true), rules = ref('{}'), header = ref('{}'), error = ref(''), notice = ref(''), busy = ref(false), stale = ref(false)
 const ruleType = ref<Model<'DebugRequest'>['rule_type']>('content'), rule = ref(''), input = ref(''), url = ref(''), debug = ref<Model<'DebugResult'>>(), debugError = ref(''), debugging = ref(false)
-const sourceId = computed(() => String(route.params.sourceId)), readonly = computed(() => source.value?.book_source_type === 3)
+const sourceId = computed(() => typeof route.params.sourceId === 'string' ? route.params.sourceId : ''), readonly = computed(() => source.value?.book_source_type === 3)
 const draftSignature = () => JSON.stringify([name.value, group.value, enabled.value, rules.value, header.value])
 const savedDraft = ref('')
 type SourceDraft={name:string;group:string;enabled:boolean;rules:string;header:string}
@@ -60,7 +60,7 @@ onBeforeRouteLeave(confirmLeave)
 onBeforeRouteUpdate(confirmLeave)
 const columns = [{ key: 'index', dataKey: 'index', title: '步骤', width: 70 }, { key: 'mode', dataKey: 'mode', title: '模式', width: 85 }, { key: 'expr', dataKey: 'expr', title: '表达式', width: 260 }, { key: 'output_preview', dataKey: 'output_preview', title: '输出预览', width: 300 }, { key: 'error_code', dataKey: 'error_code', title: '错误', width: 180 }]
 async function load() {
-  if (!ownsEditor()) return
+  if (!ownsEditor() || !sourceId.value) return
   const token = ++generation, id = sourceId.value
   busy.value = true
   debugging.value = false

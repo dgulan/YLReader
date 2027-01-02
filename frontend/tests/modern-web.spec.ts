@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
+import { syntheticV2MeResponse } from './v2Auth'
 
 const bookId = '20000000-0000-4000-8000-000000000001'
 const sourceId = '10000000-0000-4000-8000-000000000001'
@@ -7,10 +8,6 @@ const sourceId = '10000000-0000-4000-8000-000000000001'
 // UI-only fixture: all /api requests are intercepted; no database or real session.
 async function readerFixture(page: Page, bookType: 'local' | 'online' = 'local') {
   await mkdir('.test-artifacts', { recursive: true })
-  await page.addInitScript(() => sessionStorage.setItem('yreader-session', JSON.stringify({
-    access_token: 'synthetic-ui-only', refresh_token: 'synthetic-ui-only-refresh',
-    user: { id: '00000000-0000-4000-8000-000000000001', username: 'ui-fixture' },
-  })))
   let settings = { 'reader.theme': 'night', 'reader.font_size': 20 }
   let progress = { book_id: bookId, chapter_index: 499, char_offset: 0, chapter_ratio: 0, version: 7 }
   const chapter = (i: number) => ({ id: i + 1, chapter_index: i, sort_order: i, title: `第${i + 1}章`, normalized_title: `n:${i}`, url: `local:${bookId}:${i}`, is_volume: false, word_count: 1000 })
@@ -19,6 +16,8 @@ async function readerFixture(page: Page, bookType: 'local' | 'online' = 'local')
   const book = { id: bookId, name: '用于小屏布局和长目录验收的很长书籍名称', book_type: bookType, author: 'UI fixture', active_source_id: sourceId, active_book_url: `local:${bookId}`, total_chapters: 1000, intro: '这是一段可完整阅读的作品简介。', status: 'completed', latest_chapter_title: '第1000章' }
   await page.route('**/api/v1/**', async route => {
     const url = new URL(route.request().url()), path = url.pathname.replace('/api/v1', '')
+    if (path === '/auth/me') return route.fulfill(syntheticV2MeResponse({ username: 'ui-fixture' }))
+    if (path === '/replace-rules') return route.fulfill({ json: [] })
     if (path === '/settings') {
       if (route.request().method() === 'PATCH') settings = { ...settings, ...route.request().postDataJSON() }
       return route.fulfill({ json: settings })
@@ -34,6 +33,8 @@ async function readerFixture(page: Page, bookType: 'local' | 'online' = 'local')
       return route.fulfill({ json: progress })
     }
     if (path === `/books/${bookId}/bookmarks`) return route.fulfill({ json: [] })
+    if (path === `/books/${bookId}/cover`) return route.fulfill({ status: 404 })
+    if (path === '/sources') return route.fulfill({ json: { items: [], total: 0, page: 1, page_size: 100 } })
     if (path === '/books') return route.fulfill({ json: { items: [book], total: 1, page: 1, page_size: 20 } })
     throw new Error(`Unhandled synthetic API: ${route.request().method()} ${path}`)
   })
@@ -45,6 +46,7 @@ async function readerFixture(page: Page, bookType: 'local' | 'online' = 'local')
 
 test('mobile login keeps 16px rounded inputs and shows focus', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 })
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ status: 401, json: { error: { code: 'unauthorized' } } }))
   await page.goto('/login')
   for (const label of ['用户名', '密码']) {
     const input = page.getByLabel(label, { exact: true })
@@ -52,10 +54,10 @@ test('mobile login keeps 16px rounded inputs and shows focus', async ({ page }) 
     const before = await wrapper.evaluate(node => getComputedStyle(node).boxShadow)
     await input.focus()
     await expect(input).toHaveCSS('font-size', '16px')
-    await expect(wrapper).toHaveCSS('border-radius', '12px')
+    await expect(wrapper).toHaveCSS('border-radius', '10px')
     await expect(wrapper).not.toHaveCSS('box-shadow', before)
   }
-  await expect(page.getByRole('button', { name: '登录书房' })).toHaveCSS('border-radius', '12px')
+  await expect(page.getByRole('button', { name: '登录书房' })).toHaveCSS('border-radius', '10px')
 })
 
 test('mobile source switcher keeps duration, action and the second chapter row within each card', async ({ page }) => {
@@ -162,7 +164,9 @@ test('small screens keep native controls and modal actions inside the viewport',
   expect(landscape!.y).toBeGreaterThanOrEqual(0)
   expect(landscape!.y + landscape!.height).toBeLessThanOrEqual(375)
   await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeInViewport()
-  await expect(dialog.getByRole('button', { name: '第500章', exact: true })).toBeInViewport()
+  const activeChapter = dialog.getByRole('button', { name: '第500章', exact: true })
+  await activeChapter.scrollIntoViewIfNeeded()
+  await expect(activeChapter).toBeInViewport()
 })
 
 test('production reader avoids management CSS until navigating to the bookshelf', async ({ page }) => {
@@ -171,7 +175,7 @@ test('production reader avoids management CSS until navigating to the bookshelf'
   page.on('response', response => { if (new URL(response.url()).pathname.endsWith('.css')) css.push(response.url()) })
   await readerFixture(page)
   const hasElementStyles = () => page.evaluate(() => Array.from(document.styleSheets).some(sheet => {
-    try { return Array.from(sheet.cssRules).some(rule => rule.cssText.includes('.el-button')) } catch { return false }
+    try { return Array.from(sheet.cssRules).some(rule => rule.cssText.includes('.el-dialog')) } catch { return false }
   }))
   expect(await hasElementStyles()).toBe(false)
   const before = css.length

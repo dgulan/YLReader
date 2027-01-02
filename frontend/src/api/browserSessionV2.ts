@@ -280,10 +280,19 @@ export class BrowserSessionV2 {
   }
 
   async devices(after?: string) {
-    const g=this.generation, owner=this.account?.id
+    const g=this.generation, owner=this.account?.id, device=this.device
     if (!owner || this.status!=='signed-in') throw new BrowserSessionError(401,'account_not_confirmed')
-    const r=await this.perform('/auth/sessions'+(after?'?after='+encodeURIComponent(after):''),{},owner,this.device)
-    const payload=await r.json().catch(()=>null)
+    const { r, payload } = await withDeadline(async signal => {
+      const r=await this.perform('/auth/sessions'+(after?'?after='+encodeURIComponent(after):''),{signal},owner,device)
+      throwIfAborted(signal)
+      if (this.generation!==g) {
+        await r.body?.cancel().catch(()=>{})
+        throw new BrowserSessionError(409,'stale_session_projection')
+      }
+      const payload=await r.json().catch(()=>null)
+      throwIfAborted(signal)
+      return { r, payload }
+    })
     if (this.generation!==g) throw new BrowserSessionError(409,'stale_session_projection')
     if (r.status===401) this.publish('signed-out',null)
     if (r.status===409 && payload?.error?.code==='session_account_changed') this.invalidate()

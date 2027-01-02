@@ -1,10 +1,9 @@
 import { expect, test } from '@playwright/test'
+import { installSyntheticV2Session } from './v2Auth'
 
 for (const overwrite of [undefined, false, true]) {
   test(`source import duplicate dialog decision: ${overwrite}`, async ({ page }) => {
-    await page.addInitScript(() => sessionStorage.setItem('yreader-session', JSON.stringify({
-      access_token: 'synthetic', refresh_token: 'synthetic-refresh', user: { id: 'synthetic-reader' },
-    })))
+    await installSyntheticV2Session(page, { username: 'synthetic-reader' })
     const old = { bookSourceUrl: 'https://old.example/', bookSourceName: '更新规则' }
     const added = { bookSourceUrl: 'https://new.example/', bookSourceName: '新书源' }
     const submissions: { conflict_mode: string; data: string }[] = []
@@ -26,6 +25,7 @@ for (const overwrite of [undefined, false, true]) {
         duplicate_count: 1, duplicates: [{ book_source_url: old.bookSourceUrl, book_source_name: '旧书源示例' }] } })
     })
     await page.goto('/admin')
+    await page.getByRole('button', { name: '展开导入', exact: true }).click()
     await page.getByRole('textbox', { name: '书源 JSON', exact: true }).fill(JSON.stringify([old, added]))
     const commit = page.getByRole('button', { name: '确认导入', exact: true })
     await expect(commit).toBeDisabled()
@@ -56,9 +56,7 @@ for (const overwrite of [undefined, false, true]) {
 
 for (const overwrite of [false, true]) {
   test(`online source import duplicate dialog decision: ${overwrite}`, async ({ page }) => {
-    await page.addInitScript(() => sessionStorage.setItem('yreader-session', JSON.stringify({
-      access_token: 'synthetic', refresh_token: 'synthetic-refresh', user: { id: 'synthetic-reader' },
-    })))
+    await installSyntheticV2Session(page, { username: 'synthetic-reader' })
     const url = 'https://example.com/sources.json', writes: string[] = []
     await page.route('**/api/v1/settings', route => route.fulfill({ json: {} }))
     await page.route('**/api/v1/sources?*', route => route.fulfill({ json: { items: [], page: 1, page_size: 100, total: 0 } }))
@@ -67,6 +65,7 @@ for (const overwrite of [false, true]) {
       expect(body.url).toBe(url)
       if (body.dry_run) return route.fulfill({ json: {
         dry_run: true, imported: 1, skipped: 1, updated: 0, failed: [],
+        payload_sha256: 'a'.repeat(64),
         duplicate_count: 1, duplicates: [{ book_source_url: 'https://old.example/', book_source_name: '旧在线书源' }],
       } })
       writes.push(body.conflict_mode)
@@ -75,6 +74,7 @@ for (const overwrite of [false, true]) {
       } })
     })
     await page.goto('/admin')
+    await page.getByRole('button', { name: '展开导入', exact: true }).click()
     await page.getByRole('textbox', { name: '在线书源网址', exact: true }).fill(url)
     await page.getByRole('button', { name: '网址预检' }).click()
     await expect(page.getByText('预检：可导入 1，跳过 1，失败 0。确认后才会保存。', { exact: true })).toBeVisible()
@@ -91,13 +91,11 @@ for (const overwrite of [false, true]) {
 
 test('mobile source cards support selecting and deleting the current page', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 })
-  await page.addInitScript(() => sessionStorage.setItem('yreader-session', JSON.stringify({
-    access_token: 'synthetic', refresh_token: 'synthetic-refresh', user: { id: 'synthetic-reader' },
-  })))
+  await installSyntheticV2Session(page, { username: 'synthetic-reader' })
   let items = [
-    { id: 'local', book_source_type: 3, book_source_name: '本地书库', enabled: true },
+    { id: 'local', book_source_type: 3, book_source_name: '本地书库', book_source_url: 'local://builtin', book_source_group: '', enabled: true },
     { id: 'first', book_source_type: 0, book_source_name: '第一书源', book_source_url: 'https://first.example/path', book_source_group: '试用', enabled: true },
-    { id: 'second', book_source_type: 0, book_source_name: '第二书源', book_source_url: 'https://second.example/path', enabled: false },
+    { id: 'second', book_source_type: 0, book_source_name: '第二书源', book_source_url: 'https://second.example/path', book_source_group: '', enabled: false },
   ]
   const deleted: string[] = []
   await page.route('**/api/v1/settings', route => route.fulfill({ json: {} }))

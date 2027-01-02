@@ -116,10 +116,14 @@ else
     echo "错误：已有证书 $TLS_DIR/fullchain.pem 未通过服务端用途（serverAuth）、当前局域网 IP（${LAN_IP}）与回环地址（127.0.0.1）SAN 或 CA 链校验，拒绝复用。请更换空目录，或在确认无旧客户端依赖后清理 ${TLS_DIR} 与 ${CA_DIR} 后重新初始化。" >&2
     exit 1
   fi
+  if grep -Eq -- '-----BEGIN ENCRYPTED PRIVATE KEY-----|Proc-Type:.*ENCRYPTED' "$TLS_DIR/key.pem"; then
+    echo "错误：已有私钥 $TLS_DIR/key.pem 为加密 PEM 私钥，服务端仅支持无口令 PEM 私钥，拒绝复用。请更换空目录，或在确认无旧客户端依赖后提供无口令私钥或清理 ${TLS_DIR} 与 ${CA_DIR} 后重新初始化。" >&2
+    exit 1
+  fi
   CERT_PUB="$("$OPENSSL_BIN" x509 -in "$TLS_DIR/fullchain.pem" -pubkey -noout 2>/dev/null || true)"
-  KEY_PUB="$("$OPENSSL_BIN" pkey -in "$TLS_DIR/key.pem" -pubout 2>/dev/null || true)"
+  KEY_PUB="$("$OPENSSL_BIN" pkey -in "$TLS_DIR/key.pem" -passin pass: -pubout </dev/null 2>/dev/null || true)"
   if [[ -z "$CERT_PUB" || "$CERT_PUB" != "$KEY_PUB" ]]; then
-    echo "错误：已有证书 $TLS_DIR/fullchain.pem 与私钥 $TLS_DIR/key.pem 不匹配，拒绝复用。" >&2
+    echo "错误：已有证书 $TLS_DIR/fullchain.pem 与无口令私钥 $TLS_DIR/key.pem 不匹配或私钥无法无交互解析，拒绝复用。" >&2
     exit 1
   fi
 fi

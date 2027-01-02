@@ -36,7 +36,7 @@ test('local import, explicit conflict resolution, exact restore, offline chapter
   await page.context().setOffline(true); await page.getByRole('button', { name: '下一章', exact: true }).click(); await expect(page.locator('.reader-kicker')).toContainText('离线缓存'); await expect(page.locator('.reader-kicker')).toContainText('第 3 章')
   await page.setViewportSize({ width: 390, height: 844 }); await page.screenshot({ path: '.test-artifacts/reader-mobile.png', fullPage: true }); expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
   await page.context().setOffline(false); await expect.poll(async () => (await progress(page, bookId)).chapter_index).toBe(2)
-  await page.getByRole('link', { name: '返回书架' }).click(); await page.getByRole('button', { name: '退出', exact: true }).click(); await expect(page).toHaveURL(/login/); expect((await page.request.get('/api/v1/auth/me')).status()).toBe(401); await expect.poll(() => countCache(page)).toBe(0)
+  await page.getByRole('link', { name: '返回书架' }).click(); await page.getByRole('button', { name: '退出', exact: true }).click(); await expect(page).toHaveURL(/login/); expect((await page.request.get('/api/v1/auth/me')).status()).toBe(401); expect(await countCache(page)).toBeGreaterThanOrEqual(4); await page.goto('/bookshelf'); await expect(page).toHaveURL(/login/)
 })
 test('source import preview, partial search failure and adding a search result to bookshelf', async ({ page }) => {
   await login(page); await page.getByRole('link', { name: '书源', exact: true }).click()

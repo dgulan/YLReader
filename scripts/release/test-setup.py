@@ -1314,7 +1314,8 @@ class PayloadLockTest(unittest.TestCase):
         self.assertIn('openssl verify -purpose sslserver -CAfile "$TLS_DIR/ca.pem" -verify_ip "$LAN_IP" "$TLS_DIR/fullchain.pem"', normalized)
         self.assertIn('openssl verify -purpose sslserver -CAfile "$TLS_DIR/ca.pem" -verify_ip 127.0.0.1 "$TLS_DIR/fullchain.pem"', normalized)
         self.assertIn('x509 -in "$TLS_DIR/fullchain.pem" -pubkey -noout', text)
-        self.assertIn('pkey -in "$TLS_DIR/key.pem" -pubout', text)
+        self.assertIn('pkey -in "$TLS_DIR/key.pem" -passin pass: -pubout </dev/null', text)
+        self.assertIn('-----BEGIN ENCRYPTED PRIVATE KEY-----|Proc-Type:.*ENCRYPTED', text)
         # Verify real openssl -purpose sslserver + -verify_ip accepts the issued cert and rejects
         # changed LAN IP, clientAuth-only EKU, and missing loopback SAN.
         openssl = shutil.which("openssl")
@@ -1369,6 +1370,24 @@ class PayloadLockTest(unittest.TestCase):
                 bad_loopback = subprocess.run([openssl, "verify", "-purpose", "sslserver", "-CAfile", str(d / "ca.pem"), "-verify_ip", "127.0.0.1", str(no_loopback_cert)], capture_output=True)
                 self.assertEqual(ok_lan_only.returncode, 0, ok_lan_only.stderr)
                 self.assertNotEqual(bad_loopback.returncode, 0)
+
+                # NEW-43: Encrypted PKCS#8 PEM private key matching the same valid cert must be rejected non-interactively.
+                enc_key = d / "enc-key.pem"
+                subprocess.run([openssl, "pkcs8", "-topk8", "-in", str(d / "key.pem"),
+                                "-v2", "aes-256-cbc", "-passout", "pass:synthetic-test-pass",
+                                "-out", str(enc_key)],
+                               check=True, capture_output=True)
+                self.assertIn("BEGIN ENCRYPTED PRIVATE KEY", enc_key.read_text(encoding="utf-8"))
+                plain_pub = subprocess.run([openssl, "pkey", "-in", str(d / "key.pem"), "-passin", "pass:", "-pubout"],
+                                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                cert_pub = subprocess.run([openssl, "x509", "-in", str(good_cert), "-pubkey", "-noout"],
+                                          capture_output=True, text=True)
+                enc_pub = subprocess.run([openssl, "pkey", "-in", str(enc_key), "-passin", "pass:", "-pubout"],
+                                         stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                self.assertEqual(plain_pub.returncode, 0, plain_pub.stderr)
+                self.assertEqual(cert_pub.returncode, 0, cert_pub.stderr)
+                self.assertEqual(plain_pub.stdout, cert_pub.stdout)
+                self.assertNotEqual(enc_pub.returncode, 0)
 
     def test_aud08_synology_init_script_ipv4_and_port_validation(self):
         repo = ROOT.parents[3]
