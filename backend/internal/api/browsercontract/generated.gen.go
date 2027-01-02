@@ -1264,6 +1264,13 @@ type SearchBooksParams struct {
 	PageSize  *PageSize             `form:"page_size,omitempty" json:"page_size,omitempty"`
 }
 
+// GetSearchCoverParams defines parameters for GetSearchCover.
+type GetSearchCoverParams struct {
+	SourceId openapi_types.UUID `form:"source_id" json:"source_id"`
+	Url      string             `form:"url" json:"url"`
+	BookUrl  *string            `form:"book_url,omitempty" json:"book_url,omitempty"`
+}
+
 // ListSourcesParams defines parameters for ListSources.
 type ListSourcesParams struct {
 	Page     *Page     `form:"page,omitempty" json:"page,omitempty"`

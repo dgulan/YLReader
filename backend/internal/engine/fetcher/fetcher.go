@@ -57,8 +57,11 @@ var nat64Prefixes = mustPrefixes(nat64WellKnown, nat64LocalUse)
 var blockedCIDRs = mustPrefixes(
 	"0.0.0.0/8",      // this network
 	"100.64.0.0/10",  // CGNAT
-	"198.18.0.0/15",  // benchmark
-	"169.254.0.0/16", // link-local IPv4（冗余但显式）
+	"198.18.0.0/15",   // benchmark
+	"192.0.2.0/24",    // documentation (TEST-NET-1, RFC 5737)
+	"198.51.100.0/24", // documentation (TEST-NET-2, RFC 5737)
+	"203.0.113.0/24",  // documentation (TEST-NET-3, RFC 5737)
+	"169.254.0.0/16",  // link-local IPv4（冗余但显式）
 	"240.0.0.0/4",    // reserved / class E
 	"::/96",          // deprecated IPv4-compatible addresses
 	"fec0::/10",      // deprecated IPv6 site-local

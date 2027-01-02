@@ -5,6 +5,7 @@ package api_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -415,4 +416,168 @@ func TestNEW24RecoverySurvivesCoverLookup(t *testing.T) {
 	}
 	post("/switch-source", c, urlC, http.StatusOK)
 	post("/switch-source", b, url1, http.StatusOK)
+}
+
+// A-NEW-36: Disabling a source during the cover lookup window of a brand-new
+// book creation must prevent committing an active mapping to the disabled source.
+func TestNEW36NewBookDisabledSourceDuringCoverFetch(t *testing.T) {
+	const bookURL = "https://new36-src.fixture.invalid/book/1"
+	started, resume := make(chan struct{}, 1), make(chan struct{})
+	ft := mockFetcher{fn: func(ctx context.Context, target string, _ http.Header) (*fetcher.Response, error) {
+		if target == bookURL {
+			started <- struct{}{}
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return &fetcher.Response{StatusCode: 200, FinalURL: target, Body: []byte("<p>No cover</p>")}, nil
+	}}
+	ts, pool := newTestServerOpt(t, ft, func(d *api.Deps) {
+		d.Books.WithFetcher(ft, sandbox.New(sandbox.Config{}, nil))
+	})
+	base := ts.URL + "/api/v1"
+	uid, user, password := seedUser(t, pool)
+	token := login(t, base, user, password)
+	srcID := seedSource(t, pool, uid, "https://new36-src.fixture.invalid", "{}")
+
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	resultCh := make(chan int, 1)
+	payload := mustJSON(t, map[string]any{
+		"name":      "新建书籍并发禁源",
+		"author":    "作者甲",
+		"source_id": srcID,
+		"book_url":  bookURL,
+	})
+	go func() {
+		st, _ := doJSON(t, http.MethodPost, base+"/books", token, payload)
+		resultCh <- st
+	}()
+	select {
+	case <-started:
+	case st := <-resultCh:
+		t.Fatalf("unexpected early create response: %d", st)
+	case <-time.After(5 * time.Second):
+		t.Fatal("cover fetch did not start")
+	}
+
+	// Disable the source while cover lookup is in flight.
+	ver := dbInt(t, pool, `SELECT version FROM book_sources WHERE id=$1 AND user_id=$2`, srcID, uid)
+	if st, raw := doJSON(t, http.MethodPut, base+"/sources/"+srcID.String(), token, mustJSON(t, map[string]any{
+		"version": ver,
+		"enabled": false,
+	})); st != http.StatusOK {
+		t.Fatalf("disable source: %d %s", st, raw)
+	}
+	release()
+
+	select {
+	case st := <-resultCh:
+		if st != http.StatusBadRequest {
+			t.Fatalf("create with disabled source status=%d want 400", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("create did not return")
+	}
+	if got := dbInt(t, pool, `SELECT count(*) FROM books WHERE user_id=$1`, uid); got != 0 {
+		t.Fatalf("books count=%d want 0 after source disabled", got)
+	}
+	if got := dbInt(t, pool, `SELECT count(*) FROM book_source_mappings WHERE source_id=$1`, srcID); got != 0 {
+		t.Fatalf("mappings count=%d want 0 for disabled source", got)
+	}
+}
+
+// A-NEW-37: A slow content fetch must not write a deferred char_offset after
+// an active chapter override has taken over that chapter.
+func TestNEW37DeferredOffsetSkippedAfterConcurrentOverride(t *testing.T) {
+	const origChURL = "https://new37-a.fixture.invalid/ch/1"
+	const ovChURL = "https://new37-b.fixture.invalid/ch/1"
+	started, resume := make(chan struct{}, 1), make(chan struct{})
+	ft := mockFetcher{fn: func(ctx context.Context, target string, _ http.Header) (*fetcher.Response, error) {
+		if target == origChURL {
+			started <- struct{}{}
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return &fetcher.Response{
+				StatusCode: 200,
+				FinalURL:   target,
+				Body:       []byte("<article>" + strings.Repeat("原正文段落内容。", 40) + "</article>"),
+			}, nil
+		}
+		if target == ovChURL {
+			return &fetcher.Response{
+				StatusCode: 200,
+				FinalURL:   target,
+				Body:       []byte("<article>覆盖后的全新章节正文内容。</article>"),
+			}, nil
+		}
+		return &fetcher.Response{StatusCode: 200, FinalURL: target, Body: []byte("<article>ok</article>")}, nil
+	}}
+	ts, pool := newTestServer(t, ft)
+	base := ts.URL + "/api/v1"
+	uid, user, password := seedUser(t, pool)
+	token := login(t, base, user, password)
+	rules := `{"ruleContent":{"content":"article@text"}}`
+	srcA := seedSource(t, pool, uid, "https://new37-a.fixture.invalid", rules)
+	srcB := seedSource(t, pool, uid, "https://new37-b.fixture.invalid", rules)
+
+	st, raw := doJSON(t, http.MethodPost, base+"/books", token, mustJSON(t, map[string]any{
+		"name":      "延迟偏移覆盖竞态",
+		"author":    "作者乙",
+		"source_id": srcA,
+		"book_url":  "https://new37-a.fixture.invalid/book/1",
+		"cover_url": "https://new37-a.fixture.invalid/cover.jpg",
+	}))
+	if st != http.StatusCreated {
+		t.Fatalf("create book: %d %s", st, raw)
+	}
+	book := decodeWave14[api.Book](t, raw)
+	execWave14(t, pool, `INSERT INTO chapters(book_id,source_id,sort_order,chapter_index,title,normalized_title,url,url_hash) VALUES($1,$2,0,0,'第一章','n:1:第一章',$3,md5($3))`, book.Id, srcA, origChURL)
+	execWave14(t, pool, `UPDATE book_source_mappings SET last_synced_at=now(),total_chapters=1 WHERE book_id=$1 AND source_id=$2`, book.Id, srcA)
+	execWave14(t, pool, `INSERT INTO reading_progress(user_id,book_id,chapter_index,chapter_title,normalized_title,char_offset,chapter_ratio,progress_percent,version) VALUES($1,$2,0,'第一章','n:1:第一章',0,0.5,50,3)`, uid, book.Id)
+
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	contentDone := make(chan int, 1)
+	go func() {
+		code, _ := doJSON(t, http.MethodGet, base+"/books/"+book.Id.String()+"/content?chapter_index=0", token, nil)
+		contentDone <- code
+	}()
+	select {
+	case <-started:
+	case code := <-contentDone:
+		t.Fatalf("unexpected early content response: %d", code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("content fetch did not start")
+	}
+
+	// Commit an active chapter override while original content fetch is in flight.
+	if code, body := doJSON(t, http.MethodPost, base+"/books/"+book.Id.String()+"/chapters/0/override", token, mustJSON(t, map[string]any{
+		"source_id":   srcB,
+		"chapter_url": ovChURL,
+	})); code != http.StatusOK {
+		t.Fatalf("set override: %d %s", code, body)
+	}
+	release()
+
+	select {
+	case code := <-contentDone:
+		if code != http.StatusOK {
+			t.Fatalf("content response=%d want 200", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("content request did not finish")
+	}
+
+	if got := dbInt(t, pool, `SELECT char_offset FROM reading_progress WHERE user_id=$1 AND book_id=$2`, uid, book.Id); got != 0 {
+		t.Fatalf("deferred char_offset=%d want 0 after concurrent chapter override", got)
+	}
+	if got := dbInt(t, pool, `SELECT version FROM reading_progress WHERE user_id=$1 AND book_id=$2`, uid, book.Id); got != 3 {
+		t.Fatalf("progress version=%d want 3 after skipped deferred offset", got)
+	}
 }

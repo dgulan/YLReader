@@ -990,6 +990,25 @@ func (s *ContentService) fillDeferredOffset(ctx context.Context, userID, bookID 
 	if current.ActiveSourceID == nil || *current.ActiveSourceID != source.ID {
 		return nil
 	}
+	// Re-verify under source->book lock that no active chapter override took over
+	// and the active chapter still points to the same URL we fetched (A-NEW-37).
+	override, err := s.overrides.Get(ctx, tx, userID, bookID, p.ChapterIndex)
+	if err != nil && !errors.Is(err, repository.ErrNotFound) {
+		return err
+	}
+	if override != nil && override.Status == repository.OverrideStatusActive {
+		return nil
+	}
+	chapter, err := s.chapters.GetByIndex(ctx, tx, userID, bookID, source.ID, p.ChapterIndex)
+	if errors.Is(err, repository.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if chapter.IsVolume || chapter.URL != chapterURL {
+		return nil
+	}
 	// The versioned update already treats a missing row as a conflict.
 	if err = progress.UpdateDeferredOffset(ctx, tx, userID, bookID, offset, p.Version); errors.Is(err, repository.ErrVersionConflict) {
 		return nil

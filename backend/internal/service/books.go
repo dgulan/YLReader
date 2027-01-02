@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/net/html"
@@ -302,6 +303,23 @@ func (s *BookService) addOnlineBookWithRetry(ctx context.Context, userID uuid.UU
 	return nil, 0, fmt.Errorf("%w: concurrent book identity change", repository.ErrVersionConflict)
 }
 
+func (s *BookService) lockEnabledOnlineSource(ctx context.Context, tx pgx.Tx, userID, sourceID uuid.UUID) (*repository.BookSource, error) {
+	src, err := s.sources.GetForShare(ctx, tx, userID, sourceID)
+	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return nil, fmt.Errorf("%w: source not found", repository.ErrInvalidArgument)
+		}
+		return nil, err
+	}
+	if !src.Enabled {
+		return nil, fmt.Errorf("%w: source disabled", repository.ErrInvalidArgument)
+	}
+	if src.BookSourceType == 3 {
+		return nil, fmt.Errorf("%w: local source cannot be used for online books", repository.ErrInvalidArgument)
+	}
+	return src, nil
+}
+
 func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in onlineBookAdd, cover *string, existingCoverOnly bool) (*repository.Book, int, error) {
 	normName := textnorm.NormalizeBook(in.Name)
 	normAuthor := textnorm.NormalizeAuthor(in.Author)
@@ -321,18 +339,8 @@ func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in on
 		in.observe(existing)
 		// Lock source before book (matching MappingService.Switch) so concurrent
 		// source deletion, mapping adds, and needs_source merges serialize cleanly.
-		src, srcErr := s.sources.GetForShare(ctx, tx, userID, in.SourceID)
-		if srcErr != nil {
-			if errors.Is(srcErr, repository.ErrNotFound) {
-				return nil, 0, fmt.Errorf("%w: source not found", repository.ErrInvalidArgument)
-			}
+		if _, srcErr := s.lockEnabledOnlineSource(ctx, tx, userID, in.SourceID); srcErr != nil {
 			return nil, 0, srcErr
-		}
-		if !src.Enabled {
-			return nil, 0, fmt.Errorf("%w: source disabled", repository.ErrInvalidArgument)
-		}
-		if src.BookSourceType == 3 {
-			return nil, 0, fmt.Errorf("%w: local source cannot be used for online books", repository.ErrInvalidArgument)
 		}
 		if err := s.books.Lock(ctx, tx, userID, existing.ID); err != nil {
 			return nil, 0, err
@@ -389,6 +397,12 @@ func (s *BookService) addOnlineBook(ctx context.Context, userID uuid.UUID, in on
 	case errors.Is(err, repository.ErrNotFound):
 		if existingCoverOnly {
 			return nil, 0, errAddNeedsCoverLookup
+		}
+		// Re-lock and re-verify source ownership/enabled state inside the write
+		// transaction (matching the existing-book branch) so a concurrent disable
+		// or delete during cover lookup cannot commit a book pointing at it (A-NEW-36).
+		if _, srcErr := s.lockEnabledOnlineSource(ctx, tx, userID, in.SourceID); srcErr != nil {
+			return nil, 0, srcErr
 		}
 		b := &repository.Book{
 			UserID:           userID,

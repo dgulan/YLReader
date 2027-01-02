@@ -343,6 +343,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/search/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 代理搜索结果封面图
+         * @description 同源受控代理搜索结果第三方封面图片，规避混合内容与防盗链；要求当前用户拥有的已启用书源。
+         */
+        get: operations["getSearchCover"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/books": {
         parameters: {
             query?: never;
@@ -423,6 +443,28 @@ export interface paths {
          * @description 以 version 乐观锁修改用户书籍元数据。refresh_intro=true 时只为简介为空的在线书执行详情规则并保存非空结果，不与手动编辑字段合用。
          */
         patch: operations["updateBook"];
+        trace?: never;
+    };
+    "/books/{bookId}/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bookId: components["parameters"]["BookId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 获取书籍封面图
+         * @description 返回本地封面或同源受控代理的在线书封面图片，规避防盗链。
+         */
+        get: operations["getBookCover"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/books/{bookId}/chapters": {
@@ -2566,6 +2608,37 @@ export interface operations {
             429: components["responses"]["RateLimited"];
         };
     };
+    getSearchCover: {
+        parameters: {
+            query: {
+                source_id: string;
+                url: string;
+                book_url?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 封面图片二进制数据 */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
+            502: components["responses"]["ServerError"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
     listBooks: {
         parameters: {
             query?: {
@@ -2782,6 +2855,35 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
+            502: components["responses"]["ServerError"];
+            504: components["responses"]["GatewayTimeout"];
+        };
+    };
+    getBookCover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                bookId: components["parameters"]["BookId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 封面图片二进制数据 */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/*": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["SessionAccountChanged"];
             502: components["responses"]["ServerError"];
             504: components["responses"]["GatewayTimeout"];
         };

@@ -5,9 +5,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 
 	"yreader/backend/internal/api/browsercontract"
 	"yreader/backend/internal/repository"
@@ -80,6 +86,96 @@ func TestV2ContentQueryContract(t *testing.T) {
 	for _, allowed := range []string{"ChapterIndex", "ChapterId", "Refresh"} {
 		if _, ok := params.FieldByName(allowed); !ok {
 			t.Fatalf("missing V2 content query: %s", allowed)
+		}
+	}
+}
+
+// TestOpenAPIRouteBidirectionalCoverage enforces 1:1 parity between mounted
+// HTTP operations on Server.Handler() and docs/openapi-v2-candidate.yaml (B-NEW-38).
+func TestOpenAPIRouteBidirectionalCoverage(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("unable to locate test file")
+	}
+	specPath := filepath.Join(filepath.Dir(file), "..", "..", "..", "docs", "openapi-v2-candidate.yaml")
+	raw, err := os.ReadFile(specPath)
+	if err != nil {
+		t.Fatalf("read OpenAPI spec: %v", err)
+	}
+
+	specOps := make(map[string]bool)
+	pathRe := regexp.MustCompile(`^  (/[^:]+):$`)
+	methodRe := regexp.MustCompile(`^    (get|post|put|patch|delete):$`)
+	inPaths := false
+	curPath := ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line == "paths:" {
+			inPaths = true
+			continue
+		}
+		if inPaths && len(line) > 0 && line[0] != ' ' {
+			break
+		}
+		if !inPaths {
+			continue
+		}
+		if m := pathRe.FindStringSubmatch(line); m != nil {
+			curPath = m[1]
+			continue
+		}
+		if m := methodRe.FindStringSubmatch(line); m != nil && curPath != "" {
+			full := curPath
+			if curPath != "/healthz" && curPath != "/readyz" {
+				full = "/api/v1" + curPath
+			}
+			specOps[strings.ToUpper(m[1])+" "+full] = true
+		}
+	}
+	if len(specOps) == 0 {
+		t.Fatal("parsed zero OpenAPI operations")
+	}
+
+	srv := &Server{log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
+	routes, ok := srv.handler(&BrowserAuth{}).(chi.Routes)
+	if !ok {
+		t.Fatalf("Server.handler() does not implement chi.Routes")
+	}
+	mountedOps := make(map[string]bool)
+	if err := chi.Walk(routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		switch method {
+		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		default:
+			return nil
+		}
+		// Only API & health probe routes are covered by the OpenAPI spec (SPA static routes are excluded).
+		if strings.HasPrefix(route, "/api/v1/") || route == "/healthz" || route == "/readyz" {
+			mountedOps[method+" "+route] = true
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk routes: %v", err)
+	}
+
+	// Known structural mounts from ChiServerOptions{BaseURL: "/api/v1"}:
+	// - /api/v1/healthz and /api/v1/readyz alias root /healthz and /readyz.
+	// - POST /api/v1/auth/refresh is a retired V1 stub rejected with 404 by BrowserAuth.
+	structuralExempt := map[string]bool{
+		"GET /api/v1/healthz":       true,
+		"GET /api/v1/readyz":        true,
+		"POST /api/v1/auth/refresh": true,
+	}
+
+	for op := range mountedOps {
+		if structuralExempt[op] {
+			continue
+		}
+		if !specOps[op] {
+			t.Errorf("mounted route missing from docs/openapi-v2-candidate.yaml: %s", op)
+		}
+	}
+	for op := range specOps {
+		if !mountedOps[op] {
+			t.Errorf("OpenAPI operation not mounted on Server.Handler(): %s", op)
 		}
 	}
 }

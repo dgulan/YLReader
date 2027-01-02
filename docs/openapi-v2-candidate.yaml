@@ -701,6 +701,49 @@ paths:
         '409':
           $ref: '#/components/responses/SessionAccountChanged'
 
+  /search/cover:
+    get:
+      tags: [search]
+      operationId: getSearchCover
+      summary: 代理搜索结果封面图
+      description: 同源受控代理搜索结果第三方封面图片，规避混合内容与防盗链；要求当前用户拥有的已启用书源。
+      parameters:
+        - name: source_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: url
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 2048 }
+        - name: book_url
+          in: query
+          required: false
+          schema: { type: string, maxLength: 2048 }
+      responses:
+        '200':
+          description: 封面图片二进制数据
+          headers:
+            Cache-Control:
+              schema: { type: string }
+            X-Content-Type-Options:
+              schema: { type: string }
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
+        '502':
+          $ref: '#/components/responses/ServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
+
   /books:
     get:
       tags: [books]
@@ -922,6 +965,38 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/SessionAccountChanged'
+
+  /books/{bookId}/cover:
+    parameters:
+      - $ref: '#/components/parameters/BookId'
+    get:
+      tags: [books]
+      operationId: getBookCover
+      summary: 获取书籍封面图
+      description: 返回本地封面或同源受控代理的在线书封面图片，规避防盗链。
+      responses:
+        '200':
+          description: 封面图片二进制数据
+          headers:
+            Cache-Control:
+              schema: { type: string }
+            X-Content-Type-Options:
+              schema: { type: string }
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/SessionAccountChanged'
+        '502':
+          $ref: '#/components/responses/ServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /books/{bookId}/chapters:
     parameters:
