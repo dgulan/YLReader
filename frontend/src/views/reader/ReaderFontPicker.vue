@@ -40,4 +40,7 @@ function pick(event: Event) {
 .reader-font-options p { margin: 0; overflow-wrap: anywhere; }
 .reader-font-help { font-size: 12px; opacity: 1; }
 .reader-font-preview { padding: 6px 8px; border-radius: 8px; background: #8881; font-size: 13px; }
+@media (max-width: 650px), (pointer: coarse) {
+  .reader-font-options button, .reader-font-options select { min-width: 44px; min-height: 44px; }
+}
 </style>
