@@ -109,7 +109,7 @@ services:
       - cover_cache:/cover-cache
 
   migrate:
-    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader@sha256:165c65e85add7df44427e89a32dcc80a3000caa393cd66382dcd75b4cb496f8a}
+    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader@sha256:9cdf4aaad9c1a3f24803958d4388bd55b1f908f55a4ee70d96f312a0aec21cfd}
     read_only: true
     user: "10001:10001"
     cap_drop:
@@ -130,7 +130,7 @@ services:
 
   worker1: &worker
     restart: unless-stopped
-    image: ${YLREADER_WORKER_IMAGE:-ghcr.io/dgulan/ylreader-worker@sha256:6261b7b39571357bfb5f494cdb5adba8efb49234786548d760e5650bd6014b93}
+    image: ${YLREADER_WORKER_IMAGE:-ghcr.io/dgulan/ylreader-worker@sha256:963a7d2c9bb0a4f10a93088af4040a19b201a9e12fd744ffd4cae24aa95ad58f}
     user: "10001:10001"
     read_only: true
     network_mode: none
@@ -156,7 +156,7 @@ services:
   app:
     stop_grace_period: 65s
     restart: unless-stopped
-    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader@sha256:165c65e85add7df44427e89a32dcc80a3000caa393cd66382dcd75b4cb496f8a}
+    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader@sha256:9cdf4aaad9c1a3f24803958d4388bd55b1f908f55a4ee70d96f312a0aec21cfd}
     read_only: true
     user: "10001:10001"
     cap_drop:

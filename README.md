@@ -24,15 +24,15 @@ Go（零 CGO · `FROM scratch` 最小镜像）+ Vue 3 / TypeScript + PostgreSQL 
 
 前置依赖：`Linux/amd64`、Python 3.9+、Bash、OpenSSL、iproute2（`ip`）与管理员 Docker 权限（`root` 或 `sudo -i`）。
 
-从 [Releases](https://github.com/dgulan/YLReader/releases/latest) 下载同一版本的 5 件发布资产（`YLReader-v2.0.9-linux-amd64-install.zip`、`ylreader-install.py`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`SHA256SUMS`）到新目录，核对官方摘要后运行：
+从 [Releases](https://github.com/dgulan/YLReader/releases/latest) 下载同一版本的 5 件发布资产（`YLReader-v2.0.10-linux-amd64-install.zip`、`ylreader-install.py`、`IMAGE-IDENTITIES.json`、`RELEASE-NOTES.md`、`SHA256SUMS`）到新目录，核对官方摘要后运行：
 
 ```bash
 set -euo pipefail
 mkdir -p /opt/ylreader-v2-download && cd /opt/ylreader-v2-download
 
-BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.9"
+BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.10"
 for f in \
-  YLReader-v2.0.9-linux-amd64-install.zip \
+  YLReader-v2.0.10-linux-amd64-install.zip \
   ylreader-install.py \
   IMAGE-IDENTITIES.json \
   RELEASE-NOTES.md \
@@ -112,17 +112,17 @@ YLReader 从零净室设计，默认按生产级最小权限与纵深防御编�
 
 ## 原地升级、回退与日常维护
 
-### 从 `v2.0.0`–`v2.0.8` 原地升级至 `v2.0.9`
+### 从 `v2.0.0`–`v2.0.9` 原地升级至 `v2.0.10`
 
-`v2.0.9` 与 `v2.0.0`–`v2.0.8` 保持 PostgreSQL 16.16、Valkey 8.1.13 镜像、现代/兼容 Compose 链及数据库 Schema 完全兼容，支持零参数安全原地升级（从 `v2.0.0`–`v2.0.3` 单 Valkey 升级时自动重建控制容器并保留原 `cache` 卷、补充独立无持久化 `valkey-cache` 正文缓存容器并清理旧正文键，完整保留全部 6 个数据卷、账号、密码与证书）：
+`v2.0.10` 与 `v2.0.0`–`v2.0.9` 保持 PostgreSQL 16.16、Valkey 8.1.13 镜像、现代/兼容 Compose 链及数据库 Schema 完全兼容，支持零参数安全原地升级（从 `v2.0.0`–`v2.0.3` 单 Valkey 升级时自动重建控制容器并保留原 `cache` 卷、补充独立无持久化 `valkey-cache` 正文缓存容器并清理旧正文键，完整保留全部 6 个数据卷、账号、密码与证书）：
 
 ```bash
 set -euo pipefail
-mkdir -p /tmp/ylreader-v2.0.9 && cd /tmp/ylreader-v2.0.9
+mkdir -p /tmp/ylreader-v2.0.10 && cd /tmp/ylreader-v2.0.10
 
-BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.9"
+BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.10"
 for f in \
-  YLReader-v2.0.9-linux-amd64-install.zip \
+  YLReader-v2.0.10-linux-amd64-install.zip \
   ylreader-install.py \
   IMAGE-IDENTITIES.json \
   RELEASE-NOTES.md \
@@ -139,7 +139,7 @@ python3 -B ylreader-install.py --upgrade
 ### 常用维护命令
 
 ```bash
-# 查看状态 / 健康诊断（若升级至 v2.0.9，维护目录为 /opt/ylreader-v2.0.9-install）
+# 查看状态 / 健康诊断（若升级至 v2.0.10，维护目录为 /opt/ylreader-v2.0.10-install）
 bash /opt/ylreader-v2-install/maintain.sh ylreader-v2 /opt/ylreader-v2-config/.env status
 bash /opt/ylreader-v2-install/maintain.sh ylreader-v2 /opt/ylreader-v2-config/.env diagnose
 

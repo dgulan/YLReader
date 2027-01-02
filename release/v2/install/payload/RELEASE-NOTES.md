@@ -1,30 +1,30 @@
-# YLReader v2.0.9 · 阅读器交互打磨、可观测性与并发一致性加固版
+# YLReader v2.0.10 · 全仓多轮深度审计收口与部署安全加固版
 
-**YLReader v2.0.9（Latest）** 基于 `v2.0.8` 完成全仓增量审计闭环（`NEW-24` ~ `NEW-30`），落地移动端 PWA 阅读器与书架微交互设计工程（两期，含设置抽屉 1:1 跟手下拉关闭），并进一步加固登录恢复可观测性、封面补全跨事务换源一致性与前后端 Unicode 归一化对齐，同时保持 PostgreSQL 16.16、Valkey 8.1.13、冻结数据库 Schema 与同代原地升级完全兼容。
+**YLReader v2.0.10（Latest）** 基于 `v2.0.9` 完成连续多轮独立全仓审计（`NEW-31` ~ `NEW-45`）全部闭环，覆盖并发一致性、OpenAPI 双向契约、启动与会话弱网健壮性、阅读器触摸交互及群晖/Linux 原子安装与证书预检加固，同时保持 PostgreSQL 16.16、Valkey 8.1.13、冻结数据库 Schema 与同代原地升级完全兼容。
 
-## 本版核心更新（相对 `v2.0.8`）
+## 本版核心更新（相对 `v2.0.9`）
 
-- **移动端 PWA 阅读器与书架微交互体验升级（PR #129–#131、#133）**：
-  - 统一全局 `ease-out` 动效令牌，阅读器章节进度条改为 GPU 合成 `transform: scaleX(...)`（`120ms` 响应），顶栏/底栏与 4 个原生 `<dialog>`（目录、换源、书签、单章覆盖）采用 `@starting-style` 渐进增强平滑显隐（统一 `16px` 圆角、禁用 `scale(0)` 并严格遵守 `prefers-reduced-motion`）。
-  - 书架 Toast 改为可中断过渡、卡片菜单支持左右锚点 Origin-aware 展开、封面异步解码平滑淡入；移动端与横屏触控设备（`(pointer: coarse)`）统一补齐 `44px` 有效触控热区（含书架封面菜单 `44×44` 内扩命中区、`SourceSwitcher` 与阅读器工具栏按钮）。
-  - 阅读器底部排版设置抽屉新增视觉手柄条与 1:1 跟手 Pointer 下拉关闭手势（支持距离/速度双阈值与停顿回弹，仅在 `scrollTop === 0` 或标题区接管，严格避让交互控件与横向翻页手势）。
-- **书源恢复、加书回执核对与 Unicode 归一化闭环（PR #132–#133）**：
-  - **NEW-24**：后端 `BookService.Create` 跨封面补全外部抓取与重试事务按 `book.ID` 保留 `needs_source` 观测状态，阻断封面抓取窗口期与并发换源交错产生同源双址。
-  - **NEW-25 ~ NEW-27**：发现页加书未知回执核对改为按精确活动源址或权威映射列表确认（杜绝同名异源误判成功），支持有界多页核对（`q` 与无过滤各最多 5 页）、超时透传 `AbortSignal` 中止底层请求，并在核对未确认时为发现页与 `SourceSwitcher` 提供人工「解除锁定」出口（绝不自动盲重发）。
-  - **NEW-28**：前端 `goNorm` 按原始码点顺序复现 `golang.org/x/text/unicode/norm` 流安全分段规则（覆盖混合组合类与 Hangul Jamo V/T 及 Unicode 17 向后组合字符），与后端 Go `textnorm` 零差异对齐。
-- **可观测性与前台恢复体验加固（PR #128）**：
-  - 独立跟踪会话恢复确认状态与脱敏失败原因，「重试确认」增加「确认中…」禁用态；前台唤醒首包遇瞬断自动执行一次受控重试；阅读器无离线缓存报错前置明确传输原因并保留结构化 `502`/`504` 上游书源错误透传。
-  - 后端访问日志对客户端主动取消请求归类为 `request_canceled`，不改变既有 OpenAPI 错误响应契约。
+- **后端安全、并发一致性与 OpenAPI 双向契约闭环（PR #138、#140）**：
+  - **NEW-36 / NEW-37**：新书创建分支在事务内按 `source -> book` 锁序加共享锁复核书源启用与归属状态，阻断封面抓取期间并发禁用书源产生失效映射；`fillDeferredOffset` 持锁复核章节 URL 与活动单章覆盖，防止迟到旧正文污染阅读进度锚点。
+  - **NEW-38 / NEW-39**：将 `GET /books/{bookId}/cover` 与 `GET /search/cover` 纳入权威 OpenAPI 契约并新增双向路由覆盖门禁；出网 SSRF 拦截器补齐 RFC 5737 IPv4 文档保留网段（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）。
+  - **NEW-40**：拆分服务端启动 PostgreSQL `parse / connect / ping` 三阶段，仅记录固定安全原因及标准库上下文哨兵错误，杜绝手工 query-form / userinfo / KV DSN 解析失败时密码回显日志。
+- **前端阅读器交互、弱网超时与会话锁加固（PR #135、#137、#140、#141）**：
+  - **NEW-32 ~ NEW-34 / NEW-36 / NEW-39**：完善设置抽屉指针释放、失捕、失焦与触摸捕获交接清理，下拉关闭严格限定于手柄/标题区并保留滚动区原生滚动；粗指针触控目标补齐 `44×44px`；单章覆盖弹窗标题元数据支持 `overflow-wrap: anywhere` 消除窄屏长章名横向溢出。
+  - **NEW-42 / NEW-44**：浏览器认证 Cookie 的跨标签 Web Locks 等锁阶段增加原生 `{ signal }` 有界超时（默认 10s，超时原生取消排队请求并阻断迟到回调）；登录设备列表 `devices()` 统一纳入 `withDeadline` 有界等待与代际守卫；修复 `SourceEditorView` 卸载时同步 watcher 误发 `/api/v1/sources/undefined` 的边界问题。
+  - **NEW-45**：全面清理 Playwright E2E 遗留 V1 凭据夹具，统一至纯 V2 Cookie + 双身份头契约。
+- **部署、安装原子性与群晖套件加固（PR #136、#139、#140、#141）**：
+  - **NEW-31 / NEW-35 / NEW-37**：群晖模板与初始化脚本统一锚定冻结 `@sha256` 镜像摘要并纳入一致性门禁；`setup.py` 与 `init-synology.sh` 采用同目录私有临时文件 + 禁止覆盖硬链接原子发布 `.env`，未发布 `.env` 前异常自动回滚新建配置目录以支持同参重试。
+  - **NEW-38 / NEW-41 / NEW-43**：群晖已有证书复用前强制执行非交互 `openssl verify -purpose sslserver`（同时核验 `$LAN_IP` 与 `127.0.0.1` SAN 及 CA 链）并显式拒绝加密 PEM 私钥，且绝不覆盖或删除既有私有 CA。
 
 ## 固定运行镜像摘要（linux/amd64）
 
-- **App**：`ghcr.io/dgulan/ylreader@sha256:165c65e85add7df44427e89a32dcc80a3000caa393cd66382dcd75b4cb496f8a`（同时提供 `:v2.0.9` / `:latest` 标签）
-- **Worker**：`ghcr.io/dgulan/ylreader-worker@sha256:6261b7b39571357bfb5f494cdb5adba8efb49234786548d760e5650bd6014b93`（同时提供 `:v2.0.9` / `:latest` 标签）
+- **App**：`ghcr.io/dgulan/ylreader@sha256:9cdf4aaad9c1a3f24803958d4388bd55b1f908f55a4ee70d96f312a0aec21cfd`（同时提供 `:v2.0.10` / `:latest` 标签）
+- **Worker**：`ghcr.io/dgulan/ylreader-worker@sha256:963a7d2c9bb0a4f10a93088af4040a19b201a9e12fd744ffd4cae24aa95ad58f`（同时提供 `:v2.0.10` / `:latest` 标签）
 - **PostgreSQL 16.16**：`docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84`
 - **Valkey 8.1.13**：`docker.io/valkey/valkey@sha256:714a930c76d0122f7233ef9a8a86341156e08db5cbeecb3ba8ca745d4e41d7cf`
 
 ## 安装与原地升级
 
 - **全新安装（Debian / PVE LXC Debian / 群晖 SSH）**：下载本页五件资产，核对 `sha256sum -c SHA256SUMS` 后运行 `python3 -B ylreader-install.py`。
-- **群晖 Container Manager GUI 安装**：按仓库 `deploy/synology/README.md` 准备项目目录并在 Container Manager「项目 → 新增」导入（内置 `:v2.0.9` 镜像与双 Valkey 编排，全新建库自动启用改名权限）。
-- **从 `v2.0.0`–`v2.0.8` 原地升级至 `v2.0.9`**：保持 PostgreSQL 16.16、Valkey 8.1.13 镜像与数据库 Schema 完全不变，核验五件资产后直接运行 `python3 -B ylreader-install.py --upgrade`（保留全部 6 个数据卷、账号与证书；双实例之间升级支持按提示执行 `upgrade.py --rollback` 受控回退）。
+- **群晖 Container Manager GUI 安装**：按仓库 `deploy/synology/README.md` 准备项目目录并在 Container Manager「项目 → 新增」导入（内置 `v2.0.10` 固定摘要镜像与双 Valkey 编排，全新建库自动启用改名权限）。
+- **从 `v2.0.0`–`v2.0.9` 原地升级至 `v2.0.10`**：保持 PostgreSQL 16.16、Valkey 8.1.13 镜像与数据库 Schema 完全不变，核验五件资产后直接运行 `python3 -B ylreader-install.py --upgrade`（保留全部 6 个数据卷、账号与证书；双实例之间升级支持按提示执行 `upgrade.py --rollback` 受控回退）。

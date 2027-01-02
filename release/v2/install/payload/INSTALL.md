@@ -1,4 +1,4 @@
-# YLReader v2.0.9 · 安装向导（Linux/amd64）
+# YLReader v2.0.10 · 安装向导（Linux/amd64）
 
 支持 **Debian**、**PVE LXC Debian** 与 **群晖 Synology DSM 7.2 / 7.4+**（实测对齐 SA6400 DSM 7.4.1 / Docker 24.0.2 / Compose v2.20.1）三平台部署。App / Worker 使用固定摘要 OCI 镜像，PostgreSQL 16.16 与双 Valkey 8.1.13（`valkey` 专职限流/准入、`valkey-cache` 专职正文 LRU 缓存，复用同一官方镜像）固定不变；同代 `v2.0.x` 支持免参原地升级与受控回退。
 
@@ -32,7 +32,7 @@ python3 -B ylreader-install.py
 
 ```bash
 cd /opt/ylreader-v2-install
-python3 -B setup.py --archive /opt/ylreader-v2-download/YLReader-v2.0.9-linux-amd64-install.zip --checksums /opt/ylreader-v2-download/SHA256SUMS --mode advanced
+python3 -B setup.py --archive /opt/ylreader-v2-download/YLReader-v2.0.10-linux-amd64-install.zip --checksums /opt/ylreader-v2-download/SHA256SUMS --mode advanced
 ```
 
 将路径替换为真实下载目录与 ZIP 文件名；支持旧 `--sha256 <可信ZIP摘要>` 或交互粘贴独立核验摘要，禁止使用包内清单自证 ZIP。高级模式保留原配置能力。安装成功后按中文信息卡片独立核对并传输公共 `ca.pem`、在客户端安装并启用信任，然后打开 HTTPS 地址，以 `admin` 登录。初始密码仅在无日志/录屏的可信本机终端查看私有 `.env`（默认 `grep '^YLREADER_SEED_PASSWORD=' /opt/ylreader-v2-config/.env`），不要分享输出。账号改名改密后不得把旧 seed 写回配置。
@@ -52,7 +52,7 @@ python3 -B setup.py --archive /opt/ylreader-v2-download/YLReader-v2.0.9-linux-am
 PROJECT=ylreader-v2
 CONFIG=/opt/ylreader-v2-config/.env
 INSTALL_DIR=/opt/ylreader-v2-install
-ZIP=/opt/ylreader-v2-download/YLReader-v2.0.9-linux-amd64-install.zip
+ZIP=/opt/ylreader-v2-download/YLReader-v2.0.10-linux-amd64-install.zip
 SHA='替换为独立核验的64位ZIP摘要'
 python3 preflight.py --project-name "$PROJECT" --env-file "$CONFIG" --archive "$ZIP" --sha256 "$SHA" --check-loaded
 YLREADER_INSTALL_SHA256="$SHA" bash install-fresh.sh "$PROJECT" "$CONFIG" "$ZIP"
@@ -61,10 +61,10 @@ bash maintain.sh "$PROJECT" "$CONFIG" status
 
 ## 2. 统一维护入口（同一项目、私有配置和有序 Compose 链）
 
-始终从当前实例对应的固定安装目录操作（全新安装默认为 `/opt/ylreader-v2-install`，原地升级后为对应版本目录，例如 `/opt/ylreader-v2.0.9-install`），不临时拼 overlay，不更换配置路径或项目名：
+始终从当前实例对应的固定安装目录操作（全新安装默认为 `/opt/ylreader-v2-install`，原地升级后为对应版本目录，例如 `/opt/ylreader-v2.0.10-install`），不临时拼 overlay，不更换配置路径或项目名：
 
 ```bash
-INSTALL_DIR=/opt/ylreader-v2.0.9-install   # 若为全新安装未升级过，则为 /opt/ylreader-v2-install
+INSTALL_DIR=/opt/ylreader-v2.0.10-install   # 若为全新安装未升级过，则为 /opt/ylreader-v2-install
 PROJECT=ylreader-v2
 CONFIG=/opt/ylreader-v2-config/.env
 cd "$INSTALL_DIR"
@@ -90,16 +90,16 @@ bash maintain.sh "$PROJECT" "$CONFIG" start
 
 ## 3. 轻量同代原地升级与受控回退
 
-同代 `v2.0.x` 补丁升级（例如 `v2.0.1 → v2.0.9`、`v2.0.6 → v2.0.9`、`v2.0.8 → v2.0.9`）保持 PostgreSQL 16.16、Valkey 8.1.13、Compose 链与数据库 Schema 完全兼容，支持免参原地升级与受控回退（从旧版单 Valkey 升级至 `v2.0.9` 时自动补充 `YLREADER_V2_VALKEY_CACHE_IP` 并拉起 `valkey-cache` 容器）。升级前请先完成并验证配对 Format 2 数据备份（见 [BACKUP-RECOVERY.md](BACKUP-RECOVERY.md)）。若未来 PG/Valkey 摘要、Compose 网络合同或 Schema 发生变化，请改走下方第 4 节的独立备份恢复路径。
+同代 `v2.0.x` 补丁升级（例如 `v2.0.1 → v2.0.10`、`v2.0.6 → v2.0.10`、`v2.0.9 → v2.0.10`）保持 PostgreSQL 16.16、Valkey 8.1.13、Compose 链与数据库 Schema 完全兼容，支持免参原地升级与受控回退（从旧版单 Valkey 升级至 `v2.0.10` 时自动补充 `YLREADER_V2_VALKEY_CACHE_IP` 并拉起 `valkey-cache` 容器）。升级前请先完成并验证配对 Format 2 数据备份（见 [BACKUP-RECOVERY.md](BACKUP-RECOVERY.md)）。若未来 PG/Valkey 摘要、Compose 网络合同或 Schema 发生变化，请改走下方第 4 节的独立备份恢复路径。
 
 从官方新版本下载五件资产至独立目录，独立核验 `SHA256SUMS` 后执行：
 
 ```bash
-cd /tmp/ylreader-v2.0.9
+cd /tmp/ylreader-v2.0.10
 sha256sum -c SHA256SUMS && python3 -B ylreader-install.py --upgrade
 ```
 
-将下载目录换成实际路径。升级默认创建由可信 ZIP 版本名生成的新安装目录（本版为 `/opt/ylreader-v2.0.9-install`），只读探测本机 App 容器的项目、固定镜像以及 TLS 绑定，精确核对原 0600 配置。唯一匹配时直接采用，多实例按编号选择；外置 TLS 无法定位原配置时询问真实绝对路径，不猜测、不覆盖，无匹配即拒绝。自动化或特殊目录仍可显式传入 `--install-dir`、`--project-name`、`--config-dir`；同时指定项目名及配置目录会跳过自动探测，仍执行全部原安全校验。不要覆盖旧安装目录，不与安装、维护或其他 Compose 操作并发。
+将下载目录换成实际路径。升级默认创建由可信 ZIP 版本名生成的新安装目录（本版为 `/opt/ylreader-v2.0.10-install`），只读探测本机 App 容器的项目、固定镜像以及 TLS 绑定，精确核对原 0600 配置。唯一匹配时直接采用，多实例按编号选择；外置 TLS 无法定位原配置时询问真实绝对路径，不猜测、不覆盖，无匹配即拒绝。自动化或特殊目录仍可显式传入 `--install-dir`、`--project-name`、`--config-dir`；同时指定项目名及配置目录会跳过自动探测，仍执行全部原安全校验。不要覆盖旧安装目录，不与安装、维护或其他 Compose 操作并发。
 
 确认前不拉镜像、不更改容器或正式配置。确认后仅拉缺失的变更镜像，先做只读 `schema-v2 check`（不迁移），逐字节备份原 `.env` 到同目录 0600 文件，原子切换 App/Worker 镜像配置。重建 App 和需要更新的 Worker。单 Valkey 转双实例时还会重建控制容器 `valkey`，重新挂载原 `cache` 卷，并启动无持久化的 `valkey-cache`。保留 PG 容器与六个具名卷，不修改密码、密钥、证书、网络及端口。控制面和阅读服务会短暂中断。
 
@@ -108,7 +108,7 @@ sha256sum -c SHA256SUMS && python3 -B ylreader-install.py --upgrade
 升级完成后使用新安装目录的 `maintain.sh` 执行 `diagnose` 自检。仅在双实例之间升级且工具明确输出回退命令时，保留原安装目录及备份，按工具给出的命令回退。例如
 
 ```bash
-python3 -B /opt/ylreader-v2.0.9-install/upgrade.py \
+python3 -B /opt/ylreader-v2.0.10-install/upgrade.py \
   --rollback /opt/ylreader-v2-config/.env.pre-upgrade-实际时间.bak \
   --project-name ylreader-v2 --config-dir /opt/ylreader-v2-config
 ```
