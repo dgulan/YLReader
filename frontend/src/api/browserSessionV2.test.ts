@@ -433,3 +433,73 @@ describe('auth cookie Web Lock acquisition timeout (NEW-42)', () => {
     }
   })
 })
+
+describe('devices() request deadline and stale-generation guards (NEW-44)', () => {
+  it('times out a stalled devices() fetch, aborts its signal, and allows a clean retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const f = vi.fn<typeof fetch>()
+        .mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError')), { once: true })
+        }))
+        .mockResolvedValueOnce(body([{ id: firstDevice, created_at: '2026-01-01T00:00:00Z', expires_at: '2026-02-01T00:00:00Z', persistent: false }]))
+      const s = new BrowserSessionV2(f)
+      s.fixture({ ...alice, role: 'user' }, firstDevice)
+
+      const stalled = s.devices()
+      const assertion = expect(stalled).rejects.toMatchObject({ name: 'RequestDeadlineError' })
+      await vi.advanceTimersByTimeAsync(15_000)
+      await assertion
+      expect(f.mock.calls[0]![1]?.signal?.aborted).toBe(true)
+
+      const list = await s.devices()
+      expect(list).toHaveLength(1)
+      expect(list[0]!.id).toBe(firstDevice)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('times out a stalled devices() JSON body and allows a clean retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const stalledResponse = {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: () => new Promise(() => {}),
+      } as unknown as Response
+      const f = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(stalledResponse)
+        .mockResolvedValueOnce(body([{ id: firstDevice, created_at: '2026-01-01T00:00:00Z', expires_at: '2026-02-01T00:00:00Z', persistent: true }]))
+      const s = new BrowserSessionV2(f)
+      s.fixture({ ...alice, role: 'user' }, firstDevice)
+
+      const stalled = s.devices()
+      const assertion = expect(stalled).rejects.toMatchObject({ name: 'RequestDeadlineError' })
+      await vi.advanceTimersByTimeAsync(15_000)
+      await assertion
+
+      const list = await s.devices()
+      expect(list).toHaveLength(1)
+      expect(list[0]!.persistent).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('discards a late devices() 401 response after the session switches to another account', async () => {
+    let finish!: (r: Response) => void
+    const f = vi.fn<typeof fetch>().mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    const s = new BrowserSessionV2(f)
+    s.fixture({ ...alice, role: 'user' }, firstDevice)
+
+    const inFlight = s.devices()
+    await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(1))
+    s.fixture({ ...bob, role: 'user' }, nextDevice)
+
+    finish(new Response(null, { status: 401 }))
+    await expect(inFlight).rejects.toMatchObject({ status: 409, message: 'stale_session_projection' })
+    expect(s.snapshot()).toMatchObject({ state: 'signed-in', user: { id: bob.id }, device: nextDevice })
+  })
+})

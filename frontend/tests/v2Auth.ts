@@ -8,6 +8,40 @@ export interface V2RequestHeaders {
   [key: string]: string
 }
 
+export interface SyntheticV2AccountOptions {
+  id?: string
+  username?: string
+  role?: 'admin' | 'user'
+  device?: string
+  created_at?: string
+}
+
+/**
+ * Builds a valid V2 GET /api/v1/auth/me synthetic fulfillment payload with the
+ * strict UUID X-YLReader-Session receipt required by BrowserSessionV2.
+ */
+export function syntheticV2MeResponse(options: SyntheticV2AccountOptions = {}) {
+  const id = options.id ?? '00000000-0000-4000-8000-000000000001'
+  const device = options.device ?? '10000000-0000-4000-8000-000000000001'
+  return {
+    status: 200,
+    headers: { 'X-YLReader-Session': device },
+    json: {
+      id,
+      username: options.username ?? 'synthetic',
+      role: options.role ?? 'user',
+      created_at: options.created_at ?? '2026-11-13T00:00:00Z',
+    },
+  }
+}
+
+/**
+ * Registers a synthetic V2 /api/v1/auth/me route for UI-only mocked E2E specs.
+ */
+export async function installSyntheticV2Session(page: Page, options: SyntheticV2AccountOptions = {}) {
+  await page.route('**/api/v1/auth/me', route => route.fulfill(syntheticV2MeResponse(options)))
+}
+
 /**
  * Resolves V2 browser-session request headers from the authenticated browser
  * context's HttpOnly session cookie via GET /api/v1/auth/me.

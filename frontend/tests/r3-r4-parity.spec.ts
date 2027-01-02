@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { test, expect, type Page } from '@playwright/test'
+import { v2AuthHeaders } from './v2Auth'
 
 const username = process.env.E2E_USERNAME
 const password = process.env.E2E_PASSWORD
@@ -38,8 +39,7 @@ async function login(page: Page): Promise<Record<string, string>> {
   await page.getByLabel('密码', { exact: true }).fill(password!)
   await page.getByRole('button', { name: '登录书房' }).click()
   await expect(page).toHaveURL(/bookshelf/)
-  const session = await page.evaluate(() => JSON.parse(sessionStorage.getItem('yreader-session')!))
-  return { Authorization: `Bearer ${session.access_token}` }
+  return v2AuthHeaders(page)
 }
 
 async function createSourceAPI(page: Page, headers: Record<string, string>, name: string) {

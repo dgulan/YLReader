@@ -2,6 +2,7 @@ import { test, expect, devices, type BrowserContext, type Page } from '@playwrig
 import path from 'node:path'
 import { writeFile } from 'node:fs/promises'
 import { loginToShelf } from './login-diagnostics'
+import { v2AuthHeaders } from './v2Auth'
 
 async function watchPolicy(context: BrowserContext, record: (directive: string) => void) {
   await context.exposeFunction('recordReadingPolicyViolation', record)
@@ -67,9 +68,9 @@ test('original Chinese EPUB imports and reads across desktop and mobile sessions
     await a.getByRole('button', { name: '下一章', exact: true }).click()
     await expect(a.getByLabel('章节阅读区')).toContainText('河岸的午后')
     await expect.poll(async () => {
-      const s = await a.evaluate(() => JSON.parse(sessionStorage.getItem('yreader-session')!))
+      const headers = await v2AuthHeaders(a)
       const id = a.url().split('/reader/')[1]!
-      const r = await a.request.get(`/api/v1/books/${id}/progress`, { headers: { Authorization: `Bearer ${s.access_token}` } })
+      const r = await a.request.get(`/api/v1/books/${id}/progress`, { headers })
       return (await r.json()).chapter_index
     }).toBe(1)
     await b.bringToFront()
@@ -108,8 +109,8 @@ test('original Chinese EPUB imports and reads across desktop and mobile sessions
     expect(pageErrors).toEqual([])
     expect(policyErrors).toEqual([])
     for (const page of [a, b]) expect(await page.evaluate(() => (window as unknown as { stage3UnhandledErrors: string[] }).stage3UnhandledErrors)).toEqual([])
-    const session = await b.evaluate(() => JSON.parse(sessionStorage.getItem('yreader-session')!))
-    const recoveredSettings = await b.request.get('/api/v1/settings', { headers: { Authorization: `Bearer ${session.access_token}` } })
+    const headersB = await v2AuthHeaders(b)
+    const recoveredSettings = await b.request.get('/api/v1/settings', { headers: headersB })
     expect(recoveredSettings.ok()).toBeTruthy()
     expect((await recoveredSettings.json())['reader.theme']).toBe('night')
     test.info().annotations.push({ type: 'failed-network-requests', description: String(networkFailures.length) })
@@ -163,8 +164,7 @@ test('original numbered TXT keeps 120 chapters and resumes cached reading across
     await expect(a.getByLabel('章节阅读区')).toContainText('原创编号001')
     report.cold_resources = await resourceMetrics(a)
     const bookId = a.url().split('/reader/')[1]!
-    const session = await a.evaluate(() => JSON.parse(sessionStorage.getItem('yreader-session')!))
-    const headers = { Authorization: `Bearer ${session.access_token}` }
+    const headers = await v2AuthHeaders(a)
     const response = await a.request.get(`/api/v1/books/${bookId}/chapters`, { headers })
     expect(response.ok()).toBeTruthy()
     const toc = await response.json()

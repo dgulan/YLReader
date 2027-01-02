@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
+import { installSyntheticV2Session } from './v2Auth'
 test('import timeout gives an uncertain-result notice and requires manual retry', async ({ page }) => {
-  await page.addInitScript(() => sessionStorage.setItem('yreader-session', JSON.stringify({ access_token: 'fixture', refresh_token: 'fixture-refresh', token_type: 'Bearer', expires_in: 900, user: { id: '00000000-0000-0000-0000-000000000018', username: 'timeout-fixture', role: 'user', token_version: 1, created_at: '2026-11-13T00:00:00Z' } })))
+  await installSyntheticV2Session(page, { id: '00000000-0000-4000-8000-000000000018', username: 'timeout-fixture' })
   await page.route('**/api/v1/settings', route => route.fulfill({ json: {} }))
   await page.route('**/api/v1/books?*', route => route.fulfill({ json: { items: [], total: 0, page: 1, page_size: 20 } }))
   let submissions = 0

@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
+import { syntheticV2MeResponse } from './v2Auth'
 
 const a = '20000000-0000-4000-8000-000000000001', b = '20000000-0000-4000-8000-000000000002'
 const resourceEvents = new WeakMap<Page, { event: string; path: string; at: number }[]>()
@@ -59,6 +60,7 @@ async function fixture(page: Page, options: { metadata?: boolean; neighbors?: bo
   let settingsCalls = 0
   let offline = false
   let gateway = 0
+  let signedOut = false
   const progress = new Map<string, Record<string, unknown>>()
   async function waitUnlessCanceled(request: import('@playwright/test').Request, held: ReturnType<typeof gate>) {
     let cancel!: () => void
@@ -68,7 +70,6 @@ async function fixture(page: Page, options: { metadata?: boolean; neighbors?: bo
     try { return await Promise.race([held.promise.then(() => true), canceled.then(() => false)]) }
     finally { page.off('requestfailed', failed) }
   }
-  await page.addInitScript(() => sessionStorage.setItem('yreader-session', JSON.stringify({ access_token: 'ui-test', refresh_token: 'ui-test-refresh', user: { id: 'ui-owner', username: 'synthetic' } })))
   const book = (id: string) => ({ id, name: id === a ? '书籍 A' : '书籍 B', author: 'UI fixture', book_type: 'local', version: 1, active_source_id: '10000000-0000-4000-8000-000000000001', active_book_url: `local:${id}`, total_chapters: 5 })
   const chapter = (id: string, i: number) => ({ id: i + 1, chapter_index: i, sort_order: i, title: `${id === a ? 'A' : 'B'}第${i + 1}章`, normalized_title: `n:${i}`, url: `local:${id}:${i}`, is_volume: false, word_count: 1000 })
   await page.route('**/api/v1/**', async route => {
@@ -76,7 +77,13 @@ async function fixture(page: Page, options: { metadata?: boolean; neighbors?: bo
     const isSave = path.endsWith('/progress') && route.request().method() === 'PUT'
     if (isSave) saves.push({ body: route.request().postDataJSON(), match: route.request().headers()['if-match'] })
     if (offline) return route.abort('internetdisconnected')
+    if (path === '/auth/me') {
+      return signedOut
+        ? route.fulfill({ status: 401, json: { error: { code: 'unauthorized' } } }).catch(() => {})
+        : route.fulfill(syntheticV2MeResponse()).catch(() => {})
+    }
     if (gateway) return route.fulfill({ status: gateway, json: { error: { code: `http_${gateway}` } } })
+    if (path === '/replace-rules') return route.fulfill({ json: [] }).catch(() => {})
     if (path === '/settings') {
       if (++settingsCalls === 1 && options.holdFirstSettings) { settingsStarted.release(); if (!await waitUnlessCanceled(route.request(), settings)) return }
       return route.fulfill({ json: { 'reader.theme': 'paper', 'reader.font_size': 20 } }).catch(() => {})
@@ -104,11 +111,18 @@ async function fixture(page: Page, options: { metadata?: boolean; neighbors?: bo
       }
       const previous = progress.get(id) ?? { book_id: id, chapter_index: 2, char_offset: 0, chapter_ratio: 0, version: 7 }
       if (isSave && Number(route.request().headers()['if-match']?.replaceAll('"', '')) !== Number(previous.version)) return route.fulfill({ status: 409, json: { error: { code: 'progress_conflict', details: { current: previous } } } })
-      const next = route.request().method() === 'PUT' ? { ...previous, ...route.request().postDataJSON(), version: Number(previous.version) + 1 } : previous
+      const next = route.request().method() === 'PUT'
+        ? (() => {
+            const body = { ...route.request().postDataJSON() } as Record<string, unknown>
+            if (options.loseAcknowledgement) delete body.client_updated_at
+            return { ...previous, ...body, version: Number(previous.version) + 1 }
+          })()
+        : previous
       progress.set(id, next)
       if (isSave && options.loseAcknowledgement && saves.length === 1) return route.abort('failed')
       return route.fulfill({ json: next })
     }
+    if (suffix === '/cover') return route.fulfill({ status: 404 }).catch(() => {})
     if (suffix === '/content') {
       const i = Number(url.searchParams.get('chapter_index'))
       if (i === options.missingChapter) return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } })
@@ -117,7 +131,16 @@ async function fixture(page: Page, options: { metadata?: boolean; neighbors?: bo
     }
     throw new Error(`Unexpected fixture route: ${suffix}`)
   })
-  return { metadata, metadataStarted, neighbors, saving, review, reviewStarted, settings, settingsStarted, shelf, shelfStarted, saves, progress, requests, goGateway: (status: number) => { gateway = status }, goOffline: () => { offline = true }, goOnline: () => { offline = false } }
+  return {
+    metadata, metadataStarted, neighbors, saving, review, reviewStarted, settings, settingsStarted, shelf, shelfStarted, saves, progress, requests,
+    goGateway: (status: number) => { gateway = status },
+    goOffline: () => { offline = true },
+    goOnline: () => { offline = false },
+    signOut: async () => {
+      signedOut = true
+      await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'ylreader-v2-session-change', newValue: String(Date.now()) })))
+    },
+  }
 }
 
 for (const navigation of ['hard', 'router'] as const) test(`bookshelf list cancels before ${navigation} navigation without page errors`, async ({ page }) => {
@@ -235,12 +258,12 @@ test('preloading uses two slots and cancels queued work on navigation', async ({
   try {
     await page.goto(`/reader/${a}`)
     await expect(page.getByRole('heading', { name: 'A第3章', exact: true })).toBeVisible()
-    await expect.poll(() => f.requests).toEqual([3, 1])
+    await expect.poll(() => f.requests).toEqual([3, 4])
     await warmBookshelfModule(page)
     await page.getByRole('link', { name: '返回书架' }).click()
-    f.neighbors.release()
     await expect(page.getByRole('heading', { name: /^我的书房/ })).toBeVisible()
-    expect(f.requests).toEqual([3, 1])
+    f.neighbors.release()
+    expect(f.requests).toEqual([3, 4])
     const rows = await cachedRows(page, 'chapters')
     expect(rows).toHaveLength(1)
     expect(rows[0]!.content?.content).toContain('原书A')
@@ -261,7 +284,7 @@ test('leaving during a pending save waits for the local checkpoint rather than i
     expect(local.dirty).toBe(true); expect(local.base?.version).toBe(7)
     f.saving.release()
     await expect.poll(() => f.progress.get(a)?.version).toBe(8)
-    expect((await cachedRows(page, 'positions'))[0]!.base?.version).toBe(7)
+    await expect.poll(async () => (await cachedRows(page, 'positions'))[0]?.base?.version).toBe(8)
     expect(f.saves).toHaveLength(1)
   } finally { f.saving.release() }
 })
@@ -311,7 +334,9 @@ async function readyReader(page: Page) {
   await expect.poll(async () => (await cachedRows(page, 'chapters')).length).toBe(5)
 }
 
-// Explicit synthetic lifecycle events, not OS suspension or guaranteed unload I/O.
+// Explicit synthetic lifecycle visibility-hidden event (in V2, pagehide triggers
+// bfcache session projection invalidation, while visibilitychange checkpoints on
+// the active mounted reader).
 async function hideAt(page: Page, top: number) {
   await page.evaluate(top => {
     const viewport = document.querySelector<HTMLElement>('.reader-viewport')!
@@ -319,7 +344,6 @@ async function hideAt(page: Page, top: number) {
     viewport.dispatchEvent(new Event('scroll'))
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
     document.dispatchEvent(new Event('visibilitychange'))
-    window.dispatchEvent(new PageTransitionEvent('pagehide'))
   }, top)
 }
 
@@ -333,10 +357,12 @@ test('hidden offline checkpoints survive reload and synchronize on an explicit o
   const local = (await cachedRows(page, 'positions'))[0]!
   expect(local.offset).toBeGreaterThan(0); expect(local.dirty).toBe(true); expect(local.base?.version).toBe(7)
   await page.reload()
-  await expect(page.getByLabel('章节阅读区')).toHaveAttribute('aria-busy', 'false')
+  // V2 fails closed while offline during reload and resumes on online recovery.
+  await expect(page.getByRole('button', { name: '重试确认' })).toBeVisible()
   expect((await cachedRows(page, 'positions'))[0]!.offset).toBe(local.offset)
   f.goOnline()
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(page.getByLabel('章节阅读区')).toHaveAttribute('aria-busy', 'false')
   await expect.poll(async () => (await cachedRows(page, 'positions'))[0]?.dirty).toBe(false)
   expect(f.progress.get(a)?.char_offset).toBe(local.offset)
   expect((await cachedRows(page, 'positions'))[0]!.base?.version).toBe(8)
@@ -487,14 +513,15 @@ test('a review response arriving after the session disappears cannot expose a co
     await hideAt(page, 650)
     await expect(page.getByRole('button', { name: '核对服务器进度', exact: true })).toBeVisible()
     const response = page.waitForResponse(r => new URL(r.url()).pathname === `/api/v1/books/${a}/progress` && r.request().method() === 'GET')
+    const failed = page.waitForEvent('requestfailed', req => new URL(req.url()).pathname === `/api/v1/books/${a}/progress` && req.method() === 'GET')
     await page.getByRole('button', { name: '核对服务器进度', exact: true }).click()
     await expect(page.getByRole('button', { name: '正在核对…', exact: true })).toBeDisabled()
     // Busy state precedes local persistence; wait until the GET is actually held.
     await f.reviewStarted.promise
-    // Directly replace the authentication context to exercise the post-await guard.
-    await page.evaluate(() => sessionStorage.removeItem('yreader-session'))
+    // Invalidate the V2 session projection via cross-tab change signal to exercise the post-await guard.
+    await f.signOut()
     f.review.release()
-    await (await response).finished()
+    await Promise.race([response.then(r => r.finished()).catch(() => {}), failed.catch(() => {})])
     await expect(page.getByRole('button', { name: '使用另一端位置', exact: true })).toHaveCount(0)
     expect(f.saves).toHaveLength(1)
     expect((await cachedRows(page, 'positions'))[0]!.base?.version).toBe(7)

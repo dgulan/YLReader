@@ -2,6 +2,7 @@ import { test, expect, devices, type Page, type BrowserContext } from '@playwrig
 import { writeFile, rename } from 'node:fs/promises'
 import path from 'node:path'
 import { loginToShelf } from './login-diagnostics'
+import { v2AuthHeaders } from './v2Auth'
 
 test.skip(!process.env.E2E_USERNAME || !process.env.E2E_STAGE3_TXT || !process.env.E2E_SOAK_SECONDS, 'Requires owned soak services')
 test('continuous original TXT reading preserves progress, cache and session renewal', async ({ browser }) => {
@@ -35,7 +36,7 @@ test('continuous original TXT reading preserves progress, cache and session rene
     context.on('page', page => page.on('pageerror', error => faults.page_errors.push({ context: name, name: error.name })))
     context.on('response', response => {
       if (name === 'desktop' && new URL(response.url()).pathname === '/api/v1/books' && response.request().method() === 'GET') report.shelf_statuses.push(response.status())
-      if (new URL(response.url()).pathname !== '/api/v1/auth/refresh' || response.request().method() !== 'POST') return
+      if (new URL(response.url()).pathname !== '/api/v1/auth/me' || response.request().method() !== 'GET') return
       report.refresh_events.push({ context: name, status: response.status(), at: new Date().toISOString() })
       if (response.ok()) { if (name === 'mobile') report.mobile_refreshes++; else report.desktop_refreshes++ }
     })
@@ -60,18 +61,14 @@ test('continuous original TXT reading preserves progress, cache and session rene
     // 主题、字号、书签、保存进度都在「设置」面板内，保持面板常开。
     await b.getByRole('button', { name: '设置', exact: true }).click(); await expect(b.locator('#reader-settings')).toBeVisible()
     if (probe) {
-      // Only the short fixture probe damages access credentials; the long run waits for real expiry.
-      await a.evaluate(() => {
-        const session = JSON.parse(sessionStorage.getItem('yreader-session')!)
-        session.access_token = 'probe-invalid-access'
-        sessionStorage.setItem('yreader-session', JSON.stringify(session))
-      })
+      // Trigger a V2 cross-tab session revalidation on the desktop observer.
+      await a.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'ylreader-v2-session-change', newValue: String(Date.now()) })))
     }
     const marker = (index: number) => `原创编号${String(index + 1).padStart(3, '0')}`
     const viewport = b.getByLabel('章节阅读区')
     const progress = async (page: Page) => {
-      const session = await page.evaluate(() => JSON.parse(sessionStorage.getItem('yreader-session')!))
-      const response = await page.request.get(`/api/v1/books/${bookId}/progress`, { headers: { Authorization: `Bearer ${session.access_token}` } })
+      const headers = await v2AuthHeaders(page)
+      const response = await page.request.get(`/api/v1/books/${bookId}/progress`, { headers })
       expect(response.ok()).toBeTruthy()
       return response.json() as Promise<{ chapter_index: number; char_offset: number; version: number }>
     }
