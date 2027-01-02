@@ -169,8 +169,8 @@ trap cleanup_env_tmp EXIT
 
 chmod 0600 "$ENV_TMP"
 cat >"$ENV_TMP" <<EOF
-YLREADER_APP_IMAGE=ghcr.io/dgulan/ylreader@sha256:9cdf4aaad9c1a3f24803958d4388bd55b1f908f55a4ee70d96f312a0aec21cfd
-YLREADER_WORKER_IMAGE=ghcr.io/dgulan/ylreader-worker@sha256:963a7d2c9bb0a4f10a93088af4040a19b201a9e12fd744ffd4cae24aa95ad58f
+YLREADER_APP_IMAGE=ghcr.io/dgulan/ylreader@sha256:82f7d7226094cf779198632904fb869dc4fa73eeaac61b5ee4554cd494a8db97
+YLREADER_WORKER_IMAGE=ghcr.io/dgulan/ylreader-worker@sha256:15534386fd4575fbf5261133c61ac6b6708ea9ba027173d122606719001b7d6d
 YLREADER_PG_IMAGE=docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
 YLREADER_VALKEY_IMAGE=docker.io/valkey/valkey@sha256:714a930c76d0122f7233ef9a8a86341156e08db5cbeecb3ba8ca745d4e41d7cf
 YLREADER_V2_LAN_BIND_IP=${LAN_IP}
