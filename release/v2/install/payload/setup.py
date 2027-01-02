@@ -231,9 +231,44 @@ def make_config(root, lan, port, origin, tls, net, egress, public, compat=False)
     return values
 
 
+def _fsync_dir(directory):
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    fd = os.open(directory, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def write_config(path, values):
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as stream:
-        stream.write("".join(f"{k}={v}\n" for k,v in values.items()))
+    target = Path(path)
+    parent = target.parent
+    payload = "".join(f"{k}={v}\n" for k, v in values.items()).encode("utf-8")
+    tmp = parent / f".{target.name}.tmp.{os.getpid()}.{secrets.token_hex(8)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    published = False
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            fd = -1
+            if stream.write(payload) != len(payload):
+                raise OSError("short write while writing configuration")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.lstat(tmp).st_size != len(payload):
+            raise OSError("configuration file size mismatch before publish")
+        # Atomic no-overwrite publish via hardlink, then remove temp alias and sync parent dir.
+        os.link(tmp, target)
+        published = True
+        os.unlink(tmp)
+        _fsync_dir(parent)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if not published:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
 
 
 def _generate_ca(ca, tls, ca_cn, leaf_cn, sans, days, label_prefix):

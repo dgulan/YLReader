@@ -4,7 +4,7 @@
 services:
   pg:
     restart: unless-stopped
-    image: ${YLREADER_PG_IMAGE:-docker.io/library/postgres:16.16}
+    image: ${YLREADER_PG_IMAGE:-docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84}
     environment:
       POSTGRES_USER: bootstrap
       POSTGRES_DB: ylreader_v2
@@ -28,7 +28,7 @@ services:
 
   valkey:
     restart: unless-stopped
-    image: ${YLREADER_VALKEY_IMAGE:-docker.io/valkey/valkey:8.1.13}
+    image: ${YLREADER_VALKEY_IMAGE:-docker.io/valkey/valkey@sha256:714a930c76d0122f7233ef9a8a86341156e08db5cbeecb3ba8ca745d4e41d7cf}
     read_only: true
     user: "999:999"
     security_opt:
@@ -60,7 +60,7 @@ services:
 
   valkey-cache:
     restart: unless-stopped
-    image: ${YLREADER_VALKEY_IMAGE:-docker.io/valkey/valkey:8.1.13}
+    image: ${YLREADER_VALKEY_IMAGE:-docker.io/valkey/valkey@sha256:714a930c76d0122f7233ef9a8a86341156e08db5cbeecb3ba8ca745d4e41d7cf}
     read_only: true
     user: "999:999"
     security_opt:
@@ -86,7 +86,7 @@ services:
       start_period: 20s
 
   permissions:
-    image: ${YLREADER_PG_IMAGE:-docker.io/library/postgres:16.16}
+    image: ${YLREADER_PG_IMAGE:-docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84}
     network_mode: none
     read_only: true
     user: "0:0"
@@ -109,7 +109,7 @@ services:
       - cover_cache:/cover-cache
 
   migrate:
-    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader:v2.0.9}
+    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader@sha256:165c65e85add7df44427e89a32dcc80a3000caa393cd66382dcd75b4cb496f8a}
     read_only: true
     user: "10001:10001"
     cap_drop:
@@ -130,7 +130,7 @@ services:
 
   worker1: &worker
     restart: unless-stopped
-    image: ${YLREADER_WORKER_IMAGE:-ghcr.io/dgulan/ylreader-worker:v2.0.9}
+    image: ${YLREADER_WORKER_IMAGE:-ghcr.io/dgulan/ylreader-worker@sha256:6261b7b39571357bfb5f494cdb5adba8efb49234786548d760e5650bd6014b93}
     user: "10001:10001"
     read_only: true
     network_mode: none
@@ -156,7 +156,7 @@ services:
   app:
     stop_grace_period: 65s
     restart: unless-stopped
-    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader:v2.0.9}
+    image: ${YLREADER_APP_IMAGE:-ghcr.io/dgulan/ylreader@sha256:165c65e85add7df44427e89a32dcc80a3000caa393cd66382dcd75b4cb496f8a}
     read_only: true
     user: "10001:10001"
     cap_drop:

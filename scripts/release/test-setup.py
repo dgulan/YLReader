@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for the easy-deploy wrapper; no Docker daemon or installs."""
 import base64
+import errno
 import importlib.util
 import contextlib
 import io
@@ -8,6 +9,7 @@ import json
 import hashlib
 import re
 import shutil
+import stat
 from types import SimpleNamespace
 import ipaddress
 from pathlib import Path
@@ -1155,6 +1157,83 @@ class PayloadLockTest(unittest.TestCase):
                 for idx, digest in enumerate(diff_ids):
                     self.assertIsNotNone(sha_re.fullmatch(digest), msg=f"{role}.diff_ids[{idx}]")
                 self.assertEqual(len(set(diff_ids)), len(diff_ids), msg=f"{role}.diff_ids duplicate")
+
+    def test_new31_synology_templates_match_frozen_image_identities(self):
+        repo = ROOT.parents[3]
+        identities = json.loads((repo / "release/v2/install/locks/image-identities.json").read_text(encoding="utf-8"))
+        expected = {
+            "YLREADER_APP_IMAGE": identities["images"]["app"]["ref"],
+            "YLREADER_WORKER_IMAGE": identities["images"]["worker"]["ref"],
+            "YLREADER_PG_IMAGE": identities["images"]["pg"]["ref"],
+            "YLREADER_VALKEY_IMAGE": identities["images"]["valkey"]["ref"],
+        }
+        for rel in ("deploy/synology/.env.example", "deploy/synology/init-synology.sh"):
+            text = (repo / rel).read_text(encoding="utf-8")
+            for var, ref in expected.items():
+                matches = re.findall(rf"^{var}=(.+)$", text, flags=re.M)
+                self.assertEqual(matches, [ref], msg=f"{rel}: {var}")
+        compose_text = (repo / "deploy/synology/docker-compose.yml").read_text(encoding="utf-8")
+        image_specs = re.findall(r"^\s+image:\s+\$\{(YLREADER_[A-Z_]+_IMAGE):-([^}]+)\}\s*$", compose_text, flags=re.M)
+        self.assertEqual(len(image_specs), 7, msg="expected 7 service image refs in deploy/synology/docker-compose.yml")
+        for var, default_ref in image_specs:
+            self.assertIn(var, expected)
+            self.assertEqual(default_ref, expected[var], msg=f"docker-compose.yml default for {var}")
+
+    def test_new35_write_config_atomic_publish_and_no_partial_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / ".env"
+            values = setup.make_config(
+                ROOT, "192.168.1.24", "18443", "https://192.168.1.24:18443",
+                "/tmp/tls", "10.253.1.0/24", "10.253.2.0/24", None,
+            )
+            # 1. Partial write / EFBIG must leave neither .env nor stray temp files, allowing retry.
+            real_fdopen = setup.os.fdopen
+
+            class FailingStream:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    self._inner.close()
+
+                def write(self, data):
+                    self._inner.write(data[:32])
+                    self._inner.flush()
+                    raise OSError(errno.EFBIG, "File too large")
+
+            with patch.object(setup.os, "fdopen", side_effect=lambda fd, mode: FailingStream(real_fdopen(fd, mode))):
+                with self.assertRaises(OSError) as ctx:
+                    setup.write_config(target, values)
+                self.assertEqual(ctx.exception.errno, errno.EFBIG)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+            # 2. Retry succeeds atomically with mode 0600, nlink=1, and no leftover temp files.
+            setup.write_config(target, values)
+            st = target.lstat()
+            self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
+            self.assertEqual(st.st_nlink, 1)
+            self.assertEqual(list(Path(tmp).iterdir()), [target])
+
+            # 3. Existing .env is never overwritten; failed publish cleans up its temp file.
+            original = target.read_bytes()
+            with self.assertRaises(FileExistsError):
+                setup.write_config(target, values)
+            self.assertEqual(target.read_bytes(), original)
+            self.assertEqual(list(Path(tmp).iterdir()), [target])
+
+        # Verify init-synology.sh uses private temp file + atomic no-overwrite ln publish and passes bash -n.
+        repo = ROOT.parents[3]
+        init_script = repo / "deploy/synology/init-synology.sh"
+        script_text = init_script.read_text(encoding="utf-8")
+        self.assertIn('ENV_TMP="$(mktemp "$TARGET_DIR/.env.tmp.XXXXXX")"', script_text)
+        self.assertIn('ln "$ENV_TMP" "$TARGET_DIR/.env"', script_text)
+        self.assertIn("trap cleanup_env_tmp EXIT", script_text)
+        syntax = subprocess.run(["/bin/bash", "-n", str(init_script)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
     def test_aud08_synology_init_script_ipv4_and_port_validation(self):
         repo = ROOT.parents[3]
