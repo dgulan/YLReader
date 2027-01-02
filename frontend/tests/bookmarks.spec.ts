@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
+import { v2AuthHeaders } from './v2Auth'
 const username = process.env.E2E_USERNAME, password = process.env.E2E_PASSWORD
 test.skip(!username || !password, 'Isolated backend credentials required')
 
@@ -11,7 +12,7 @@ test('bookmarks preserve Unicode positions and notes, survive reload, navigate a
   await page.locator('.book-card').filter({ has: page.getByRole('heading', { name: title, exact: true }) }).getByRole('button', { name: '开始阅读' }).click()
   await expect(page).toHaveURL(/\/reader\/[^/]+$/)
   const bookId = page.url().split('/reader/')[1]!
-  const session = await page.evaluate(() => JSON.parse(sessionStorage.getItem('yreader-session')!)), headers = { Authorization: `Bearer ${session.access_token}` }
+  const headers = await v2AuthHeaders(page)
   const list = async () => { const r = await page.request.get(`/api/v1/books/${bookId}/bookmarks`, { headers }); expect(r.ok()).toBeTruthy(); return r.json() }
   await expect(page.getByLabel('章节阅读区')).toHaveAttribute('aria-busy', 'false')
   await page.getByRole('button', { name: '设置', exact: true }).click(); await expect(page.locator('#reader-settings')).toBeVisible()

@@ -255,5 +255,18 @@ describe('ReaderView bottom-sheet pull-to-dismiss integration (UI-11)', () => {
     expect(sheet.classList.contains('dragging')).toBe(false)
     expect(sheet.style.transform).toBe('')
     expect(root.querySelector('#reader-settings')).not.toBeNull()
+
+    // Case E: touch capture handoff from child handle/header emits bubbling lostpointercapture on child;
+    // the sheet must ignore child handoff events and continue dragging to dismiss (B-NEW-36).
+    handle.dispatchEvent(pointer('pointerdown', 180, 410, 400, 15, { pointerType: 'touch', buttons: 1 }))
+    handle.dispatchEvent(pointer('pointermove', 180, 424, 420, 15, { pointerType: 'touch', buttons: 1 }))
+    handle.dispatchEvent(pointer('lostpointercapture', 180, 424, 421, 15, { pointerType: 'touch', buttons: 1 }))
+    sheet.dispatchEvent(pointer('pointermove', 180, 512, 460, 15, { pointerType: 'touch', buttons: 1 }))
+    await nextTick()
+    expect(sheet.classList.contains('dragging')).toBe(true)
+    expect(sheet.style.transform).toBe('translateY(102px)')
+    sheet.dispatchEvent(pointer('pointerup', 180, 512, 480, 15, { pointerType: 'touch', buttons: 0 }))
+    await nextTick()
+    expect(root.querySelector('#reader-settings')).toBeNull()
   })
 })

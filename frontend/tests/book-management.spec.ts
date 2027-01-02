@@ -1,10 +1,11 @@
 import { test, expect } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
+import { v2AuthHeaders } from './v2Auth'
 const username = process.env.E2E_USERNAME, password = process.env.E2E_PASSWORD
 test.skip(!username || !password, 'Isolated backend credentials required')
 test('book metadata preserves conflicts and deletion requires confirmation', async ({ page }) => {
   await page.goto('/login'); await page.getByLabel('用户名', { exact: true }).fill(username!); await page.getByLabel('密码', { exact: true }).fill(password!); await page.getByRole('button', { name: '登录书房' }).click(); await expect(page).toHaveURL(/bookshelf/)
-  const session = await page.evaluate(() => JSON.parse(sessionStorage.getItem('yreader-session')!)), headers = { Authorization: `Bearer ${session.access_token}` }
+  const headers = await v2AuthHeaders(page)
   const name = `管理验证${Date.now()}`
   const imported = await page.request.post(`/api/v1/books/import?filename=${encodeURIComponent(name + '.txt')}`, { headers: { ...headers, 'Content-Type': 'application/octet-stream' }, data: Buffer.from(`第一章 整理书房\n${name}的正文内容。\n第二章 明天继续\n继续阅读。`) })
   expect(imported.ok()).toBeTruthy(); const { book } = await imported.json(), url = `/api/v1/books/${book.id}`
