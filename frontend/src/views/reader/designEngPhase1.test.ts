@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import readerViewRaw from './ReaderView.vue?raw'
+import readerFontPickerRaw from './ReaderFontPicker.vue?raw'
 import sourceSwitcherRaw from './SourceSwitcher.vue?raw'
 import bookmarksPanelRaw from './BookmarksPanel.vue?raw'
 import chapterOverrideRaw from './ChapterOverrideDialog.vue?raw'
 import bookshelfViewRaw from '@/views/bookshelf/BookshelfView.vue?raw'
 import bookCoverRaw from '@/views/bookshelf/BookCover.vue?raw'
+
+type BuiltinFs = { readFileSync: (path: string, encoding: 'utf8') => string }
+type NodeProcessLike = { cwd: () => string; getBuiltinModule?: (name: string) => BuiltinFs | undefined }
+const nodeProc = (globalThis as { process?: NodeProcessLike }).process!
+const readerOverlaysRaw = nodeProc.getBuiltinModule!('node:fs')!.readFileSync(nodeProc.cwd() + '/src/reader-overlays.css', 'utf8')
 
 describe('ylreader-design-eng Phase 1 (UI-01 ~ UI-10)', () => {
   it('uses GPU-composited scaleX progress bar, @starting-style chrome transitions, and tactile press feedback in ReaderView (UI-01, UI-02, UI-04, UI-06)', () => {
@@ -18,9 +24,13 @@ describe('ylreader-design-eng Phase 1 (UI-01 ~ UI-10)', () => {
     expect(readerViewRaw).toContain('.reader button:active:not(:disabled) { transform: scale(0.97); }')
   })
 
-  it('keeps touch targets at 44px on narrow screens and landscape touch devices', () => {
+  it('keeps touch targets at 44px on narrow screens and landscape touch devices (NEW-29, NEW-33)', () => {
     const touch = '@media (max-width: 650px), (pointer: coarse) {'
     expect(readerViewRaw).toContain(touch + '\n  .reader :is(button, select):not(.reader-settings *) { min-height: 44px; }')
+    expect(readerViewRaw.split(touch)[1]).toContain('.reader-settings-head button')
+    expect(readerViewRaw.split(touch)[1]).toContain('min-width: 44px;\n    min-height: 44px;')
+    expect(readerOverlaysRaw).toContain(touch + '\n  .reader dialog :is(button, input, select) { min-height: 44px; }')
+    expect(readerFontPickerRaw).toContain(touch + '\n  .reader-font-options button, .reader-font-options select { min-width: 44px; min-height: 44px; }')
     expect(sourceSwitcherRaw).toContain(touch + '\n  button, .switch-sorts button { min-height: 44px; }')
     expect(bookshelfViewRaw.split(touch)[1]).toMatch(/\.book-menu summary::after \{[^}]*width: 44px; height: 44px; clip-path: none;/)
   })

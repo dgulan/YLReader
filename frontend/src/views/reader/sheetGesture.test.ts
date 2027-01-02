@@ -15,10 +15,10 @@ import {
 } from './sheetGesture'
 
 describe('sheetGesture (UI-11 bottom-sheet pull-to-dismiss)', () => {
-  it('ignores non-header drags when internal scroll container is scrolled down', () => {
+  it('scopes pull-to-dismiss strictly to the handle/header strip so scroll body yields to native scroll (NEW-34)', () => {
     expect(beginSheetDrag(1, { x: 100, y: 200, time: 0 }, { fromHeader: false, scrollTop: 12 })).toBeNull()
+    expect(beginSheetDrag(1, { x: 100, y: 200, time: 0 }, { fromHeader: false, scrollTop: 0 })).toBeNull()
     expect(beginSheetDrag(1, { x: 100, y: 200, time: 0 }, { fromHeader: true, scrollTop: 48 })).not.toBeNull()
-    expect(beginSheetDrag(1, { x: 100, y: 200, time: 0 }, { fromHeader: false, scrollTop: 0 })).not.toBeNull()
   })
 
   it('cancels horizontal and upward gestures to stay mutually exclusive with page swipe and scroll', () => {
@@ -49,7 +49,7 @@ describe('sheetGesture (UI-11 bottom-sheet pull-to-dismiss)', () => {
   })
 
   it('dismisses on fast downward flick but snaps back if user pauses after flicking', () => {
-    const start = beginSheetDrag(1, { x: 100, y: 300, time: 0 }, { fromHeader: false, scrollTop: 0 })!
+    const start = beginSheetDrag(1, { x: 100, y: 300, time: 0 }, { fromHeader: true, scrollTop: 0 })!
     const fast = updateSheetDrag(start, 1, { x: 102, y: 336, time: 50 }, 0)
     expect(fast.action).toBe('drag')
     if (fast.action !== 'drag') return
@@ -87,7 +87,14 @@ describe('ReaderView bottom-sheet pull-to-dismiss integration (UI-11)', () => {
     vi.restoreAllMocks()
   })
 
-  function pointer(type: string, x: number, y: number, time: number, pointerId = 1) {
+  function pointer(
+    type: string,
+    x: number,
+    y: number,
+    time: number,
+    pointerId = 1,
+    extra: { pointerType?: string; buttons?: number } = {},
+  ) {
     const ev = new Event(type, { bubbles: true, cancelable: true })
     Object.defineProperties(ev, {
       pointerId: { value: pointerId },
@@ -95,7 +102,8 @@ describe('ReaderView bottom-sheet pull-to-dismiss integration (UI-11)', () => {
       clientY: { value: y },
       isPrimary: { value: true },
       button: { value: 0 },
-      pointerType: { value: 'touch' },
+      buttons: { value: extra.buttons ?? (type === 'pointerup' || type === 'pointercancel' ? 0 : 1) },
+      pointerType: { value: extra.pointerType ?? 'touch' },
       timeStamp: { value: time },
     })
     return ev
@@ -162,10 +170,13 @@ describe('ReaderView bottom-sheet pull-to-dismiss integration (UI-11)', () => {
     expect(handle).not.toBeNull()
     vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 400, 390, 300))
 
-    // 1. Scrolled body ignores pull-to-dismiss
-    Object.defineProperty(scrollBox, 'scrollTop', { value: 30, configurable: true, writable: true })
+    // 1. Scroll body ignores pull-to-dismiss even at scrollTop === 0 so native scroll is never cancelled (NEW-34)
+    Object.defineProperty(scrollBox, 'scrollTop', { value: 0, configurable: true, writable: true })
     scrollBox.dispatchEvent(pointer('pointerdown', 180, 450, 0))
     scrollBox.dispatchEvent(pointer('pointermove', 180, 560, 100))
+    await nextTick()
+    expect(sheet.classList.contains('dragging')).toBe(false)
+    expect(sheet.style.transform).toBe('')
     scrollBox.dispatchEvent(pointer('pointerup', 180, 560, 120))
     await nextTick()
     expect(root.querySelector('#reader-settings')).not.toBeNull()
@@ -198,5 +209,51 @@ describe('ReaderView bottom-sheet pull-to-dismiss integration (UI-11)', () => {
     handle.dispatchEvent(pointer('pointerup', 180, 510, 780))
     await nextTick()
     expect(root.querySelector('#reader-settings')).toBeNull()
+  })
+
+  it('NEW-32 cleans up drag session on external pointer release, hover without button, lostpointercapture, and window blur', async () => {
+    const root = await mountReader()
+    root.querySelector<HTMLButtonElement>('.reader-settings-toggle')!.click()
+    await nextTick()
+    const sheet = root.querySelector<HTMLElement>('#reader-settings')!
+    const handle = root.querySelector<HTMLElement>('.reader-settings-handle')!
+    vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 400, 390, 300))
+
+    // Case A: mouse pointerdown on handle, sub-slop move, pointerup delivered to window outside sheet -> hover must not drag
+    handle.dispatchEvent(pointer('pointerdown', 180, 410, 0, 11, { pointerType: 'mouse', buttons: 1 }))
+    handle.dispatchEvent(pointer('pointermove', 180, 414, 16, 11, { pointerType: 'mouse', buttons: 1 }))
+    window.dispatchEvent(pointer('pointerup', 50, 50, 32, 11, { pointerType: 'mouse', buttons: 0 }))
+    handle.dispatchEvent(pointer('pointermove', 180, 494, 48, 11, { pointerType: 'mouse', buttons: 0 }))
+    await nextTick()
+    expect(sheet.classList.contains('dragging')).toBe(false)
+    expect(sheet.style.transform).toBe('')
+
+    // Case B: pointerup completely missed (e.g. released outside browser window) -> hover with buttons=0 resets immediately
+    handle.dispatchEvent(pointer('pointerdown', 180, 410, 100, 12, { pointerType: 'mouse', buttons: 1 }))
+    handle.dispatchEvent(pointer('pointermove', 180, 494, 140, 12, { pointerType: 'mouse', buttons: 0 }))
+    await nextTick()
+    expect(sheet.classList.contains('dragging')).toBe(false)
+    expect(sheet.style.transform).toBe('')
+
+    // Case C: lostpointercapture during active drag resets cleanly
+    handle.dispatchEvent(pointer('pointerdown', 180, 410, 200, 13, { pointerType: 'mouse', buttons: 1 }))
+    handle.dispatchEvent(pointer('pointermove', 180, 450, 240, 13, { pointerType: 'mouse', buttons: 1 }))
+    await nextTick()
+    expect(sheet.style.transform).toBe('translateY(40px)')
+    sheet.dispatchEvent(pointer('lostpointercapture', 180, 450, 250, 13, { pointerType: 'mouse', buttons: 0 }))
+    await nextTick()
+    expect(sheet.classList.contains('dragging')).toBe(false)
+    expect(sheet.style.transform).toBe('')
+
+    // Case D: window blur during active drag resets cleanly
+    handle.dispatchEvent(pointer('pointerdown', 180, 410, 300, 14, { pointerType: 'mouse', buttons: 1 }))
+    handle.dispatchEvent(pointer('pointermove', 180, 445, 340, 14, { pointerType: 'mouse', buttons: 1 }))
+    await nextTick()
+    expect(sheet.style.transform).toBe('translateY(35px)')
+    window.dispatchEvent(new Event('blur'))
+    await nextTick()
+    expect(sheet.classList.contains('dragging')).toBe(false)
+    expect(sheet.style.transform).toBe('')
+    expect(root.querySelector('#reader-settings')).not.toBeNull()
   })
 })

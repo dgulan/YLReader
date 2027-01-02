@@ -47,7 +47,33 @@ const readerFooter = ref<HTMLElement>(), settingsToggle = ref<HTMLButtonElement>
 const settingsSheet = ref<HTMLElement>(), settingsScroll = ref<HTMLElement>()
 const sheetDragOffset = ref(0), sheetDragging = ref(false)
 let sheetDrag: SheetDragSession | null = null
+let sheetCapturedPointerId: number | null = null
+let sheetWindowListenersAttached = false
+function detachSheetWindowListeners() {
+  if (!sheetWindowListenersAttached || typeof window === 'undefined') return
+  sheetWindowListenersAttached = false
+  window.removeEventListener('pointerup', onWindowSheetPointerUp)
+  window.removeEventListener('pointercancel', onWindowSheetPointerCancel)
+  window.removeEventListener('blur', resetSheetDrag)
+}
+function attachSheetWindowListeners() {
+  if (sheetWindowListenersAttached || typeof window === 'undefined') return
+  sheetWindowListenersAttached = true
+  window.addEventListener('pointerup', onWindowSheetPointerUp)
+  window.addEventListener('pointercancel', onWindowSheetPointerCancel)
+  window.addEventListener('blur', resetSheetDrag)
+}
+function releaseSheetPointerCapture() {
+  if (sheetCapturedPointerId === null) return
+  const pointerId = sheetCapturedPointerId
+  sheetCapturedPointerId = null
+  if (typeof settingsSheet.value?.releasePointerCapture === 'function') {
+    try { settingsSheet.value.releasePointerCapture(pointerId) } catch { /* Ignore uncaptured pointer. */ }
+  }
+}
 function resetSheetDrag() {
+  detachSheetWindowListeners()
+  releaseSheetPointerCapture()
   sheetDrag = null
   sheetDragging.value = false
   sheetDragOffset.value = 0
@@ -56,16 +82,23 @@ function onSheetPointerDown(event: PointerEvent) {
   if (event.isPrimary === false || (event.pointerType === 'mouse' && event.button !== 0)) return
   if (isInteractiveSheetTarget(event.target)) return
   const fromHeader = event.target instanceof Element && Boolean(event.target.closest('.reader-settings-head, .reader-settings-handle'))
-  const scrollTop = settingsScroll.value?.scrollTop ?? 0
-  sheetDrag = beginSheetDrag(event.pointerId, { x: event.clientX, y: event.clientY, time: event.timeStamp || Date.now() }, { fromHeader, scrollTop })
+  const next = beginSheetDrag(event.pointerId, { x: event.clientX, y: event.clientY, time: event.timeStamp || Date.now() }, { fromHeader })
+  if (!next) { resetSheetDrag(); return }
+  sheetDrag = next
+  attachSheetWindowListeners()
 }
 function onSheetPointerMove(event: PointerEvent) {
   if (!sheetDrag) return
+  // If a mouse button was released outside the window/iframe, never let hover drag the sheet (NEW-32).
+  if (event.pointerType === 'mouse' && (event.buttons & 1) === 0) { resetSheetDrag(); return }
   const res = updateSheetDrag(sheetDrag, event.pointerId, { x: event.clientX, y: event.clientY, time: event.timeStamp || Date.now() }, settingsScroll.value?.scrollTop ?? 0)
   if (res.action === 'ignore') return
   if (res.action === 'cancel') { resetSheetDrag(); return }
   if (!sheetDrag.locked && typeof settingsSheet.value?.setPointerCapture === 'function') {
-    try { settingsSheet.value.setPointerCapture(event.pointerId) } catch { /* Capture may be unavailable in synthetic events. */ }
+    try {
+      settingsSheet.value.setPointerCapture(event.pointerId)
+      sheetCapturedPointerId = event.pointerId
+    } catch { /* Capture may be unavailable in synthetic events. */ }
   }
   sheetDrag = res.session
   sheetDragging.value = true
@@ -74,9 +107,6 @@ function onSheetPointerMove(event: PointerEvent) {
 }
 function onSheetPointerUp(event: PointerEvent) {
   if (!sheetDrag || sheetDrag.pointerId !== event.pointerId) return
-  if (typeof settingsSheet.value?.releasePointerCapture === 'function') {
-    try { settingsSheet.value.releasePointerCapture(event.pointerId) } catch { /* Ignore uncaptured pointer. */ }
-  }
   const height = settingsSheet.value?.getBoundingClientRect().height ?? 0
   const dismiss = shouldDismissSheet(sheetDrag, { x: event.clientX, y: event.clientY, time: event.timeStamp || Date.now() }, height)
   resetSheetDrag()
@@ -84,11 +114,10 @@ function onSheetPointerUp(event: PointerEvent) {
 }
 function onSheetPointerCancel(event: PointerEvent) {
   if (!sheetDrag || sheetDrag.pointerId !== event.pointerId) return
-  if (typeof settingsSheet.value?.releasePointerCapture === 'function') {
-    try { settingsSheet.value.releasePointerCapture(event.pointerId) } catch { /* Ignore uncaptured pointer. */ }
-  }
   resetSheetDrag()
 }
+function onWindowSheetPointerUp(event: PointerEvent) { onSheetPointerUp(event) }
+function onWindowSheetPointerCancel(event: PointerEvent) { onSheetPointerCancel(event) }
 const footerHeight = ref<number>()
 let footerObserver: ResizeObserver | undefined
 onMounted(() => {
@@ -1683,6 +1712,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       @pointermove="onSheetPointerMove"
       @pointerup="onSheetPointerUp"
       @pointercancel="onSheetPointerCancel"
+      @lostpointercapture="onSheetPointerCancel"
     >
       <div class="reader-settings-handle" aria-hidden="true"><span /></div>
       <div class="reader-settings-head"><h2>阅读设置</h2><button ref="settingsClose" type="button" @click="toggleSettings(false)">完成</button></div>
@@ -2143,7 +2173,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
   display: flex;
   flex: none;
   justify-content: center;
-  padding: 8px 0 2px;
+  padding: 10px 0 4px;
   touch-action: none;
   cursor: grab;
 }
@@ -2353,6 +2383,14 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
 }
 @media (max-width: 650px), (pointer: coarse) {
   .reader :is(button, select):not(.reader-settings *) { min-height: 44px; }
+  .reader-settings :deep(button),
+  .reader-settings :deep(select),
+  .reader-settings-head button,
+  .reader-quick-card .reader-setting-label + .reader-setting-actions button,
+  .reader-segments button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 @media (max-width: 650px) {
   .reader-settings { max-block-size: min(44dvh, calc(100dvh - var(--reader-footer-height, 84px) - 72px - env(safe-area-inset-top))); }

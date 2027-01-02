@@ -37,9 +37,12 @@ export function isInteractiveSheetTarget(target: EventTarget | null): boolean {
 export function beginSheetDrag(
   pointerId: number,
   point: SheetDragPoint,
-  options: { fromHeader: boolean; scrollTop: number },
+  options: { fromHeader: boolean; scrollTop?: number },
 ): SheetDragSession | null {
-  if (!options.fromHeader && options.scrollTop > 0) return null
+  // Only claim gestures starting on the non-scrollable handle/header strip so
+  // vertical drags inside the scroll body belong exclusively to native scroll
+  // and never race browser pointercancel arbitration (NEW-34).
+  if (!options.fromHeader) return null
   return {
     pointerId,
     start: point,
@@ -47,7 +50,7 @@ export function beginSheetDrag(
     locked: false,
     offset: 0,
     velocity: 0,
-    fromHeader: options.fromHeader,
+    fromHeader: true,
   }
 }
 
@@ -55,7 +58,7 @@ export function updateSheetDrag(
   session: SheetDragSession,
   pointerId: number,
   point: SheetDragPoint,
-  scrollTop: number,
+  scrollTop = 0,
 ): SheetDragMoveResult {
   if (session.pointerId !== pointerId) return { action: 'ignore' }
   const dx = point.x - session.start.x
