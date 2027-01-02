@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -528,12 +529,20 @@ def main():
     # Preserve the existing no-overwrite gate after potentially slow pulls.
     check_new_directory(a.config_dir,ROOT)
     a.config_dir.mkdir(mode=0o700)
-    if cert=="generate":
-        local_ca(a.config_dir,lan)
-    if pub_cert=="generate":
-        public_ca(a.config_dir,pub_ip)
     cfg=a.config_dir/".env"
-    write_config(cfg,values)
+    try:
+        if cert=="generate":
+            local_ca(a.config_dir,lan)
+        if pub_cert=="generate":
+            public_ca(a.config_dir,pub_ip)
+        write_config(cfg,values)
+    except BaseException:
+        # Only remove the brand-new directory created in this run when .env was
+        # never published (e.g. ENOSPC/EFBIG), allowing clean same-argument retry
+        # without ever touching pre-existing or published configurations (B-NEW-37).
+        if not cfg.exists() and not cfg.is_symlink():
+            shutil.rmtree(a.config_dir,ignore_errors=True)
+        raise
     read_config(ROOT,cfg)
     args=[sys.executable,"-B",str(ROOT/"preflight.py"),"--env-file",str(cfg),
           "--archive",str(archive),"--sha256",sha256,"--project-name",a.project_name]

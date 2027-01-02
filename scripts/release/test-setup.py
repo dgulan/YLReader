@@ -1235,6 +1235,108 @@ class PayloadLockTest(unittest.TestCase):
         syntax = subprocess.run(["/bin/bash", "-n", str(init_script)], capture_output=True, text=True, timeout=10)
         self.assertEqual(syntax.returncode, 0, syntax.stderr)
 
+    def test_new37_setup_cli_rolls_back_unpublished_config_dir_and_allows_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            pkg = base / "pkg"
+            pkg.mkdir()
+            shutil.copyfile(ROOT / "env.example", pkg / "env.example")
+            shutil.copyfile(ROOT.parent / "locks/image-identities.json", pkg / "IMAGE-IDENTITIES.json")
+            archive = base / "fixture.zip"
+            archive.write_bytes(b"fixture")
+            cfg = base / "cfg"
+            argv = ["setup.py", "--archive", str(archive), "--sha256", "a" * 64, "--config-dir", str(cfg), "--mode", "quick"]
+            links = [{"flags": ["UP"], "link_type": "ether", "addr_info": [{"local": "192.168.10.2", "prefixlen": 24, "scope": "global"}]}]
+
+            def run_once(write_side_effect=None, post_fail=False):
+                out = io.StringIO()
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(setup, "ROOT", pkg))
+                    stack.enter_context(patch.object(sys, "argv", argv))
+                    for name, value in {
+                        "verify_archive": None,
+                        "host_inputs": (links, [{"dst": "10.253.0.0/24"}], []),
+                        "check_daemon_api": (1, 57),
+                        "check_compose_version": None,
+                        "direct_routing_guard": None,
+                        "inspect_loaded_roles": ["app", "worker", "pg", "valkey"],
+                        "check_port_available": True,
+                        "check_bind_port_available": True,
+                    }.items():
+                        stack.enter_context(patch.object(setup.preflight, name, return_value=value))
+                    stack.enter_context(patch.object(setup.os, "geteuid", return_value=0))
+                    stack.enter_context(patch.object(setup, "local_ca", side_effect=lambda d, _lan: (d / "tls").mkdir(mode=0o750)))
+                    if write_side_effect is not None:
+                        stack.enter_context(patch.object(setup, "write_config", side_effect=write_side_effect))
+                    if post_fail:
+                        def fail_after_publish(label, *args, **kwargs):
+                            if label == "执行正式全新安装链":
+                                raise setup.SetupError("post-publish failure")
+                        stack.enter_context(patch.object(setup, "run_step", side_effect=fail_after_publish))
+                    else:
+                        stack.enter_context(patch.object(setup, "run_step"))
+                    stack.enter_context(patch("builtins.input", return_value="y"))
+                    stack.enter_context(contextlib.redirect_stdout(out))
+                    stack.enter_context(contextlib.redirect_stderr(out))
+                    return setup.cli(), out.getvalue()
+
+            # 1. ENOSPC/EFBIG during write_config must roll back the newly created unpublished config_dir.
+            for err_no in (errno.EFBIG, errno.ENOSPC):
+                with self.subTest(errno=err_no):
+                    rc, output = run_once(write_side_effect=OSError(err_no, "disk limit"))
+                    self.assertEqual(rc, 1, output)
+                    self.assertFalse(cfg.exists(), "unpublished config_dir should be rolled back for retry")
+
+            # 2. Same-argument CLI retry now succeeds and publishes .env cleanly.
+            rc, output = run_once()
+            self.assertEqual(rc, 0, output)
+            self.assertTrue((cfg / ".env").is_file())
+
+            # 3. Once .env exists, rerunning with the same --config-dir is still strictly refused and preserves .env.
+            original_env = (cfg / ".env").read_bytes()
+            rc, output = run_once()
+            self.assertEqual(rc, 1, output)
+            self.assertIn("配置目录已存在", output)
+            self.assertEqual((cfg / ".env").read_bytes(), original_env)
+
+            # 4. A post-publish failure after .env was created must keep config_dir and .env intact.
+            cfg2 = base / "cfg-post-fail"
+            argv[argv.index("--config-dir") + 1] = str(cfg2)
+            rc, output = run_once(post_fail=True)
+            self.assertEqual(rc, 1, output)
+            self.assertTrue((cfg2 / ".env").is_file())
+
+    def test_new38_synology_reused_cert_requires_matching_lan_ip_and_key(self):
+        repo = ROOT.parents[3]
+        script = repo / "deploy/synology/init-synology.sh"
+        text = script.read_text(encoding="utf-8")
+        self.assertIn('openssl verify -CAfile "$TLS_DIR/ca.pem" -verify_ip "$LAN_IP" "$TLS_DIR/fullchain.pem"', text.replace('"$OPENSSL_BIN"', "openssl"))
+        self.assertIn('x509 -in "$TLS_DIR/fullchain.pem" -pubkey -noout', text)
+        self.assertIn('pkey -in "$TLS_DIR/key.pem" -pubout', text)
+        # Verify real openssl -verify_ip accepts the issued LAN IP and rejects a changed IP.
+        openssl = shutil.which("openssl")
+        if openssl:
+            with tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                                "-subj", "/CN=Test CA", "-addext", "basicConstraints=critical,CA:TRUE",
+                                "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                                "-keyout", str(d / "ca.key"), "-out", str(d / "ca.pem")],
+                               check=True, capture_output=True)
+                subprocess.run([openssl, "req", "-new", "-newkey", "rsa:2048", "-nodes",
+                                "-subj", "/CN=Test LAN", "-keyout", str(d / "key.pem"), "-out", str(d / "leaf.csr")],
+                               check=True, capture_output=True)
+                (d / "leaf.ext").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:192.168.1.10,IP:127.0.0.1\n")
+                subprocess.run([openssl, "x509", "-req", "-in", str(d / "leaf.csr"),
+                                "-CA", str(d / "ca.pem"), "-CAkey", str(d / "ca.key"),
+                                "-set_serial", "0x01", "-days", "2", "-sha256",
+                                "-extfile", str(d / "leaf.ext"), "-out", str(d / "fullchain.pem")],
+                               check=True, capture_output=True)
+                ok = subprocess.run([openssl, "verify", "-CAfile", str(d / "ca.pem"), "-verify_ip", "192.168.1.10", str(d / "fullchain.pem")], capture_output=True)
+                bad = subprocess.run([openssl, "verify", "-CAfile", str(d / "ca.pem"), "-verify_ip", "192.168.1.99", str(d / "fullchain.pem")], capture_output=True)
+                self.assertEqual(ok.returncode, 0, ok.stderr)
+                self.assertNotEqual(bad.returncode, 0)
+
     def test_aud08_synology_init_script_ipv4_and_port_validation(self):
         repo = ROOT.parents[3]
         script = repo / "deploy/synology/init-synology.sh"
