@@ -240,7 +240,7 @@ defineExpose({ open })
 .override-dialog::backdrop { background: #10282077; }
 header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 h2 { font-size: 18px; margin: 0; }
-.override-meta { font-size: 12px; color: var(--reader-muted); margin: 4px 0 12px; }
+.override-meta { font-size: 12px; color: var(--reader-muted); margin: 4px 0 12px; overflow-wrap: anywhere; }
 .override-badge { font-size: 12px; padding: 6px 10px; border-radius: 6px; background: #8882; margin: 0 0 12px; }
 .override-form { display: flex; flex-direction: column; gap: 12px; }
 label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }

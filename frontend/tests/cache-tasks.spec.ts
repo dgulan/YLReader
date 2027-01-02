@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
+import { v2AuthHeaders } from './v2Auth'
 const username = process.env.E2E_USERNAME, password = process.env.E2E_PASSWORD
 test.skip(!username || !password, 'Isolated backend credentials required')
 function sql(statement: string) {
@@ -10,7 +11,7 @@ function sql(statement: string) {
 }
 test('server cache tasks validate ranges, persist tracking, expose failure and confirm cancellation', async ({ page }) => {
   await page.goto('/login'); await page.getByLabel('用户名', { exact: true }).fill(username!); await page.getByLabel('密码', { exact: true }).fill(password!); await page.getByRole('button', { name: '登录书房' }).click(); await expect(page).toHaveURL(/bookshelf/)
-  const session = await page.evaluate(() => JSON.parse(sessionStorage.getItem('yreader-session')!)), headers = { Authorization: `Bearer ${session.access_token}` }, title = `缓存任务${Date.now()}`
+  const headers = await v2AuthHeaders(page), title = `缓存任务${Date.now()}`
   const sr = await page.request.post('/api/v1/sources', { headers, data: { book_source_name: title, book_source_url: `https://cache-${Date.now()}.example.com`, enabled: true, rules: {} } }); expect(sr.ok()).toBeTruthy(); const source = await sr.json()
   const br = await page.request.post('/api/v1/books', { headers, data: { source_id: source.id, book_url: source.book_source_url + '/book', name: title, author: '验证作者' } }); expect(br.ok()).toBeTruthy(); const book = await br.json()
   // The real worker receives deterministic SSRF-blocked URLs; no public upstream is needed.

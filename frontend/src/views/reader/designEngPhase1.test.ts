@@ -33,6 +33,7 @@ describe('ylreader-design-eng Phase 1 (UI-01 ~ UI-10)', () => {
     expect(readerFontPickerRaw).toContain(touch + '\n  .reader-font-options button, .reader-font-options select { min-width: 44px; min-height: 44px; }')
     expect(sourceSwitcherRaw).toContain(touch + '\n  button, .switch-sorts button { min-height: 44px; }')
     expect(bookshelfViewRaw.split(touch)[1]).toMatch(/\.book-menu summary::after \{[^}]*width: 44px; height: 44px; clip-path: none;/)
+    expect(chapterOverrideRaw).toContain('.override-meta { font-size: 12px; color: var(--reader-muted); margin: 4px 0 12px; overflow-wrap: anywhere; }')
   })
 
   it('unifies all 4 native reader dialogs with 16px radius, @starting-style scale(0.96), and reduced-motion guard (UI-03, UI-10)', () => {

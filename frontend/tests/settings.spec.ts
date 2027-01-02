@@ -1,12 +1,13 @@
 import { test, expect } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
+import { v2AuthHeaders } from './v2Auth'
 const username = process.env.E2E_USERNAME, password = process.env.E2E_PASSWORD
 test.skip(!username || !password, 'Isolated backend credentials required')
 
 test('account reading settings persist across login, preserve other keys and retry offline changes', async ({ page }) => {
   async function login() { await page.goto('/login'); await page.getByLabel('用户名', { exact: true }).fill(username!); await page.getByLabel('密码', { exact: true }).fill(password!); await page.getByRole('button', { name: '登录书房' }).click(); await expect(page).toHaveURL(/bookshelf/) }
   await login()
-  async function headers() { return page.evaluate(() => ({ Authorization: `Bearer ${JSON.parse(sessionStorage.getItem('yreader-session')!).access_token}` })) }
+  const headers = () => v2AuthHeaders(page)
   async function settings() { const r = await page.request.get('/api/v1/settings', { headers: await headers() }); expect(r.ok()).toBeTruthy(); return r.json() }
   const seed = await page.request.patch('/api/v1/settings', { headers: await headers(), data: { 'reader.theme': 'paper', 'reader.font_size': 20, 'verification.unrelated': 'keep' } }); expect(seed.ok()).toBeTruthy()
   await page.getByRole('link', { name: '设置', exact: true }).click(); await page.getByRole('button', { name: '重新读取设置' }).click(); await expect(page.getByText('阅读设置已同步', { exact: true })).toBeVisible()

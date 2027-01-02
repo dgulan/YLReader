@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { test, expect, type Page } from '@playwright/test'
+import { v2AuthHeaders } from './v2Auth'
 const username = process.env.E2E_USERNAME, password = process.env.E2E_PASSWORD
 test.skip(!username || !password, 'Isolated backend credentials required')
-async function login(page: Page) { await page.goto('/login'); await page.getByLabel('用户名', { exact: true }).fill(username!); await page.getByLabel('密码', { exact: true }).fill(password!); await page.getByRole('button', { name: '登录书房' }).click(); await expect(page).toHaveURL(/bookshelf/); const session = await page.evaluate(() => JSON.parse(sessionStorage.getItem('yreader-session')!)); return { Authorization: `Bearer ${session.access_token}` } }
+async function login(page: Page) { await page.goto('/login'); await page.getByLabel('用户名', { exact: true }).fill(username!); await page.getByLabel('密码', { exact: true }).fill(password!); await page.getByRole('button', { name: '登录书房' }).click(); await expect(page).toHaveURL(/bookshelf/); return v2AuthHeaders(page) }
 async function createSource(page: Page, headers: Record<string, string>, name: string) { const r = await page.request.post('/api/v1/sources', { headers, data: { book_source_name: name, book_source_url: `https://source-${Date.now()}-${Math.random().toString(16).slice(2)}.example.com`, book_source_group: '测试', enabled: true, rules: { future: { value: 7 } } } }); expect(r.ok()).toBeTruthy(); return r.json() }
 test('source editing keeps unknown rules, rejects stale versions, debugs sample input and confirms deletion', async ({ page }) => {
   const headers = await login(page), source = await createSource(page, headers, `编辑测试${Date.now()}`)

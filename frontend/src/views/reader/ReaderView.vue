@@ -116,6 +116,17 @@ function onSheetPointerCancel(event: PointerEvent) {
   if (!sheetDrag || sheetDrag.pointerId !== event.pointerId) return
   resetSheetDrag()
 }
+function onSheetLostPointerCapture(event: PointerEvent) {
+  if (!sheetDrag || sheetDrag.pointerId !== event.pointerId) return
+  // On touch screens, browsers implicitly capture pointers on the child target
+  // (handle/header). Calling setPointerCapture on settingsSheet transfers
+  // capture and emits a bubbling lostpointercapture from that child; only
+  // cancel when the sheet itself actually loses capture.
+  const sheet = settingsSheet.value
+  if (event.target !== sheet) return
+  if (sheet && typeof sheet.hasPointerCapture === 'function' && sheet.hasPointerCapture(event.pointerId)) return
+  resetSheetDrag()
+}
 function onWindowSheetPointerUp(event: PointerEvent) { onSheetPointerUp(event) }
 function onWindowSheetPointerCancel(event: PointerEvent) { onSheetPointerCancel(event) }
 const footerHeight = ref<number>()
@@ -1712,7 +1723,7 @@ onBeforeUnmount(() => { disposed = true; cancelRecoveryTasks(); saveEpoch++; sto
       @pointermove="onSheetPointerMove"
       @pointerup="onSheetPointerUp"
       @pointercancel="onSheetPointerCancel"
-      @lostpointercapture="onSheetPointerCancel"
+      @lostpointercapture="onSheetLostPointerCapture"
     >
       <div class="reader-settings-handle" aria-hidden="true"><span /></div>
       <div class="reader-settings-head"><h2>阅读设置</h2><button ref="settingsClose" type="button" @click="toggleSettings(false)">完成</button></div>
