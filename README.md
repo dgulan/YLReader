@@ -28,22 +28,23 @@ Go（零 CGO · `FROM scratch` 最小镜像）+ Vue 3 / TypeScript + PostgreSQL 
 
 ```bash
 # 请先以 root 身份执行（例如 sudo -i）
-set -euo pipefail
 mkdir -p /opt/ylreader-v2.0.10-download && cd /opt/ylreader-v2.0.10-download
 
-BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.10"
-for f in \
-  YLReader-v2.0.10-linux-amd64-install.zip \
-  ylreader-install.py \
-  IMAGE-IDENTITIES.json \
-  RELEASE-NOTES.md \
-  SHA256SUMS; do
-  curl -fL "$BASE/$f" -o "$f"
-done
-
-# 核对官方 SHA-256（v2.0.10 官方 ZIP 应为 b09e273943a4255758ff80c0c6d1a06b155c4ba9105ec26c82d98a5727871c96）
-cat SHA256SUMS
-sha256sum -c SHA256SUMS
+(
+  set -euo pipefail
+  BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.10"
+  for f in \
+    YLReader-v2.0.10-linux-amd64-install.zip \
+    ylreader-install.py \
+    IMAGE-IDENTITIES.json \
+    RELEASE-NOTES.md \
+    SHA256SUMS; do
+    curl -fL "$BASE/$f" -o "$f"
+  done
+  # 核对官方 SHA-256（v2.0.10 官方 ZIP 应为 b09e273943a4255758ff80c0c6d1a06b155c4ba9105ec26c82d98a5727871c96）
+  cat SHA256SUMS
+  sha256sum -c SHA256SUMS
+)
 
 # 启动交互式全新安装向导（默认解包至 /opt/ylreader-v2-install、配置写入 /opt/ylreader-v2-config）
 python3 -B ylreader-install.py
@@ -72,12 +73,14 @@ python3 -B ylreader-install.py
 
 1. 在群晖准备 `/volume1/docker/ylreader` 目录，拉取 `v2.0.10` 套件文件并初始化强随机 `.env` 与局域网 TLS 证书（通过 SSH 或 DSM「任务计划」以 `root` 执行一次）：
    ```bash
-   set -euo pipefail
    mkdir -p /volume1/docker/ylreader && cd /volume1/docker/ylreader
-   RAW="https://raw.githubusercontent.com/dgulan/YLReader/v2.0.10/deploy/synology"
-   for f in docker-compose.yml bootstrap-postgres.sh init-synology.sh .env.example; do
-     curl -fL "$RAW/$f" -o "$f"
-   done
+   (
+     set -euo pipefail
+     RAW="https://raw.githubusercontent.com/dgulan/YLReader/v2.0.10/deploy/synology"
+     for f in docker-compose.yml bootstrap-postgres.sh init-synology.sh .env.example; do
+       curl -fL "$RAW/$f" -o "$f"
+     done
+   )
    sudo bash init-synology.sh <群晖局域网IP> 18443
    ```
 2. 打开 DSM **Container Manager → 项目 → 新增**，项目名填 `ylreader-v2`，路径选择 `/volume1/docker/ylreader`（自动识别 `docker-compose.yml`），点击完成即可拉取镜像并启动。
@@ -134,20 +137,22 @@ YLReader 从零净室设计，默认按生产级最小权限与纵深防御编�
 `v2.0.10` 与 `v2.0.0`–`v2.0.9` 保持 PostgreSQL 16.16、Valkey 8.1.13 镜像、现代/兼容 Compose 链及数据库 Schema 完全兼容，支持零参数安全原地升级（从 `v2.0.0`–`v2.0.3` 单 Valkey 升级时自动重建控制容器并保留原 `cache` 卷、补充独立无持久化 `valkey-cache` 正文缓存容器并清理旧正文键，完整保留全部 6 个数据卷、账号、密码与证书）：
 
 ```bash
-set -euo pipefail
 mkdir -p /tmp/ylreader-v2.0.10 && cd /tmp/ylreader-v2.0.10
 
-BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.10"
-for f in \
-  YLReader-v2.0.10-linux-amd64-install.zip \
-  ylreader-install.py \
-  IMAGE-IDENTITIES.json \
-  RELEASE-NOTES.md \
-  SHA256SUMS; do
-  curl -fL "$BASE/$f" -o "$f"
-done
+(
+  set -euo pipefail
+  BASE="https://github.com/dgulan/YLReader/releases/download/v2.0.10"
+  for f in \
+    YLReader-v2.0.10-linux-amd64-install.zip \
+    ylreader-install.py \
+    IMAGE-IDENTITIES.json \
+    RELEASE-NOTES.md \
+    SHA256SUMS; do
+    curl -fL "$BASE/$f" -o "$f"
+  done
+  sha256sum -c SHA256SUMS
+)
 
-sha256sum -c SHA256SUMS
 python3 -B ylreader-install.py --upgrade
 ```
 

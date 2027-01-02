@@ -117,13 +117,27 @@ def check_bind_port_available(ip,port):
  except OSError:
   return False
 
+def missing_image_refs(ref):
+ refs=[ref]
+ if ref.startswith('docker.io/library/'):
+  refs.append(ref.removeprefix('docker.io/library/'))
+  refs.append(ref.removeprefix('docker.io/'))
+ elif ref.startswith('docker.io/'):
+  refs.append(ref.removeprefix('docker.io/'))
+ return refs
+
 def inspect_image(docker,env,ref,api_version):
  try:
-  v=subprocess.run(image_inspect_args(docker,env,ref,api_version),env=env,capture_output=True,timeout=30)
+  args=image_inspect_args(docker,env,ref,api_version)
+  v=subprocess.run(args,env=env,capture_output=True,timeout=30)
+  if v.returncode and '--platform' in args:
+   err=v.stderr.decode('utf-8','replace').strip()
+   if re.search(r'(?:unknown flag:\s*--platform|platform.*(?:not supported|unsupported|containerd|multi-platform)|(?:containerd|multi-platform).*platform)',err,re.I):
+    v=subprocess.run(docker+['image','inspect',ref],env=env,capture_output=True,timeout=30)
   if v.returncode:
    # Only the daemon's explicit missing-image response permits a pull.
    error=v.stderr.decode('utf-8','replace').strip()
-   image=re.escape(ref)
+   image='(?:'+'|'.join(re.escape(r) for r in missing_image_refs(ref))+')'
    missing=rf'(?:Error: No such image: {image}|Error response from daemon: (?:No such image: {image}|image {image} not found))'
    if v.returncode==1 and v.stdout.strip() in (b'',b'[]') and re.fullmatch(missing,error):
     return None
