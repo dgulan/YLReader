@@ -139,11 +139,20 @@ VALKEY_PASS="$(gen_secret)"
 HEADER_KEY="$("$OPENSSL_BIN" rand -base64 32)"
 SEED_PASS="$(gen_seed_password)"
 
-cat >"$TARGET_DIR/.env" <<EOF
-YLREADER_APP_IMAGE=ghcr.io/dgulan/ylreader:v2.0.9
-YLREADER_WORKER_IMAGE=ghcr.io/dgulan/ylreader-worker:v2.0.9
-YLREADER_PG_IMAGE=docker.io/library/postgres:16.16
-YLREADER_VALKEY_IMAGE=docker.io/valkey/valkey:8.1.13
+ENV_TMP="$(mktemp "$TARGET_DIR/.env.tmp.XXXXXX")"
+cleanup_env_tmp() {
+  if [[ -n "${ENV_TMP:-}" && -e "$ENV_TMP" ]]; then
+    rm -f -- "$ENV_TMP"
+  fi
+}
+trap cleanup_env_tmp EXIT
+
+chmod 0600 "$ENV_TMP"
+cat >"$ENV_TMP" <<EOF
+YLREADER_APP_IMAGE=ghcr.io/dgulan/ylreader@sha256:165c65e85add7df44427e89a32dcc80a3000caa393cd66382dcd75b4cb496f8a
+YLREADER_WORKER_IMAGE=ghcr.io/dgulan/ylreader-worker@sha256:6261b7b39571357bfb5f494cdb5adba8efb49234786548d760e5650bd6014b93
+YLREADER_PG_IMAGE=docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
+YLREADER_VALKEY_IMAGE=docker.io/valkey/valkey@sha256:714a930c76d0122f7233ef9a8a86341156e08db5cbeecb3ba8ca745d4e41d7cf
 YLREADER_V2_LAN_BIND_IP=${LAN_IP}
 YLREADER_V2_HTTPS_PORT=${PORT}
 YLREADER_V2_ORIGIN=${ORIGIN}
@@ -161,7 +170,19 @@ YLREADER_VALKEY_PASSWORD=${VALKEY_PASS}
 YLREADER_HEADER_KEY=${HEADER_KEY}
 YLREADER_SEED_PASSWORD=${SEED_PASS}
 EOF
-chmod 0600 "$TARGET_DIR/.env"
+if [[ ! -s "$ENV_TMP" ]]; then
+  echo "错误：生成的临时配置文件为空。" >&2
+  exit 1
+fi
+if command -v sync >/dev/null 2>&1; then
+  sync "$ENV_TMP" 2>/dev/null || sync
+fi
+ln "$ENV_TMP" "$TARGET_DIR/.env"
+rm -f -- "$ENV_TMP"
+ENV_TMP=""
+if command -v sync >/dev/null 2>&1; then
+  sync "$TARGET_DIR" 2>/dev/null || true
+fi
 
 cat <<EOF
 
