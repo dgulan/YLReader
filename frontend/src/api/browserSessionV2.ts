@@ -60,7 +60,8 @@ export class BrowserSessionV2 {
 
   constructor(private readonly send: BrowserFetch = fetch, private readonly changed: Notify = () => {},
     private readonly strictReceipt = true, private readonly announce: Notify = () => {},
-    private readonly pendingStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>) {
+    private readonly pendingStorage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
+    private readonly lockTimeoutMs = 10_000) {
     let raw: string | null | undefined
     try { raw = pendingStorage?.getItem(pendingLogoutKey) } catch { return }
     if (raw == null) return
@@ -127,11 +128,33 @@ export class BrowserSessionV2 {
     this.changed()
   }
 
+  private acquireAuthLock<T>(f: () => Promise<T>): Promise<T> {
+    const locking = typeof navigator === 'undefined' ? undefined : navigator.locks
+    if (!locking) return f()
+    const ac = new AbortController()
+    let acquired = false
+    let timedOut = false
+    const timer = setTimeout(() => {
+      if (acquired) return
+      timedOut = true
+      ac.abort()
+    }, this.lockTimeoutMs)
+    return locking.request('ylreader-v2-auth-cookie', { signal: ac.signal }, async () => {
+      if (timedOut || ac.signal.aborted) {
+        throw new BrowserSessionError(503, 'auth_lock_timeout')
+      }
+      acquired = true
+      clearTimeout(timer)
+      return await f()
+    }).catch(err => {
+      clearTimeout(timer)
+      if (timedOut) throw new BrowserSessionError(503, 'auth_lock_timeout')
+      throw err
+    })
+  }
+
   private queue<T>(f: () => Promise<T>): Promise<T> {
-    const run = () => {
-      const locking = typeof navigator === 'undefined' ? undefined : navigator.locks
-      return locking?.request('ylreader-v2-auth-cookie', f) ?? f()
-    }
+    const run = () => this.acquireAuthLock(f)
     const next = this.mutation.then(run, run)
     this.mutation = next.then(() => {}, () => {})
     return next

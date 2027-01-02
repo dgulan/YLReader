@@ -97,7 +97,10 @@ it('YLB-009 releases only the stale logout intent after a confirmed account fenc
 it('YLB-025 times out a stalled revocation and releases the serialized cookie lock', async () => {
   const previous=Object.getOwnPropertyDescriptor(navigator,'locks')
   let held=false, finish!: (v:Response)=>void
-  const lock=vi.fn(async (_name:string, run:()=>Promise<unknown>)=>{expect(held).toBe(false);held=true;try{return await run()}finally{held=false}})
+  const lock=vi.fn(async (_name:string, optsOrRun:LockOptions|(()=>Promise<unknown>), maybeRun?:()=>Promise<unknown>)=>{
+    const run=typeof optsOrRun==='function'?optsOrRun:maybeRun!
+    expect(held).toBe(false);held=true;try{return await run()}finally{held=false}
+  })
   Object.defineProperty(navigator,'locks',{configurable:true,value:{request:lock}})
   vi.useFakeTimers()
   const f=vi.fn<typeof fetch>().mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve})).mockResolvedValueOnce(new Response(null,{status:204}))
@@ -269,4 +272,164 @@ it('sends the current device when revoking another device or renaming the accoun
     expect(headers.get('X-YLReader-Session')).toBe(firstDevice)
     expect(headers.get('X-YLReader-CSRF')).toBe('1')
   }
+})
+
+describe('auth cookie Web Lock acquisition timeout (NEW-42)', () => {
+  function installMockLockManager() {
+    let held = false
+    const waiters: Array<{
+      signal?: AbortSignal
+      cb: () => Promise<unknown>
+      resolve: (v: unknown) => void
+      reject: (e: unknown) => void
+    }> = []
+
+    const grantNext = () => {
+      if (held) return
+      while (waiters.length > 0) {
+        const next = waiters.shift()!
+        if (next.signal?.aborted) continue
+        held = true
+        Promise.resolve()
+          .then(() => next.cb())
+          .then(
+            val => { held = false; next.resolve(val); grantNext() },
+            err => { held = false; next.reject(err); grantNext() },
+          )
+        return
+      }
+    }
+
+    const request = vi.fn((_name: string, optsOrCb: LockOptions | (() => Promise<unknown>), maybeCb?: () => Promise<unknown>) => {
+      const options = typeof optsOrCb === 'function' ? {} : optsOrCb
+      const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb!
+      return new Promise((resolve, reject) => {
+        const signal = options.signal
+        if (signal?.aborted) {
+          reject(new DOMException('The request was aborted.', 'AbortError'))
+          return
+        }
+        const entry = { signal, cb, resolve, reject }
+        if (signal) {
+          signal.addEventListener('abort', () => {
+            const idx = waiters.indexOf(entry)
+            if (idx >= 0) waiters.splice(idx, 1)
+            reject(new DOMException('The request was aborted.', 'AbortError'))
+          }, { once: true })
+        }
+        waiters.push(entry)
+        grantNext()
+      })
+    })
+
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: { request },
+    })
+
+    return {
+      request,
+      hold() {
+        let release!: () => void
+        const done = new Promise<void>(r => { release = r })
+        void request('ylreader-v2-auth-cookie', () => done)
+        return release
+      },
+      restore() {
+        if (original) Object.defineProperty(navigator, 'locks', original)
+        else delete (navigator as { locks?: unknown }).locks
+      },
+    }
+  }
+
+  it('aborts waiting auth lock acquisition at timeout, never sends late POST, and allows retry after release', async () => {
+    vi.useFakeTimers()
+    const locks = installMockLockManager()
+    try {
+      const f = vi.fn<typeof fetch>().mockResolvedValue(receipt(alice, firstDevice))
+      const s = new BrowserSessionV2(f, undefined, true, undefined, undefined, 50)
+
+      // Another tab holds the auth cookie lock.
+      const releaseOtherTab = locks.hold()
+
+      const timedOutLogin = s.login('alice', 'secret')
+      const assertion = expect(timedOutLogin).rejects.toMatchObject({ status: 503, message: 'auth_lock_timeout' })
+      await vi.advanceTimersByTimeAsync(60)
+      await assertion
+      expect(f).not.toHaveBeenCalled()
+
+      // Releasing the other tab's lock must NOT invoke the aborted login callback late.
+      releaseOtherTab()
+      await vi.advanceTimersByTimeAsync(20)
+      expect(f).not.toHaveBeenCalled()
+
+      // A subsequent retry acquires the lock cleanly and completes login.
+      const account = await s.login('alice', 'secret')
+      expect(account.id).toBe(alice.id)
+      expect(s.snapshot()).toMatchObject({ state: 'signed-in', device: firstDevice })
+      expect(f).toHaveBeenCalledTimes(1)
+    } finally {
+      locks.restore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not abort an already-acquired auth mutation when network I/O exceeds lockTimeoutMs', async () => {
+    vi.useFakeTimers()
+    const locks = installMockLockManager()
+    try {
+      const f = vi.fn<typeof fetch>().mockImplementation(
+        () => new Promise<Response>(resolve => setTimeout(() => resolve(receipt(alice, firstDevice)), 120)),
+      )
+      const s = new BrowserSessionV2(f, undefined, true, undefined, undefined, 50)
+
+      const loginPromise = s.login('alice', 'secret')
+      await vi.advanceTimersByTimeAsync(150)
+      const account = await loginPromise
+      expect(account.id).toBe(alice.id)
+      expect(s.snapshot()).toMatchObject({ state: 'signed-in', device: firstDevice })
+      expect(f).toHaveBeenCalledTimes(1)
+    } finally {
+      locks.restore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses to run callback if a late lock grant fires after abort', async () => {
+    vi.useFakeTimers()
+    let savedCb: (() => Promise<unknown>) | undefined
+    const original = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: (_name: string, options: LockOptions, cb: () => Promise<unknown>) => {
+          savedCb = cb
+          return new Promise((_resolve, reject) => {
+            options.signal?.addEventListener('abort', () => {
+              reject(new DOMException('aborted', 'AbortError'))
+            }, { once: true })
+          })
+        },
+      },
+    })
+    try {
+      const f = vi.fn<typeof fetch>().mockResolvedValue(receipt(alice, firstDevice))
+      const s = new BrowserSessionV2(f, undefined, true, undefined, undefined, 50)
+
+      const loginPromise = s.login('alice', 'secret')
+      const assertion = expect(loginPromise).rejects.toMatchObject({ status: 503, message: 'auth_lock_timeout' })
+      await vi.advanceTimersByTimeAsync(60)
+      await assertion
+
+      // Even if a buggy implementation invokes the callback after abort, f() must never run.
+      expect(savedCb).toBeDefined()
+      await expect(savedCb!()).rejects.toMatchObject({ status: 503, message: 'auth_lock_timeout' })
+      expect(f).not.toHaveBeenCalled()
+    } finally {
+      if (original) Object.defineProperty(navigator, 'locks', original)
+      else delete (navigator as { locks?: unknown }).locks
+      vi.useRealTimers()
+    }
+  })
 })

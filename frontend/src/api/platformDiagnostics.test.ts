@@ -15,6 +15,7 @@ it('distinguishes trust, wrong credentials, throttling and operational failures 
     expect(displayed).toContain(msg)
     expect(displayed).not.toContain('internal details')
   }
+  expect(loginMessage(new BrowserSessionError(503, 'auth_lock_timeout'), true)).toContain('等待超时')
   expect(loginMessage(new RequestDeadlineError(),true)).toContain('超时')
   expect(loginMessage(new Error('internal details'),true)).toContain('检查网络')
   expect(loginMessage(undefined,false)).toContain('不受信任')
