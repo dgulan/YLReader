@@ -121,6 +121,26 @@ class SetupTest(unittest.TestCase):
                 return SimpleNamespace(returncode=1,stdout=stdout,stderr=stderr.replace(b"fixture",cmd[-1].encode()))
             with self.subTest(stdout=stdout,stderr=stderr),patch.object(setup.preflight.subprocess,"run",side_effect=missing):
                 self.assertEqual(setup.preflight.inspect_loaded_roles(["docker"],{},ids,(1,57)),[])
+        # Real Docker Engine strips docker.io/library/ and docker.io/ from familiar names in No such image stderr.
+        def missing_familiar(cmd,**kwargs):
+            ref=cmd[-1]
+            if ref.startswith("docker.io/library/"): reported=ref.removeprefix("docker.io/library/")
+            elif ref.startswith("docker.io/"): reported=ref.removeprefix("docker.io/")
+            else: reported=ref
+            return SimpleNamespace(returncode=1,stdout=b"[]\n",stderr=f"Error response from daemon: No such image: {reported}\n".encode())
+        with patch.object(setup.preflight.subprocess,"run",side_effect=missing_familiar):
+            self.assertEqual(setup.preflight.inspect_loaded_roles(["docker"],{},ids,(1,57)),[])
+        # Classic graphdriver daemons on API >= 1.49 may reject --platform on inspect; fall back to unflagged inspect.
+        calls=[]
+        def classic_platform_fallback(cmd,**kwargs):
+            calls.append(cmd)
+            if "--platform" in cmd:
+                return SimpleNamespace(returncode=1,stdout=b"[]\n",stderr=b"Error response from daemon: --platform is only supported when using the containerd image store\n")
+            return missing_familiar(cmd,**kwargs)
+        with patch.object(setup.preflight.subprocess,"run",side_effect=classic_platform_fallback):
+            self.assertEqual(setup.preflight.inspect_loaded_roles(["docker"],{},ids,(1,57)),[])
+        self.assertEqual(len(calls),8)
+        self.assertTrue(all("--platform" not in c for c in calls[1::2]))
         for stdout,stderr in (
             (b"unexpected",b"Error: No such image: fixture\n"),
             (b"unexpected",b"Error response from daemon: No such image: fixture\n"),
