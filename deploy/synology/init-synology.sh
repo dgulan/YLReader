@@ -111,8 +111,9 @@ else
     echo "错误：已存在 $TLS_DIR/fullchain.pem，但缺少配套的 ca.pem 或 key.pem；拒绝复用不完整证书目录。请更换空目录或清理 ${TLS_DIR} 后重试。" >&2
     exit 1
   fi
-  if ! "$OPENSSL_BIN" verify -CAfile "$TLS_DIR/ca.pem" -verify_ip "$LAN_IP" "$TLS_DIR/fullchain.pem" >/dev/null 2>&1; then
-    echo "错误：已有证书 $TLS_DIR/fullchain.pem 与当前局域网 IP（${LAN_IP}）的 SAN 或 CA 链不匹配，拒绝复用。请更换空目录，或在确认无旧客户端依赖后清理 ${TLS_DIR} 与 ${CA_DIR} 后重新初始化。" >&2
+  if ! "$OPENSSL_BIN" verify -purpose sslserver -CAfile "$TLS_DIR/ca.pem" -verify_ip "$LAN_IP" "$TLS_DIR/fullchain.pem" >/dev/null 2>&1 \
+    || ! "$OPENSSL_BIN" verify -purpose sslserver -CAfile "$TLS_DIR/ca.pem" -verify_ip 127.0.0.1 "$TLS_DIR/fullchain.pem" >/dev/null 2>&1; then
+    echo "错误：已有证书 $TLS_DIR/fullchain.pem 未通过服务端用途（serverAuth）、当前局域网 IP（${LAN_IP}）与回环地址（127.0.0.1）SAN 或 CA 链校验，拒绝复用。请更换空目录，或在确认无旧客户端依赖后清理 ${TLS_DIR} 与 ${CA_DIR} 后重新初始化。" >&2
     exit 1
   fi
   CERT_PUB="$("$OPENSSL_BIN" x509 -in "$TLS_DIR/fullchain.pem" -pubkey -noout 2>/dev/null || true)"

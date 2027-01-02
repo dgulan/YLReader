@@ -1310,10 +1310,13 @@ class PayloadLockTest(unittest.TestCase):
         repo = ROOT.parents[3]
         script = repo / "deploy/synology/init-synology.sh"
         text = script.read_text(encoding="utf-8")
-        self.assertIn('openssl verify -CAfile "$TLS_DIR/ca.pem" -verify_ip "$LAN_IP" "$TLS_DIR/fullchain.pem"', text.replace('"$OPENSSL_BIN"', "openssl"))
+        normalized = text.replace('"$OPENSSL_BIN"', "openssl")
+        self.assertIn('openssl verify -purpose sslserver -CAfile "$TLS_DIR/ca.pem" -verify_ip "$LAN_IP" "$TLS_DIR/fullchain.pem"', normalized)
+        self.assertIn('openssl verify -purpose sslserver -CAfile "$TLS_DIR/ca.pem" -verify_ip 127.0.0.1 "$TLS_DIR/fullchain.pem"', normalized)
         self.assertIn('x509 -in "$TLS_DIR/fullchain.pem" -pubkey -noout', text)
         self.assertIn('pkey -in "$TLS_DIR/key.pem" -pubout', text)
-        # Verify real openssl -verify_ip accepts the issued LAN IP and rejects a changed IP.
+        # Verify real openssl -purpose sslserver + -verify_ip accepts the issued cert and rejects
+        # changed LAN IP, clientAuth-only EKU, and missing loopback SAN.
         openssl = shutil.which("openssl")
         if openssl:
             with tempfile.TemporaryDirectory() as tmp:
@@ -1326,16 +1329,46 @@ class PayloadLockTest(unittest.TestCase):
                 subprocess.run([openssl, "req", "-new", "-newkey", "rsa:2048", "-nodes",
                                 "-subj", "/CN=Test LAN", "-keyout", str(d / "key.pem"), "-out", str(d / "leaf.csr")],
                                check=True, capture_output=True)
-                (d / "leaf.ext").write_text("basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:192.168.1.10,IP:127.0.0.1\n")
-                subprocess.run([openssl, "x509", "-req", "-in", str(d / "leaf.csr"),
-                                "-CA", str(d / "ca.pem"), "-CAkey", str(d / "ca.key"),
-                                "-set_serial", "0x01", "-days", "2", "-sha256",
-                                "-extfile", str(d / "leaf.ext"), "-out", str(d / "fullchain.pem")],
-                               check=True, capture_output=True)
-                ok = subprocess.run([openssl, "verify", "-CAfile", str(d / "ca.pem"), "-verify_ip", "192.168.1.10", str(d / "fullchain.pem")], capture_output=True)
-                bad = subprocess.run([openssl, "verify", "-CAfile", str(d / "ca.pem"), "-verify_ip", "192.168.1.99", str(d / "fullchain.pem")], capture_output=True)
-                self.assertEqual(ok.returncode, 0, ok.stderr)
-                self.assertNotEqual(bad.returncode, 0)
+
+                def sign_leaf(name: str, ext: str) -> Path:
+                    ext_file = d / f"{name}.ext"
+                    cert_file = d / f"{name}.pem"
+                    ext_file.write_text(ext)
+                    subprocess.run([openssl, "x509", "-req", "-in", str(d / "leaf.csr"),
+                                    "-CA", str(d / "ca.pem"), "-CAkey", str(d / "ca.key"),
+                                    "-set_serial", "0x01", "-days", "2", "-sha256",
+                                    "-extfile", str(ext_file), "-out", str(cert_file)],
+                                   check=True, capture_output=True)
+                    return cert_file
+
+                good_cert = sign_leaf(
+                    "good",
+                    "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:192.168.1.10,IP:127.0.0.1\n",
+                )
+                ok_lan = subprocess.run([openssl, "verify", "-purpose", "sslserver", "-CAfile", str(d / "ca.pem"), "-verify_ip", "192.168.1.10", str(good_cert)], capture_output=True)
+                ok_loopback = subprocess.run([openssl, "verify", "-purpose", "sslserver", "-CAfile", str(d / "ca.pem"), "-verify_ip", "127.0.0.1", str(good_cert)], capture_output=True)
+                bad_ip = subprocess.run([openssl, "verify", "-purpose", "sslserver", "-CAfile", str(d / "ca.pem"), "-verify_ip", "192.168.1.99", str(good_cert)], capture_output=True)
+                self.assertEqual(ok_lan.returncode, 0, ok_lan.stderr)
+                self.assertEqual(ok_loopback.returncode, 0, ok_loopback.stderr)
+                self.assertNotEqual(bad_ip.returncode, 0)
+
+                # NEW-41: Same CA, same key, same SANs, but clientAuth-only EKU must be rejected.
+                client_only_cert = sign_leaf(
+                    "client_only",
+                    "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\nsubjectAltName=IP:192.168.1.10,IP:127.0.0.1\n",
+                )
+                bad_eku = subprocess.run([openssl, "verify", "-purpose", "sslserver", "-CAfile", str(d / "ca.pem"), "-verify_ip", "192.168.1.10", str(client_only_cert)], capture_output=True)
+                self.assertNotEqual(bad_eku.returncode, 0)
+
+                # NEW-41: serverAuth cert missing 127.0.0.1 loopback SAN must be rejected.
+                no_loopback_cert = sign_leaf(
+                    "no_loopback",
+                    "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:192.168.1.10\n",
+                )
+                ok_lan_only = subprocess.run([openssl, "verify", "-purpose", "sslserver", "-CAfile", str(d / "ca.pem"), "-verify_ip", "192.168.1.10", str(no_loopback_cert)], capture_output=True)
+                bad_loopback = subprocess.run([openssl, "verify", "-purpose", "sslserver", "-CAfile", str(d / "ca.pem"), "-verify_ip", "127.0.0.1", str(no_loopback_cert)], capture_output=True)
+                self.assertEqual(ok_lan_only.returncode, 0, ok_lan_only.stderr)
+                self.assertNotEqual(bad_loopback.returncode, 0)
 
     def test_aud08_synology_init_script_ipv4_and_port_validation(self):
         repo = ROOT.parents[3]

@@ -95,19 +95,12 @@ func run() error {
 	ctx, cancelRuntime := context.WithCancelCause(context.Background())
 	defer cancelRuntime(nil)
 	dbCtx, dbCancel := context.WithTimeout(ctx, 5*time.Second)
-	pool, err := pgxpool.New(dbCtx, dsn)
+	pool, err := openPostgresPool(dbCtx, dsn, log)
+	dbCancel()
 	if err != nil {
-		dbCancel()
-		log.Error("connect postgres", "error", err)
 		return err
 	}
 	defer pool.Close()
-	if err := pool.Ping(dbCtx); err != nil {
-		dbCancel()
-		log.Error("ping postgres", "error", err)
-		return err
-	}
-	dbCancel()
 	// On the single supported LocalFS volume, hold both leases for the
 	// entire product lifetime (including job drain). Backups refuse an
 	// active instance instead of pretending a PG dump covers its files.
@@ -541,6 +534,34 @@ func probeSandboxStartup(ctx context.Context, probe func(context.Context) error,
 		case <-timer.C:
 		}
 	}
+}
+
+func openPostgresPool(ctx context.Context, dsn string, log *slog.Logger) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		log.Error("connect postgres", "stage", "parse", "reason", "invalid DATABASE_URL configuration")
+		return nil, errors.New("invalid DATABASE_URL configuration")
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		log.Error("connect postgres", "stage", "connect", "reason", "postgres pool initialization failed")
+		return nil, errors.New("postgres pool initialization failed")
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			log.Error("ping postgres", "stage", "ping", "reason", "postgres ping failed", "cause", context.DeadlineExceeded.Error())
+			return nil, fmt.Errorf("postgres ping failed: %w", context.DeadlineExceeded)
+		case errors.Is(err, context.Canceled):
+			log.Error("ping postgres", "stage", "ping", "reason", "postgres ping failed", "cause", context.Canceled.Error())
+			return nil, fmt.Errorf("postgres ping failed: %w", context.Canceled)
+		default:
+			log.Error("ping postgres", "stage", "ping", "reason", "postgres ping failed")
+			return nil, errors.New("postgres ping failed")
+		}
+	}
+	return pool, nil
 }
 
 func configureValkey(ctx context.Context, environment, admissionURL, contentURL string) (*cache.Redis, *cache.Redis, error) {

@@ -6,6 +6,8 @@ export function loginMessage(error: unknown, secure: boolean): string {
   if (!secure) return '当前连接不受信任。请使用证书受信且地址正确的 HTTPS 入口。'
   if (error instanceof RequestDeadlineError) return '登录请求超时，结果尚未确认。请检查连接后重试。'
   if (error instanceof BrowserSessionError || error instanceof ApiError) {
+    const code = error instanceof ApiError ? error.code : error.message
+    if (code === 'auth_lock_timeout') return '其他标签页正在处理登录或会话操作，等待超时。请稍后重试。'
     switch (error.status) {
       case 400: return '登录输入格式不正确。'
       case 401: return '用户名或密码不正确。'

@@ -383,6 +383,7 @@ export function errorText(error: unknown) {
       session_account_changed: '当前浏览器已切换账号或会话，请重新确认身份。',
       stale_session_projection: '账号或会话已变化，已丢弃旧请求。',
       logout_unconfirmed: '退出结果尚未确认，请检查网络后重试。',
+      auth_lock_timeout: '其他标签页正在处理登录或会话操作，等待超时，请稍后重试。',
       service_unavailable: '服务暂不可用，请稍后重试',
       source_request_failed: '书源请求失败，请稍后重试',
       source_timeout: '书源请求超时，请稍后重试或切换书源',
